@@ -53,6 +53,7 @@ use App\Http\Controllers\ReclamacionController;
 use App\Http\Controllers\TiendaConfigController;
 use App\Http\Controllers\TiendaController;
 use App\Http\Controllers\TiendaDominioController;
+use App\Http\Controllers\TokenApiController;
 use App\Http\Controllers\MezclaController;
 use App\Http\Controllers\ProductoGrupoController;
 use App\Http\Controllers\SerieController;
@@ -252,6 +253,10 @@ Route::middleware('auth')->group(function () {
         Route::get('/asistente', [AsistenteConfigController::class, 'edit'])->name('asistente.config');
         Route::put('/asistente', [AsistenteConfigController::class, 'update'])->name('asistente.config.update');
         Route::post('/empresa/cobros-qr', [CobroQrController::class, 'guardar'])->name('cobros-qr.guardar');
+        // conexión con VentaBot: token de la API de solo lectura del catálogo (routes/api.php)
+        Route::get('/empresa/api', [TokenApiController::class, 'edit'])->name('empresa.api.edit');
+        Route::post('/empresa/api/token', [TokenApiController::class, 'generar'])->middleware('throttle:10,1')->name('empresa.api.generar');
+        Route::delete('/empresa/api/token', [TokenApiController::class, 'revocar'])->name('empresa.api.revocar');
     });
 
     Route::get('/auditoria', [AuditoriaController::class, 'index'])->middleware('can:auditoria.ver')->name('auditoria.index');

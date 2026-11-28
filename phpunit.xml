@@ -18,6 +18,8 @@
         </include>
     </source>
     <php>
+        <!-- la suite completa en un solo proceso pasa de los 256 MB que trae PHP por defecto (XAMPP) -->
+        <ini name="memory_limit" value="512M"/>
         <env name="APP_ENV" value="testing"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="API_TOKEN_SUNAT" value=""/>

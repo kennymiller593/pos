@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { Building2, ChevronRight, FileKey, FlaskConical, ImageIcon, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
+import { Building2, ChevronRight, FileKey, FlaskConical, ImageIcon, Plug, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
 
@@ -229,6 +229,22 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <span class="min-w-0 flex-1">
                                     <span class="block text-sm font-semibold">Cobros con QR · Yape y Plin</span>
                                     <span class="block text-xs text-neutral-500 dark:text-neutral-400">Sube tu QR para mostrarlo al cliente cuando cobras en el punto de venta.</span>
+                                </span>
+                                <ChevronRight class="size-5 shrink-0 text-neutral-400 transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-600" />
+                            </Link>
+                        </div>
+                        <div>
+                            <Link
+                                href="/empresa/api"
+                                class="group flex items-center gap-3 rounded-xl border border-stone-200 p-3 transition-colors hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-neutral-800 dark:hover:border-emerald-600 dark:hover:bg-emerald-950/20"
+                                data-ir-api
+                            >
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <Plug class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Conexión con VentaBot · WhatsApp</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Token para que tu bot de ventas lea tu catálogo y lo mantenga al día.</span>
                                 </span>
                                 <ChevronRight class="size-5 shrink-0 text-neutral-400 transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-600" />
                             </Link>

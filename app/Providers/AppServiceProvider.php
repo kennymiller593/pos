@@ -59,5 +59,21 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinute(5)->by(mb_strtolower((string) $request->input('email')).'|'.$request->ip()),
             Limit::perMinute(30)->by($request->ip()),
         ]);
+
+        // API de VentaBot: 60 consultas por minuto por token. Ademas un tope por IP: sin el, cada token inventado
+        // estrenaria su propio cupo y probar tokens no tendria freno (el servidor de VentaBot consulta por muchas
+        // empresas desde una sola IP, por eso ese tope es holgado). Responde con la forma de la API.
+        RateLimiter::for('ventabot', function (Request $request) {
+            $respuesta = fn (Request $request, array $cabeceras) => response()->json(
+                ['ok' => false, 'mensaje' => 'Límite de consultas por minuto alcanzado. Espera '.($cabeceras['Retry-After'] ?? 60).' segundos.'],
+                429,
+                $cabeceras,
+            );
+
+            return [
+                Limit::perMinute(60)->by(filled($request->bearerToken()) ? 'token:'.hash('sha256', (string) $request->bearerToken()) : 'sin-token:'.$request->ip())->response($respuesta),
+                Limit::perMinute(600)->by('ip:'.$request->ip())->response($respuesta),
+            ];
+        });
     }
 }
