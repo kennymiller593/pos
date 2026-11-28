@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\ErrorDeNegocio;
 use App\Models\Auditoria;
 use App\Models\Categoria;
 use App\Models\Empresa;
@@ -9,13 +10,14 @@ use App\Models\Producto;
 use App\Services\CatalogoTiendaService;
 use App\Services\CloudflareService;
 use App\Services\DominioTiendaService;
+use App\Services\IA\DescripcionIaService;
 use App\Services\PortadaTiendaService;
 use App\Support\Medicion;
 use App\Support\Tienda;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -26,7 +28,7 @@ use Inertia\Response;
 /** Configuración de la tienda en línea de la empresa: su dirección, lo que muestra y qué productos van. */
 class TiendaConfigController extends Controller
 {
-    public function __construct(private readonly CatalogoTiendaService $catalogo) {}
+    public function __construct(private readonly CatalogoTiendaService $catalogo, private readonly DescripcionIaService $descripciones) {}
 
     /** La tienda es un adicional: sin él, la pantalla no existe para la empresa. */
     private function exigirAdicional(Request $request): void
@@ -103,9 +105,39 @@ class TiendaConfigController extends Controller
             ],
             'resumen' => $this->catalogo->resumen($empresa),
             'maxDestacados' => CatalogoTiendaService::DESTACADOS,
+            // redacción de descripciones con IA: los modelos a elegir, o null si la plataforma no la activó
+            'iaDescripcion' => ($redactor = $this->descripciones->agenteDe($empresa))
+                ? ['modelos' => array_map(fn ($m) => ['clave' => $m['clave'], 'nombre' => $m['nombre'], 'modelo' => $m['modelo'], 'lee_pdf' => $m['lee_pdf']], $this->descripciones->modelos($redactor))]
+                : null,
             'productos' => $productos,
             'filtros' => $filtros,
         ]);
+    }
+
+    /**
+     * Borrador de la descripción de un producto redactado con IA: desde el enlace de su ficha o, sin enlace,
+     * desde su nombre. Solo devuelve el texto al cuadro del modal; guardar sigue siendo decisión de la persona.
+     */
+    public function descripcionIa(Request $request, Producto $producto): JsonResponse
+    {
+        $this->exigirAdicional($request);
+        abort_unless($producto->empresa_id === $request->user()->empresa_id, 403);
+
+        $datos = $request->validate([
+            'url' => ['nullable', 'string', 'max:1000'],
+            'modelo' => ['nullable', 'string', 'max:200'],
+            'borrador' => ['nullable', 'string', 'max:3000'],
+        ], [
+            'url.max' => 'Ese enlace es demasiado largo.',
+        ]);
+
+        try {
+            $r = $this->descripciones->generar($request->user()->empresa, $request->user(), $producto, $datos['url'] ?? null, $datos['modelo'] ?? null, (string) ($datos['borrador'] ?? ''));
+        } catch (ErrorDeNegocio $e) {
+            return response()->json(['ok' => false, 'mensaje' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true] + $r);
     }
 
     public function update(Request $request, PortadaTiendaService $portada): RedirectResponse
@@ -624,7 +656,7 @@ class TiendaConfigController extends Controller
     }
 
     /** Numera 1, 2, 3... las filas de la empresa en el orden recibido (los ids ajenos o repetidos se ignoran). */
-    private function ordenar(\Illuminate\Database\Eloquent\Builder $propias, string $columna, array $ids): void
+    private function ordenar(Builder $propias, string $columna, array $ids): void
     {
         $posicion = 0;
         foreach (array_unique($ids) as $id) {

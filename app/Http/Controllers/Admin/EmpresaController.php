@@ -10,9 +10,9 @@ use App\Models\Comprobante;
 use App\Models\Empresa;
 use App\Models\Plan;
 use App\Models\Suscripcion;
+use App\Services\DominioTiendaService;
 use App\Services\IA\AsistenteIaService;
 use App\Services\SuscripcionService;
-use App\Services\DominioTiendaService;
 use App\Support\Tienda;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -186,7 +186,11 @@ class EmpresaController extends Controller
         ]);
 
         return back()->with('success', $activar
-            ? "\"{$agente->nombre}\" activado para {$empresa->razon_social}: ".($agente->tipo === AgenteIa::TIPO_DIAGNOSTICO ? 'su tienda en línea ya muestra "Diagnóstico con IA".' : 'ya ve "Asistente" en su menú.')
+            ? "\"{$agente->nombre}\" activado para {$empresa->razon_social}: ".(match ($agente->tipo) {
+                AgenteIa::TIPO_DIAGNOSTICO => 'su tienda en línea ya muestra "Diagnóstico con IA".',
+                AgenteIa::TIPO_DESCRIPCION => 'ya puede generar descripciones con IA en Tienda en línea → Productos.',
+                default => 'ya ve "Asistente" en su menú.',
+            })
             : "\"{$agente->nombre}\" desactivado para {$empresa->razon_social}.");
     }
 

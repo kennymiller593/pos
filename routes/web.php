@@ -230,6 +230,8 @@ Route::middleware('auth')->group(function () {
         Route::put('/tienda-en-linea', [TiendaConfigController::class, 'update'])->name('tienda-config.update');
         Route::post('/tienda-en-linea/vista-previa', [TiendaConfigController::class, 'vistaPrevia'])->middleware('throttle:20,1')->name('tienda-config.vista-previa');
         Route::patch('/tienda-en-linea/productos/{producto}', [TiendaConfigController::class, 'producto'])->name('tienda-config.producto');
+        // borrador de la descripción redactado con IA (desde un enlace o desde el nombre); no guarda nada
+        Route::post('/tienda-en-linea/productos/{producto}/descripcion-ia', [TiendaConfigController::class, 'descripcionIa'])->middleware('throttle:10,1')->name('tienda-config.descripcion-ia');
         Route::patch('/tienda-en-linea/destacados', [TiendaConfigController::class, 'destacados'])->name('tienda-config.destacados');
         Route::get('/tienda-en-linea/reclamaciones', [ReclamacionController::class, 'index'])->name('reclamaciones.index');
         Route::post('/tienda-en-linea/reclamaciones/{reclamacion}/responder', [ReclamacionController::class, 'responder'])->name('reclamaciones.responder');

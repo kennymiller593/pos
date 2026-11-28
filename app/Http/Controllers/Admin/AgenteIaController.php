@@ -126,6 +126,9 @@ class AgenteIaController extends Controller
         if ($agente->tipo === AgenteIa::TIPO_DIAGNOSTICO) {
             return response()->json(['ok' => false, 'mensaje' => 'Este agente analiza fotos: pruébalo en /diagnostico de una tienda que lo tenga activo.'], 422);
         }
+        if ($agente->tipo === AgenteIa::TIPO_DESCRIPCION) {
+            return response()->json(['ok' => false, 'mensaje' => 'Este agente redacta descripciones: pruébalo en Tienda en línea → Productos de una empresa que lo tenga activo.'], 422);
+        }
 
         try {
             $r = $this->asistente->consultar($agente, $empresa, $empresa->sucursales()->where('activo', true)->orderBy('nombre')->first(), $datos['texto']);

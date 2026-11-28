@@ -20,6 +20,9 @@ class AgenteIa extends Model
     /** Agente que mira la foto de un cultivo en la tienda (/diagnostico): no conversa. */
     public const TIPO_DIAGNOSTICO = 'diagnostico';
 
+    /** Agente que redacta la descripción de un producto (Tienda en línea → Productos): no conversa. */
+    public const TIPO_DESCRIPCION = 'descripcion';
+
     public const CREATED_AT = 'creado_en';
 
     public const UPDATED_AT = 'actualizado_en';

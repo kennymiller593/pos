@@ -38,6 +38,8 @@ const props = defineProps({
     maxDestacados: { type: Number, default: 8 },
     productos: { type: Object, required: true },
     filtros: { type: Object, default: () => ({ buscar: '', ver: 'todos' }) },
+    // redacción de descripciones con IA: { modelos: [{ clave, nombre, modelo, lee_pdf }] } o null si no está activada
+    iaDescripcion: { type: Object, default: null },
 })
 
 const soles = (n) => `S/ ${Number(n ?? 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -497,6 +499,65 @@ function editarDescripcion(producto) {
     editando.value = producto
     formDescripcion.clearErrors()
     formDescripcion.descripcion = producto.descripcion ?? ''
+    // abrir (otro producto, o el mismo otra vez) invalida la generación que siguiera en curso
+    turnoIa += 1
+    Object.assign(ia.value, { url: '', error: '', aviso: '', anterior: null, generando: false })
+}
+
+// ---- redactar la descripción con IA (desde el enlace de la ficha o desde el nombre) ----
+// El modelo elegido se recuerda entre productos; el resultado va al cuadro de texto y NO se guarda solo.
+const ia = ref({ url: '', modelo: props.iaDescripcion?.modelos?.[0]?.clave ?? '', generando: false, error: '', aviso: '', anterior: null })
+// número de la generación vigente: una respuesta que llega tarde (se cerró el modal o se abrió otro producto) se descarta
+let turnoIa = 0
+
+function xsrf() {
+    const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)
+    return m ? decodeURIComponent(m[1]) : ''
+}
+
+async function generarConIa() {
+    if (ia.value.generando || !editando.value) return
+
+    const producto = editando.value
+    const turno = ++turnoIa
+    Object.assign(ia.value, { generando: true, error: '', aviso: '' })
+    try {
+        const r = await fetch(`/tienda-en-linea/productos/${producto.id}/descripcion-ia`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': xsrf(), 'X-Requested-With': 'XMLHttpRequest' },
+            body: JSON.stringify({ url: ia.value.url || null, modelo: ia.value.modelo || null, borrador: formDescripcion.descripcion || null }),
+        })
+        const datos = await r.json().catch(() => ({}))
+        // si mientras tanto cerraron el modal o abrieron otro producto, el borrador ya no corresponde
+        if (turno !== turnoIa || editando.value?.id !== producto.id) return
+        if (!r.ok || !datos.descripcion) {
+            ia.value.error = r.status === 419
+                ? 'Tu sesión expiró. Recarga la página y vuelve a intentarlo.'
+                : r.status === 429
+                    ? 'Has generado varias seguidas. Espera un minuto y vuelve a intentarlo.'
+                    : (datos.mensaje ?? datos.message ?? 'No se pudo generar la descripción. Inténtalo de nuevo.')
+            return
+        }
+        ia.value.anterior = formDescripcion.descripcion
+        formDescripcion.descripcion = datos.descripcion
+        formDescripcion.clearErrors()
+        ia.value.aviso = `${datos.aviso} (${datos.modelo})`
+    } catch {
+        if (turno === turnoIa) ia.value.error = 'No se pudo conectar. Revisa tu internet y vuelve a intentarlo.'
+    } finally {
+        if (turno === turnoIa) ia.value.generando = false
+    }
+}
+
+function cerrarDescripcion() {
+    turnoIa += 1
+    ia.value.generando = false
+    editando.value = null
+}
+
+function deshacerIa() {
+    formDescripcion.descripcion = ia.value.anterior ?? ''
+    Object.assign(ia.value, { anterior: null, aviso: '' })
 }
 
 function guardarDescripcion() {
@@ -1324,7 +1385,7 @@ function guardarDescripcion() {
         <!-- Modal: descripción del producto -->
         <Teleport to="body">
             <div v-if="editando" class="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4">
-                <div class="fixed inset-0 bg-neutral-950/60" @click="editando = null" />
+                <div class="fixed inset-0 bg-neutral-950/60" @click="cerrarDescripcion" />
                 <form
                     class="relative w-full max-w-lg rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
                     @submit.prevent="guardarDescripcion"
@@ -1334,7 +1395,7 @@ function guardarDescripcion() {
                             <h3 class="font-semibold tracking-tight">Descripción para la tienda</h3>
                             <p class="truncate text-sm text-neutral-500 dark:text-neutral-400">{{ editando.nombre }}</p>
                         </div>
-                        <button type="button" class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200" aria-label="Cerrar" @click="editando = null">
+                        <button type="button" class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200" aria-label="Cerrar" @click="cerrarDescripcion">
                             <X class="size-5" />
                         </button>
                     </div>
@@ -1351,8 +1412,62 @@ function guardarDescripcion() {
                     <p v-if="formDescripcion.errors.descripcion" :class="claseError">{{ formDescripcion.errors.descripcion }}</p>
                     <p v-else :class="claseAyuda">{{ formDescripcion.descripcion.length }} de 3000. Sale en la página del producto. Separa los párrafos con una línea en blanco; puedes dejarla vacía.</p>
 
+                    <!-- redactar con IA: desde el enlace de la ficha o, sin enlace, desde el nombre (si la plataforma lo activó) -->
+                    <div v-if="iaDescripcion?.modelos?.length" class="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-neutral-800 dark:bg-neutral-950" data-ia-descripcion>
+                        <p class="flex items-center gap-1.5 text-sm font-semibold">
+                            <Sparkles class="size-4 text-emerald-600 dark:text-emerald-400" />
+                            Redactar con IA
+                        </p>
+                        <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                            Pega el enlace de la ficha del producto y la IA redacta con lo que diga esa página. Sin enlace, redacta solo con el nombre (sin dosis ni cifras).
+                        </p>
+
+                        <label for="ia_url" class="sr-only">Enlace de la ficha del producto</label>
+                        <input
+                            id="ia_url"
+                            v-model.trim="ia.url"
+                            type="url"
+                            inputmode="url"
+                            autocomplete="off"
+                            maxlength="1000"
+                            :disabled="ia.generando"
+                            placeholder="https://… enlace de la ficha (opcional)"
+                            class="mt-2.5 h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900 dark:placeholder-neutral-500"
+                            @keydown.enter.prevent="generarConIa"
+                        />
+
+                        <div class="mt-2 flex flex-col gap-2 sm:flex-row">
+                            <label for="ia_modelo" class="sr-only">Modelo de IA</label>
+                            <select
+                                id="ia_modelo"
+                                v-model="ia.modelo"
+                                :disabled="ia.generando || iaDescripcion.modelos.length === 1"
+                                class="h-10 min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900"
+                            >
+                                <option v-for="m in iaDescripcion.modelos" :key="m.clave" :value="m.clave">{{ m.nombre }} · {{ m.modelo }}{{ m.lee_pdf ? '' : ' (no lee PDF)' }}</option>
+                            </select>
+                            <button
+                                type="button"
+                                :disabled="ia.generando"
+                                class="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-emerald-600 px-4 text-sm font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-60 dark:text-emerald-400 dark:hover:bg-emerald-950/30"
+                                data-generar-ia
+                                @click="generarConIa"
+                            >
+                                <LoaderCircle v-if="ia.generando" class="size-4 animate-spin" />
+                                <Sparkles v-else class="size-4" />
+                                {{ ia.generando ? (ia.url ? 'Leyendo la ficha…' : 'Redactando…') : 'Generar con IA' }}
+                            </button>
+                        </div>
+
+                        <p v-if="ia.error" class="mt-2 text-xs text-red-600 dark:text-red-400" role="alert" data-ia-error>{{ ia.error }}</p>
+                        <p v-else-if="ia.aviso" class="mt-2 text-xs text-amber-700 dark:text-amber-400" data-ia-aviso>
+                            {{ ia.aviso }}
+                            <button v-if="ia.anterior !== null" type="button" class="ml-1 font-semibold underline underline-offset-2" @click="deshacerIa">Deshacer</button>
+                        </p>
+                    </div>
+
                     <div class="mt-5 flex justify-end gap-2">
-                        <button type="button" class="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800" @click="editando = null">Cancelar</button>
+                        <button type="button" class="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800" @click="cerrarDescripcion">Cancelar</button>
                         <button type="submit" :disabled="formDescripcion.processing" class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60">
                             {{ formDescripcion.processing ? 'Guardando...' : 'Guardar' }}
                         </button>

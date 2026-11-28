@@ -497,6 +497,7 @@ const claseBoton =
                                     <p class="truncate text-sm font-medium">
                                         {{ a.nombre }}
                                         <span v-if="a.tipo === 'diagnostico'" class="ml-1 inline-flex rounded-full bg-sky-100 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-sky-800 dark:bg-sky-500/15 dark:text-sky-300">Foto</span>
+                                        <span v-if="a.tipo === 'descripcion'" class="ml-1 inline-flex rounded-full bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">Texto</span>
                                         <span v-if="a.rubro" class="ml-1 text-xs font-normal text-neutral-400" :class="a.rubro_codigo && a.rubro_codigo === empresa.rubro_codigo ? 'text-emerald-600 dark:text-emerald-400' : ''">· {{ a.rubro }}</span>
                                     </p>
                                     <p class="truncate text-xs text-neutral-500 dark:text-neutral-400">
