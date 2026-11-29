@@ -457,6 +457,9 @@ class TiendaVariantesTest extends TestCase
     public function test_un_catalogo_con_modelos_no_consulta_mas_por_tener_mas_variantes(): void
     {
         $this->publicar();
+        // una visita previa: lo que se lee una sola vez y queda en caché (como las horas de gracia de la
+        // plataforma) no debe contarse solo en la primera medición
+        $this->tienda('/catalogo')->assertOk();
 
         $consultas = function (string $ruta): array {
             $hechas = [];

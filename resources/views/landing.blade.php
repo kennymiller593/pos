@@ -39,7 +39,7 @@
         ['¿Funciona en celular y tablet?', "Sí. {$marca} se usa desde el navegador en computadora, tablet o celular, sin instalar nada. Solo necesitas conexión a internet."],
         ['¿Puedo imprimir en ticketera térmica?', 'Sí. Los comprobantes salen en formato de 58 mm y 80 mm para ticketera térmica, y también en A4.'],
         ['¿Puedo tener varias sucursales?', 'Sí. Cada sucursal tiene su propio stock, su caja y sus series de comprobantes, y puedes transferir mercadería entre ellas. La cantidad de sucursales depende del plan.'],
-        ['¿Qué pasa cuando termina la prueba gratis?', 'Tienes 3 días de gracia para elegir un plan. Tus datos no se borran: al activar el plan sigues exactamente donde lo dejaste.'],
+        ['¿Qué pasa cuando termina la prueba gratis?', 'Eliges un plan para seguir usándolo. Tus datos no se borran: al activar el plan sigues exactamente donde lo dejaste.'],
         ['¿Sirve para mi tipo de negocio?', "{$marca} se usa en bodegas, minimarkets, ferreterías, boticas, agroveterinarias, tiendas de ropa y tiendas de celulares. Si vendes productos y necesitas boletas o facturas, te sirve."],
     ];
 

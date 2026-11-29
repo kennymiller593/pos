@@ -221,7 +221,9 @@ Route::middleware('auth')->group(function () {
         Route::delete('/consultas/{cuenta}', [AdminCuentaConsultaController::class, 'destroy'])->whereUuid('cuenta')->name('consultas.destroy');
         Route::get('/planes', [AdminPlanController::class, 'index'])->name('planes.index');
         Route::post('/planes', [AdminPlanController::class, 'store'])->name('planes.store');
-        Route::put('/planes/{plan}', [AdminPlanController::class, 'update'])->name('planes.update');
+        Route::put('/planes/{plan}', [AdminPlanController::class, 'update'])->whereUuid('plan')->name('planes.update');
+        // horas de gracia tras el vencimiento de un plan (para todas las empresas)
+        Route::put('/planes/gracia', [AdminPlanController::class, 'gracia'])->name('planes.gracia');
         Route::get('/unidades', [AdminUnidadMedidaController::class, 'index'])->name('unidades.index');
         Route::post('/unidades', [AdminUnidadMedidaController::class, 'store'])->name('unidades.store');
         Route::put('/unidades/{unidad}', [AdminUnidadMedidaController::class, 'update'])->name('unidades.update');

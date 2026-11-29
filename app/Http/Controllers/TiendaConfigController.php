@@ -11,6 +11,7 @@ use App\Services\CatalogoTiendaService;
 use App\Services\CloudflareService;
 use App\Services\DominioTiendaService;
 use App\Services\IA\DescripcionIaService;
+use App\Services\IA\LectorDePagina;
 use App\Services\PortadaTiendaService;
 use App\Support\Medicion;
 use App\Support\Tienda;
@@ -115,8 +116,12 @@ class TiendaConfigController extends Controller
     }
 
     /**
-     * Borrador de la descripción de un producto redactado con IA: desde el enlace de su ficha o, sin enlace,
-     * desde su nombre. Solo devuelve el texto al cuadro del modal; guardar sigue siendo decisión de la persona.
+     * Borrador de la descripción de un producto redactado con IA: desde el enlace de su ficha, desde un PDF que
+     * se sube en ese momento o, sin nada de eso, desde su nombre. Solo devuelve el texto al cuadro del modal;
+     * guardar sigue siendo decisión de la persona.
+     *
+     * El PDF no se almacena: se lee del archivo temporal de la subida (que PHP borra al terminar el pedido) y
+     * no se mueve ni se copia a ningún disco.
      */
     public function descripcionIa(Request $request, Producto $producto): JsonResponse
     {
@@ -127,12 +132,20 @@ class TiendaConfigController extends Controller
             'url' => ['nullable', 'string', 'max:1000'],
             'modelo' => ['nullable', 'string', 'max:200'],
             'borrador' => ['nullable', 'string', 'max:3000'],
+            'pdf' => ['nullable', 'file', 'mimes:pdf', 'max:'.(int) (LectorDePagina::MAX_PDF / 1000)],
         ], [
             'url.max' => 'Ese enlace es demasiado largo.',
+            'pdf.file' => 'No se pudo subir el archivo. Inténtalo de nuevo.',
+            'pdf.uploaded' => 'No se pudo subir el archivo: pesa demasiado. El máximo es 5 MB.',
+            'pdf.mimes' => 'El archivo debe ser un PDF.',
+            'pdf.max' => 'Ese PDF pesa más de 5 MB. Sube uno más liviano o usa el enlace de la ficha.',
         ]);
 
+        $archivo = $request->file('pdf');
+        $pdf = $archivo ? ['nombre' => (string) $archivo->getClientOriginalName(), 'contenido' => (string) file_get_contents($archivo->getRealPath())] : null;
+
         try {
-            $r = $this->descripciones->generar($request->user()->empresa, $request->user(), $producto, $datos['url'] ?? null, $datos['modelo'] ?? null, (string) ($datos['borrador'] ?? ''));
+            $r = $this->descripciones->generar($request->user()->empresa, $request->user(), $producto, $datos['url'] ?? null, $datos['modelo'] ?? null, (string) ($datos['borrador'] ?? ''), $pdf);
         } catch (ErrorDeNegocio $e) {
             return response()->json(['ok' => false, 'mensaje' => $e->getMessage()], 422);
         }

@@ -416,6 +416,23 @@ function fechaLarga(iso) {
     return new Date(a, m - 1, d).toLocaleDateString('es-PE', { day: '2-digit', month: 'long' })
 }
 
+// 'YYYY-MM-DD HH:MM:SS' (hora de Lima) -> "la 1:00 a. m. del 1 de diciembre"; a medianoche,
+// "que termine el 30 de noviembre" ("las 12:00 a. m. del 1 de diciembre" se presta a confusión)
+function limiteGracia(fechaHora) {
+    if (!fechaHora) return 'que termine el periodo de gracia'
+    const [f, h] = String(fechaHora).split(' ')
+    const [a, m, d] = f.split('-').map(Number)
+    const [hh, mm] = (h ?? '00:00').split(':').map(Number)
+    const momento = new Date(a, m - 1, d, hh, mm)
+    if (hh === 0 && mm === 0) {
+        momento.setDate(momento.getDate() - 1)
+        return `que termine el ${momento.toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })}`
+    }
+    const hora = momento.toLocaleTimeString('es-PE', { hour: 'numeric', minute: '2-digit' })
+    const dia = momento.toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })
+    return `${hora.startsWith('1:') ? 'la' : 'las'} ${hora} del ${dia}`
+}
+
 const avisoSuscripcion = computed(() => {
     if (esPlataforma.value) return null
     const s = suscripcion.value
@@ -424,7 +441,7 @@ const avisoSuscripcion = computed(() => {
     if (s.estado === 'en_gracia') {
         return {
             tono: 'rojo',
-            texto: `Tu plan venció el ${fechaLarga(s.fecha_fin)}. Tienes hasta 3 días para renovarlo.`,
+            texto: `Tu plan venció el ${fechaLarga(s.fecha_fin)}. Renuévalo antes de ${limiteGracia(s.gracia_hasta)} para no perder el acceso.`,
             enlace: 'Renovar',
         }
     }

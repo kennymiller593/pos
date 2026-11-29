@@ -19,8 +19,10 @@ use Laravel\Ai\Files\Document;
 use Throwable;
 
 /**
- * Redacta con IA la descripción de un producto (Tienda en línea → Productos → Descripción). Dos modos:
+ * Redacta con IA la descripción de un producto (Tienda en línea → Productos → Descripción). Tres modos:
  *  - con enlace: el servidor descarga la ficha (página o PDF) y el modelo redacta SOLO con lo que dice;
+ *  - con un PDF subido (hay fichas que el proveedor solo entrega en archivo): igual, con ese PDF. El archivo
+ *    no se guarda: se lee en memoria, se adjunta al modelo en esa única llamada y ahí termina;
  *  - sin enlace: redacta con el nombre, la categoría, la marca y lo que la persona ya escribió, sin cifras.
  * La persona elige el modelo entre los de la cadena del agente. Devuelve un borrador: nunca guarda.
  * Cada borrador queda como conversación de canal "descripcion", con proveedor, tokens y costo, y cuenta
@@ -73,11 +75,12 @@ class DescripcionIaService
     }
 
     /**
-     * @return array{descripcion: string, modo: 'enlace'|'nombre', modelo: string, aviso: string}
+     * @param  ?array{nombre: string, contenido: string}  $pdf  la ficha subida como archivo (tiene prioridad sobre el enlace)
+     * @return array{descripcion: string, modo: 'enlace'|'pdf'|'nombre', modelo: string, aviso: string}
      *
      * @throws ErrorDeNegocio
      */
-    public function generar(Empresa $empresa, Usuario $usuario, Producto $producto, ?string $url, ?string $clave, string $borrador = ''): array
+    public function generar(Empresa $empresa, Usuario $usuario, Producto $producto, ?string $url, ?string $clave, string $borrador = '', ?array $pdf = null): array
     {
         $agente = $this->agenteDe($empresa);
         if (! $agente) {
@@ -101,7 +104,7 @@ class DescripcionIaService
         }
 
         try {
-            return $this->generarConCandado($empresa, $usuario, $producto, $agente, $modelos, $elegido, trim((string) $url), $borrador);
+            return $this->generarConCandado($empresa, $usuario, $producto, $agente, $modelos, $elegido, $pdf ? '' : trim((string) $url), $borrador, $pdf);
         } finally {
             $candado->release();
         }
@@ -110,11 +113,12 @@ class DescripcionIaService
     /**
      * @param  list<array{clave: string, proveedor: string, nombre: string, modelo: string, lee_pdf: bool}>  $modelos
      * @param  array{clave: string, proveedor: string, nombre: string, modelo: string, lee_pdf: bool}  $elegido
-     * @return array{descripcion: string, modo: 'enlace'|'nombre', modelo: string, aviso: string}
+     * @param  ?array{nombre: string, contenido: string}  $pdf
+     * @return array{descripcion: string, modo: 'enlace'|'pdf'|'nombre', modelo: string, aviso: string}
      *
      * @throws ErrorDeNegocio
      */
-    private function generarConCandado(Empresa $empresa, Usuario $usuario, Producto $producto, AgenteIa $agente, array $modelos, array $elegido, string $url, string $borrador): array
+    private function generarConCandado(Empresa $empresa, Usuario $usuario, Producto $producto, AgenteIa $agente, array $modelos, array $elegido, string $url, string $borrador, ?array $pdf = null): array
     {
         if ($this->asistente->consultasDelMes($empresa, $agente) >= $this->asistente->limiteDe($empresa, $agente)) {
             throw new ErrorDeNegocio('Llegaste al límite de descripciones con IA de este mes. Escríbenos si necesitas más.');
@@ -126,14 +130,21 @@ class DescripcionIaService
             set_time_limit($segundos);
         }
 
-        $fuente = $url !== '' ? $this->lector->leer($url) : null;
+        // el PDF subido solo existe en esta variable mientras dura el pedido: no se escribe en disco ni en la base
+        $fuente = match (true) {
+            $pdf !== null => ['tipo' => 'pdf', 'titulo' => '', 'texto' => '', 'pdf' => $this->pdfValido($pdf['contenido']), 'url' => ''],
+            $url !== '' => $this->lector->leer($url),
+            default => null,
+        };
+        $subido = $pdf !== null;
 
         if ($fuente && $fuente['tipo'] === 'pdf' && ! $elegido['lee_pdf']) {
             $alternativa = collect($modelos)->firstWhere('lee_pdf', true);
+            $que = $subido ? 'El archivo' : 'Ese enlace';
 
             throw new ErrorDeNegocio($alternativa
-                ? "Ese enlace es un PDF y {$elegido['nombre']} no los lee. Elige {$alternativa['nombre']} y vuelve a generar."
-                : 'Ese enlace es un PDF y ninguno de los modelos disponibles los lee. Pega la dirección de la página web del producto.');
+                ? "{$que} es un PDF y {$elegido['nombre']} no los lee. Elige {$alternativa['nombre']} y vuelve a generar."
+                : "{$que} es un PDF y ninguno de los modelos disponibles los lee. Pega la dirección de la página web del producto.");
         }
 
         $proveedor = ProveedorIa::findOrFail($elegido['proveedor']);
@@ -163,7 +174,14 @@ class DescripcionIaService
         $precio = ModeloIa::where('proveedor_codigo', $proveedor->codigo)->whereIn('modelo', array_unique([$elegido['modelo'], $respuesta->meta->model ?: $elegido['modelo']]))->first();
 
         // lo que el modelo cobró se registra aunque el borrador no sirva: cuenta para el costo y el tope
-        DB::transaction(function () use ($empresa, $usuario, $agente, $producto, $fuente, $url, $descripcion, $proveedor, $elegido, $entrada, $salida, $precio, $inicio) {
+        // del PDF subido solo queda el nombre del archivo, para saber de dónde salió el borrador
+        $origen = match (true) {
+            $subido => '[Descripción desde PDF subido] '.Str::limit(basename(str_replace('\\', '/', $pdf['nombre'])), 200),
+            $fuente !== null => '[Descripción desde enlace] '.Str::limit($url, 400),
+            default => '[Descripción desde el nombre]',
+        };
+
+        DB::transaction(function () use ($empresa, $usuario, $agente, $producto, $origen, $descripcion, $proveedor, $elegido, $entrada, $salida, $precio, $inicio) {
             $conversacion = ConversacionIa::create([
                 'empresa_id' => $empresa->id,
                 'usuario_id' => $usuario->id,
@@ -173,7 +191,7 @@ class DescripcionIaService
             ]);
             MensajeIa::create([
                 'conversacion_id' => $conversacion->id, 'empresa_id' => $empresa->id, 'rol' => 'user', 'usuario_id' => $usuario->id,
-                'contenido' => $fuente ? '[Descripción desde enlace] '.Str::limit($url, 400) : '[Descripción desde el nombre]',
+                'contenido' => $origen,
             ]);
             MensajeIa::create([
                 'conversacion_id' => $conversacion->id, 'empresa_id' => $empresa->id, 'rol' => 'assistant',
@@ -189,19 +207,41 @@ class DescripcionIaService
         });
 
         if ($descripcion === null) {
-            throw new ErrorDeNegocio($fuente
-                ? 'Esa página no parece hablar de este producto, así que no se generó nada. Revisa el enlace o prueba con otro.'
-                : 'No se pudo redactar con solo el nombre. Escribe en el cuadro una pista de para qué sirve y vuelve a generar.');
+            throw new ErrorDeNegocio(match (true) {
+                $subido => 'Ese PDF no parece hablar de este producto, así que no se generó nada. Revisa que sea la ficha correcta.',
+                $fuente !== null => 'Esa página no parece hablar de este producto, así que no se generó nada. Revisa el enlace o prueba con otro.',
+                default => 'No se pudo redactar con solo el nombre. Escribe en el cuadro una pista de para qué sirve y vuelve a generar.',
+            });
         }
 
         return [
             'descripcion' => $descripcion,
-            'modo' => $fuente ? 'enlace' : 'nombre',
+            'modo' => $subido ? 'pdf' : ($fuente ? 'enlace' : 'nombre'),
             'modelo' => "{$elegido['nombre']} · {$elegido['modelo']}",
-            'aviso' => $fuente
-                ? 'Borrador redactado con lo que dice el enlace. Revísalo antes de guardar.'
-                : 'Borrador redactado solo con el nombre: no incluye dosis ni cifras. Complétalo con la etiqueta del producto antes de guardar.',
+            'aviso' => match (true) {
+                $subido => 'Borrador redactado con lo que dice el PDF (el archivo no se guardó). Revísalo antes de guardar.',
+                $fuente !== null => 'Borrador redactado con lo que dice el enlace. Revísalo antes de guardar.',
+                default => 'Borrador redactado solo con el nombre: no incluye dosis ni cifras. Complétalo con la etiqueta del producto antes de guardar.',
+            },
         ];
+    }
+
+    /**
+     * El contenido de un PDF subido, comprobado: que sea de verdad un PDF y que no pase del máximo.
+     *
+     * @throws ErrorDeNegocio
+     */
+    private function pdfValido(string $contenido): string
+    {
+        if (! str_starts_with(ltrim(substr($contenido, 0, 1024)), '%PDF-')) {
+            throw new ErrorDeNegocio('Ese archivo no es un PDF. Sube la ficha del producto en PDF.');
+        }
+
+        if (strlen($contenido) > LectorDePagina::MAX_PDF) {
+            throw new ErrorDeNegocio('Ese PDF pesa más de 5 MB. Sube uno más liviano o usa el enlace de la ficha.');
+        }
+
+        return $contenido;
     }
 
     /**

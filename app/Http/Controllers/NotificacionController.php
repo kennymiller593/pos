@@ -10,11 +10,27 @@ use App\Models\CuentaPorPagar;
 use App\Models\Pedido;
 use App\Models\Producto;
 use App\Services\SuscripcionService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class NotificacionController extends Controller
 {
+    /** "la 1:00 a. m. del 1 de diciembre", o a medianoche "que termine el 30 de noviembre". */
+    private static function limiteGracia(?string $fechaHora): string
+    {
+        if (! $fechaHora) {
+            return 'que termine el periodo de gracia';
+        }
+
+        $momento = Carbon::parse($fechaHora);
+        if ($momento->format('H:i') === '00:00') {
+            return 'que termine el '.$momento->copy()->subDay()->translatedFormat('j \d\e F');
+        }
+
+        return ($momento->format('g') === '1' ? 'la ' : 'las ').$momento->format('g:i').' '.($momento->format('A') === 'AM' ? 'a. m.' : 'p. m.').' del '.$momento->translatedFormat('j \d\e F');
+    }
+
     /**
      * Alertas del negocio para la campanita: se calculan al momento,
      * respetando la sucursal elegida en el selector (null = todas).
@@ -171,7 +187,7 @@ class NotificacionController extends Controller
                     'clave' => 'suscripcion',
                     'titulo' => $suscripcion['es_prueba'] ? 'Tu prueba gratuita termina pronto' : 'Tu plan vence pronto',
                     'detalle' => $dias < 0
-                        ? 'Venció hace '.abs($dias).' día'.(abs($dias) === 1 ? '' : 's').'; estás en los días de gracia.'
+                        ? 'Venció el '.Carbon::parse($suscripcion['fecha_fin'])->translatedFormat('j \d\e F').'; renuévalo antes de '.self::limiteGracia($suscripcion['gracia_hasta']).'.'
                         : ($dias === 0 ? 'Vence hoy.' : "Vence en {$dias} día".($dias === 1 ? '' : 's').'.'),
                     'cantidad' => 1,
                     'url' => '/suscripcion',

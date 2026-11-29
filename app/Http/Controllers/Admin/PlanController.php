@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Auditoria;
 use App\Models\Plan;
+use App\Models\PlataformaAjuste;
+use App\Services\SuscripcionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -23,7 +25,38 @@ class PlanController extends Controller
                 ->orderBy('orden')
                 ->orderBy('nombre')
                 ->get(['id', 'codigo', 'nombre', 'descripcion', 'precio_mensual', 'max_sucursales', 'max_usuarios', 'max_comprobantes_mes', 'activo', 'publico', 'orden']),
+            'gracia' => [
+                'horas' => SuscripcionService::horasGracia(),
+                'maximo' => SuscripcionService::HORAS_GRACIA_MAXIMO,
+            ],
         ]);
+    }
+
+    /** Cuántas horas sigue operando una empresa después de que termina su plan (vale para todas). */
+    public function gracia(Request $request): RedirectResponse
+    {
+        $datos = $request->validate([
+            'horas' => ['required', 'integer', 'min:0', 'max:'.SuscripcionService::HORAS_GRACIA_MAXIMO],
+        ], [
+            'horas.required' => 'Indica las horas de gracia (0 para bloquear apenas termina el plan).',
+            'horas.integer' => 'Las horas deben ser un número entero.',
+            'horas.min' => 'Las horas no pueden ser negativas.',
+            'horas.max' => 'El máximo es '.SuscripcionService::HORAS_GRACIA_MAXIMO.' horas (30 días).',
+        ]);
+
+        $antes = SuscripcionService::horasGracia();
+        PlataformaAjuste::guardar(SuscripcionService::AJUSTE_GRACIA, (int) $datos['horas']);
+
+        Auditoria::registrar($request->user(), 'plataforma.gracia_editada', 'plataforma_ajuste', null, [
+            'antes_horas' => $antes,
+            'despues_horas' => (int) $datos['horas'],
+        ]);
+
+        $horas = (int) $datos['horas'];
+
+        return back()->with('success', $horas === 0
+            ? 'Sin periodo de gracia: las empresas se bloquean apenas termina el último día de su plan.'
+            : 'Periodo de gracia: '.$horas.' hora'.($horas === 1 ? '' : 's').' después de que termina el plan.');
     }
 
     public function store(Request $request): RedirectResponse

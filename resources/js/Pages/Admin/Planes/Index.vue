@@ -1,12 +1,37 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { useForm } from '@inertiajs/vue3'
-import { Building2, CreditCard, Plus } from '@lucide/vue'
+import { Building2, CreditCard, Hourglass, Plus } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 
 const props = defineProps({
     planes: { type: Array, default: () => [] },
+    // horas que una empresa sigue operando después de que termina su plan: { horas, maximo }
+    gracia: { type: Object, default: () => ({ horas: 1, maximo: 720 }) },
 })
+
+const formGracia = useForm({ horas: props.gracia.horas })
+const ATAJOS_GRACIA = [0, 1, 6, 24, 72]
+const etiquetaHoras = (h) => (h === 0 ? 'Sin gracia' : h % 24 === 0 && h >= 24 ? `${h / 24} día${h === 24 ? '' : 's'}` : `${h} h`)
+// qué significa en la práctica, con un plan que termina el 30 de noviembre
+const ejemploGracia = computed(() => {
+    const h = Number(formGracia.horas)
+    if (!Number.isInteger(h) || h < 0) return ''
+    if (h === 0) return 'Un plan que vence el 30 de noviembre se bloquea apenas termina ese día.'
+    const momento = new Date(2026, 11, 1, 0, 0)
+    momento.setHours(momento.getHours() + h)
+    if (momento.getHours() === 0) {
+        momento.setDate(momento.getDate() - 1)
+        return `Un plan que vence el 30 de noviembre sigue funcionando hasta que termine el ${momento.toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })}.`
+    }
+    const hora = momento.toLocaleTimeString('es-PE', { hour: 'numeric', minute: '2-digit' })
+    const dia = momento.toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })
+    return `Un plan que vence el 30 de noviembre sigue funcionando hasta ${hora.startsWith('1:') ? 'la' : 'las'} ${hora} del ${dia}.`
+})
+
+function guardarGracia() {
+    formGracia.transform((d) => ({ horas: Number(d.horas) })).put('/admin/planes/gracia', { preserveScroll: true })
+}
 
 const LIMITES = [
     { clave: 'max_sucursales', label: 'Máx. sucursales' },
@@ -88,6 +113,52 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
 <template>
     <AppLayout titulo="Planes">
         <div>
+            <!-- periodo de gracia: vale para todas las empresas -->
+            <form class="mb-6 rounded-2xl border border-stone-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900" data-gracia @submit.prevent="guardarGracia">
+                <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                    <div class="flex min-w-0 items-start gap-3">
+                        <div class="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400">
+                            <Hourglass class="size-5" />
+                        </div>
+                        <div class="min-w-0">
+                            <h2 class="font-semibold tracking-tight">Periodo de gracia</h2>
+                            <p class="text-sm text-neutral-500 dark:text-neutral-400">
+                                Horas que una empresa sigue operando después de que termina el último día de su plan. Pasado ese tiempo solo ve la pantalla de Suscripción y su tienda en línea deja de mostrarse. Vale para todas las empresas.
+                            </p>
+                            <p class="mt-1 text-xs text-neutral-400 dark:text-neutral-500" data-gracia-ejemplo>{{ ejemploGracia }}</p>
+                        </div>
+                    </div>
+                    <div class="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-end">
+                        <div>
+                            <label for="gracia_horas" :class="claseLabel">Horas</label>
+                            <input id="gracia_horas" v-model="formGracia.horas" type="number" inputmode="numeric" min="0" :max="gracia.maximo" step="1" :class="[claseInput, 'sm:w-28']" />
+                        </div>
+                        <button
+                            type="submit"
+                            :disabled="formGracia.processing || Number(formGracia.horas) === gracia.horas"
+                            class="inline-flex h-10 items-center justify-center rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                            {{ formGracia.processing ? 'Guardando...' : 'Guardar' }}
+                        </button>
+                    </div>
+                </div>
+                <div class="mt-3 flex flex-wrap gap-2">
+                    <button
+                        v-for="h in ATAJOS_GRACIA"
+                        :key="h"
+                        type="button"
+                        class="h-8 rounded-xl border px-3 text-xs font-medium transition-colors"
+                        :class="Number(formGracia.horas) === h
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                        @click="formGracia.horas = h"
+                    >
+                        {{ etiquetaHoras(h) }}
+                    </button>
+                </div>
+                <p v-if="formGracia.errors.horas" :class="claseError">{{ formGracia.errors.horas }}</p>
+            </form>
+
             <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <p class="text-sm text-neutral-500 dark:text-neutral-400">
                     Edita nombre, precio y límites de cada plan. Los cambios aplican a todas las empresas con ese plan.

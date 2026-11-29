@@ -21,7 +21,7 @@ class VencerSuscripciones extends Command
     {
         $vencidas = Suscripcion::query()
             ->where('estado', 'activa')
-            ->where('fecha_fin', '<', now()->subDays(SuscripcionService::DIAS_GRACIA)->toDateString())
+            ->where('fecha_fin', '<', SuscripcionService::fechaFinMinimaVigente())
             ->update(['estado' => 'vencida']);
 
         $this->info("Suscripciones marcadas como vencidas: {$vencidas}.");

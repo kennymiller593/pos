@@ -16,10 +16,13 @@ use App\Models\TipoAfectacionIgv;
 use App\Models\UnidadMedida;
 use App\Services\IA\AsistenteIaService;
 use App\Services\IA\LectorDePagina;
+use App\Services\ImagenProductoService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia;
 use Laravel\Ai\Prompts\AgentPrompt;
@@ -192,6 +195,94 @@ class DescripcionIaTest extends TestCase
 
         $this->generar(['url' => 'https://fabricante.test/ficha.pdf', 'modelo' => 'gemini|gemini-3.8-flash'])->assertOk()->assertJsonPath('modo', 'enlace');
         RedactorDeDescripcion::assertPrompted(fn (AgentPrompt $p) => $p->attachments->count() === 1 && str_contains($p->prompt, 'PDF adjunto'));
+    }
+
+    // ---------------------------------------------------------------- opción 1b: con el PDF subido
+
+    public function test_con_un_pdf_subido_redacta_con_el_archivo_y_no_lo_guarda_en_ningun_lado(): void
+    {
+        $this->activar();
+        Http::fake();
+        Storage::fake('public');
+        Storage::fake(ImagenProductoService::DISCO);
+        Storage::fake('local');
+        RedactorDeDescripcion::fake([self::BORRADOR]);
+        $pdf = self::pdf('CONTENIDO_UNICO_DE_LA_FICHA');
+
+        $r = $this->actingAs($this->admin)->post("/tienda-en-linea/productos/{$this->producto->id}/descripcion-ia", [
+            'pdf' => UploadedFile::fake()->createWithContent('Ficha técnica Ridomil.pdf', $pdf),
+            'modelo' => 'gemini|gemini-3.8-flash',
+            // si llegan los dos, manda el PDF: el enlace ni se descarga
+            'url' => 'https://fabricante.test/otra-cosa',
+            'borrador' => 'fungicida para rancha',
+        ], ['Accept' => 'application/json'])->assertOk();
+
+        $r->assertJsonPath('modo', 'pdf')->assertJsonPath('descripcion', self::BORRADOR);
+        $this->assertStringContainsString('el archivo no se guardó', $r->json('aviso'));
+        Http::assertNothingSent();
+
+        // el modelo recibió el archivo adjunto y las mismas reglas de "solo lo que dice la fuente"
+        RedactorDeDescripcion::assertPrompted(fn (AgentPrompt $p) => $p->attachments->count() === 1
+            && str_contains($p->prompt, 'PDF adjunto') && str_contains($p->prompt, 'ÚNICAMENTE') && str_contains($p->prompt, 'fungicida para rancha'));
+
+        // no quedó en ningún disco...
+        foreach (['public', ImagenProductoService::DISCO, 'local'] as $disco) {
+            $this->assertSame([], Storage::disk($disco)->allFiles(), "Se guardó un archivo en el disco {$disco}");
+        }
+        // ...ni su contenido en la base: del PDF solo se anota el nombre del archivo
+        $mensajes = MensajeIa::where('empresa_id', $this->empresa->id)->orderBy('creado_en')->get();
+        $this->assertSame('[Descripción desde PDF subido] Ficha técnica Ridomil.pdf', $mensajes->firstWhere('rol', 'user')->contenido);
+        $this->assertStringNotContainsString('CONTENIDO_UNICO_DE_LA_FICHA', $mensajes->toJson());
+        $this->assertStringNotContainsString(base64_encode('CONTENIDO_UNICO_DE_LA_FICHA'), $mensajes->toJson());
+        $this->assertNull($this->producto->refresh()->descripcion);
+        $this->assertSame('gemini', $mensajes->firstWhere('rol', 'assistant')->proveedor_codigo);
+    }
+
+    public function test_el_pdf_subido_se_valida_antes_de_gastar_nada(): void
+    {
+        $this->activar();
+        Http::fake();
+        RedactorDeDescripcion::fake([self::BORRADOR]);
+        $subir = fn (UploadedFile $archivo, ?string $modelo = 'gemini|gemini-3.8-flash') => $this->actingAs($this->admin)
+            ->post("/tienda-en-linea/productos/{$this->producto->id}/descripcion-ia", ['pdf' => $archivo, 'modelo' => $modelo], ['Accept' => 'application/json']);
+
+        // no es un PDF (aunque se llame .pdf), o es otro tipo de archivo
+        // (lo frena la validación del formulario o, si el nombre engaña, la comprobación del contenido)
+        foreach ([UploadedFile::fake()->createWithContent('ficha.pdf', 'esto es un texto cualquiera'), UploadedFile::fake()->image('ficha.jpg'), UploadedFile::fake()->image('disfrazada.pdf')] as $falso) {
+            $r = $subir($falso)->assertStatus(422);
+            $this->assertContains($r->json('message') ?? $r->json('mensaje'), ['El archivo debe ser un PDF.', 'Ese archivo no es un PDF. Sube la ficha del producto en PDF.'], $falso->getClientOriginalName());
+        }
+
+        // pesa más de 5 MB
+        $r = $subir(UploadedFile::fake()->createWithContent('grande.pdf', self::pdf(str_repeat('x', 5_100_000))))->assertStatus(422);
+        $this->assertSame('Ese PDF pesa más de 5 MB. Sube uno más liviano o usa el enlace de la ficha.', $r->json('message') ?? $r->json('mensaje'));
+
+        // el modelo elegido no lee PDF: se dice cuál elegir
+        $subir(UploadedFile::fake()->createWithContent('ficha.pdf', self::pdf('ficha')), 'deepseek|deepseek-flash')->assertStatus(422)
+            ->assertJsonPath('mensaje', 'El archivo es un PDF y '.ProveedorIa::findOrFail('deepseek')->nombre.' no los lee. Elige '.ProveedorIa::findOrFail('gemini')->nombre.' y vuelve a generar.');
+
+        RedactorDeDescripcion::assertNeverPrompted();
+        $this->assertSame(0, ConversacionIa::where('empresa_id', $this->empresa->id)->where('canal', 'descripcion')->count());
+    }
+
+    public function test_si_el_pdf_no_habla_del_producto_se_dice_y_el_gasto_se_registra(): void
+    {
+        $this->activar();
+        RedactorDeDescripcion::fake([RedactorDeDescripcion::SIN_DATOS]);
+
+        $this->actingAs($this->admin)->post("/tienda-en-linea/productos/{$this->producto->id}/descripcion-ia", [
+            'pdf' => UploadedFile::fake()->createWithContent('otra.pdf', self::pdf('otra cosa')), 'modelo' => 'gemini|gemini-3.8-flash',
+        ], ['Accept' => 'application/json'])->assertStatus(422)
+            ->assertJsonPath('mensaje', 'Ese PDF no parece hablar de este producto, así que no se generó nada. Revisa que sea la ficha correcta.');
+
+        $this->assertSame(1, MensajeIa::where('empresa_id', $this->empresa->id)->where('rol', 'assistant')->count());
+    }
+
+    /** Un PDF mínimo pero real (el servidor comprueba el tipo por su contenido, no por el nombre). */
+    private static function pdf(string $texto): string
+    {
+        return "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+            ."3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>\nendobj\n% {$texto}\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
     }
 
     public function test_si_la_pagina_no_habla_del_producto_no_hay_borrador_pero_el_gasto_se_registra(): void

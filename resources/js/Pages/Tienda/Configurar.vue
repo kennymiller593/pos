@@ -10,6 +10,8 @@ import {
     ExternalLink,
     Eye,
     EyeOff,
+    FileText,
+    FileUp,
     Globe,
     ImageOff,
     ImagePlus,
@@ -502,13 +504,57 @@ function editarDescripcion(producto) {
     // abrir (otro producto, o el mismo otra vez) invalida la generación que siguiera en curso
     turnoIa += 1
     Object.assign(ia.value, { url: '', error: '', aviso: '', anterior: null, generando: false })
+    quitarPdf()
 }
 
-// ---- redactar la descripción con IA (desde el enlace de la ficha o desde el nombre) ----
+// ---- redactar la descripción con IA (desde el enlace de la ficha, desde su PDF o desde el nombre) ----
 // El modelo elegido se recuerda entre productos; el resultado va al cuadro de texto y NO se guarda solo.
 const ia = ref({ url: '', modelo: props.iaDescripcion?.modelos?.[0]?.clave ?? '', generando: false, error: '', aviso: '', anterior: null })
 // número de la generación vigente: una respuesta que llega tarde (se cerró el modal o se abrió otro producto) se descarta
 let turnoIa = 0
+
+// La ficha en PDF (hay proveedores que solo la entregan así). Se envía con el pedido y el servidor no la guarda.
+const PDF_MAXIMO = 5 * 1000 * 1000
+const pdfFicha = ref(null)
+const entradaPdf = ref(null)
+const pesoPdf = computed(() => {
+    const bytes = pdfFicha.value?.size ?? 0
+    return bytes < 1000000 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1000000).toFixed(1)} MB`
+})
+
+function elegirPdf(evento) {
+    const archivo = evento.target.files?.[0] ?? null
+    evento.target.value = '' // para poder volver a elegir el mismo archivo
+    if (!archivo) return
+
+    Object.assign(ia.value, { error: '', aviso: '' })
+    if (archivo.type !== 'application/pdf' && !/\.pdf$/i.test(archivo.name)) {
+        ia.value.error = 'El archivo debe ser un PDF.'
+        return
+    }
+    if (archivo.size > PDF_MAXIMO) {
+        ia.value.error = `Ese PDF pesa ${(archivo.size / 1000000).toFixed(1)} MB y el máximo es 5 MB. Sube uno más liviano o usa el enlace de la ficha.`
+        return
+    }
+    pdfFicha.value = archivo
+
+    // si el modelo elegido no lee PDF, se pasa al primero que sí (y se avisa)
+    const modelos = props.iaDescripcion?.modelos ?? []
+    const actual = modelos.find((m) => m.clave === ia.value.modelo)
+    const capaz = modelos.find((m) => m.lee_pdf)
+    if (actual && !actual.lee_pdf) {
+        if (capaz) {
+            ia.value.modelo = capaz.clave
+            ia.value.aviso = `${actual.nombre} no lee PDF: cambié el modelo a ${capaz.nombre}.`
+        } else {
+            ia.value.error = 'Ninguno de los modelos disponibles lee PDF. Usa el enlace de la ficha.'
+        }
+    }
+}
+
+function quitarPdf() {
+    pdfFicha.value = null
+}
 
 function xsrf() {
     const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)
@@ -522,10 +568,17 @@ async function generarConIa() {
     const turno = ++turnoIa
     Object.assign(ia.value, { generando: true, error: '', aviso: '' })
     try {
+        // como formulario (no JSON) para poder adjuntar el PDF; el navegador pone solo el Content-Type
+        const cuerpo = new FormData()
+        if (pdfFicha.value) cuerpo.append('pdf', pdfFicha.value, pdfFicha.value.name)
+        else if (ia.value.url) cuerpo.append('url', ia.value.url)
+        if (ia.value.modelo) cuerpo.append('modelo', ia.value.modelo)
+        if (formDescripcion.descripcion) cuerpo.append('borrador', formDescripcion.descripcion)
+
         const r = await fetch(`/tienda-en-linea/productos/${producto.id}/descripcion-ia`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': xsrf(), 'X-Requested-With': 'XMLHttpRequest' },
-            body: JSON.stringify({ url: ia.value.url || null, modelo: ia.value.modelo || null, borrador: formDescripcion.descripcion || null }),
+            headers: { Accept: 'application/json', 'X-XSRF-TOKEN': xsrf(), 'X-Requested-With': 'XMLHttpRequest' },
+            body: cuerpo,
         })
         const datos = await r.json().catch(() => ({}))
         // si mientras tanto cerraron el modal o abrieron otro producto, el borrador ya no corresponde
@@ -535,7 +588,9 @@ async function generarConIa() {
                 ? 'Tu sesión expiró. Recarga la página y vuelve a intentarlo.'
                 : r.status === 429
                     ? 'Has generado varias seguidas. Espera un minuto y vuelve a intentarlo.'
-                    : (datos.mensaje ?? datos.message ?? 'No se pudo generar la descripción. Inténtalo de nuevo.')
+                    : r.status === 413
+                        ? 'Ese archivo pesa demasiado. El máximo es 5 MB.'
+                        : (datos.mensaje ?? datos.message ?? 'No se pudo generar la descripción. Inténtalo de nuevo.')
             return
         }
         ia.value.anterior = formDescripcion.descripcion
@@ -1387,7 +1442,7 @@ function guardarDescripcion() {
             <div v-if="editando" class="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4">
                 <div class="fixed inset-0 bg-neutral-950/60" @click="cerrarDescripcion" />
                 <form
-                    class="relative w-full max-w-lg rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    class="relative w-full max-w-lg min-w-0 rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
                     @submit.prevent="guardarDescripcion"
                 >
                     <div class="mb-1 flex items-start justify-between gap-3">
@@ -1413,28 +1468,50 @@ function guardarDescripcion() {
                     <p v-else :class="claseAyuda">{{ formDescripcion.descripcion.length }} de 3000. Sale en la página del producto. Separa los párrafos con una línea en blanco; puedes dejarla vacía.</p>
 
                     <!-- redactar con IA: desde el enlace de la ficha o, sin enlace, desde el nombre (si la plataforma lo activó) -->
-                    <div v-if="iaDescripcion?.modelos?.length" class="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-neutral-800 dark:bg-neutral-950" data-ia-descripcion>
+                    <div v-if="iaDescripcion?.modelos?.length" class="mt-4 min-w-0 rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-neutral-800 dark:bg-neutral-950" data-ia-descripcion>
                         <p class="flex items-center gap-1.5 text-sm font-semibold">
                             <Sparkles class="size-4 text-emerald-600 dark:text-emerald-400" />
                             Redactar con IA
                         </p>
                         <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
-                            Pega el enlace de la ficha del producto y la IA redacta con lo que diga esa página. Sin enlace, redacta solo con el nombre (sin dosis ni cifras).
+                            Pega el enlace de la ficha del producto o sube su PDF, y la IA redacta con lo que diga. Sin ninguno de los dos, redacta solo con el nombre (sin dosis ni cifras).
                         </p>
 
-                        <label for="ia_url" class="sr-only">Enlace de la ficha del producto</label>
-                        <input
-                            id="ia_url"
-                            v-model.trim="ia.url"
-                            type="url"
-                            inputmode="url"
-                            autocomplete="off"
-                            maxlength="1000"
-                            :disabled="ia.generando"
-                            placeholder="https://… enlace de la ficha (opcional)"
-                            class="mt-2.5 h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900 dark:placeholder-neutral-500"
-                            @keydown.enter.prevent="generarConIa"
-                        />
+                        <!-- la ficha: un enlace o un PDF (el PDF manda si están los dos) -->
+                        <div class="mt-2.5 flex gap-2">
+                            <label for="ia_url" class="sr-only">Enlace de la ficha del producto</label>
+                            <input
+                                id="ia_url"
+                                v-model.trim="ia.url"
+                                type="url"
+                                inputmode="url"
+                                autocomplete="off"
+                                maxlength="1000"
+                                :disabled="ia.generando || !!pdfFicha"
+                                :placeholder="pdfFicha ? 'Se usará el PDF' : 'https://… enlace de la ficha'"
+                                class="h-10 min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900 dark:placeholder-neutral-500"
+                                @keydown.enter.prevent="generarConIa"
+                            />
+                            <input ref="entradaPdf" type="file" accept="application/pdf,.pdf" class="hidden" data-pdf-ia @change="elegirPdf" />
+                            <button
+                                type="button"
+                                :disabled="ia.generando"
+                                class="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-sm font-medium transition-colors hover:bg-stone-50 disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+                                title="Sube la ficha del producto en PDF (máximo 5 MB). No se guarda."
+                                data-subir-pdf
+                                @click="entradaPdf?.click()"
+                            >
+                                <FileUp class="size-4" />
+                                {{ pdfFicha ? 'Cambiar' : 'Subir PDF' }}
+                            </button>
+                        </div>
+                        <p v-if="pdfFicha" class="mt-2 flex min-w-0 items-center gap-2 overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-200" data-pdf-elegido>
+                            <FileText class="size-4 shrink-0" />
+                            <span class="min-w-0 flex-1 truncate"><span class="font-semibold">{{ pdfFicha.name }}</span> · {{ pesoPdf }} · no se guarda, solo se lee para redactar</span>
+                            <button type="button" :disabled="ia.generando" class="shrink-0 rounded-lg p-1 hover:bg-emerald-100 disabled:opacity-60 dark:hover:bg-emerald-900/40" aria-label="Quitar el PDF" @click="quitarPdf">
+                                <X class="size-4" />
+                            </button>
+                        </p>
 
                         <div class="mt-2 flex flex-col gap-2 sm:flex-row">
                             <label for="ia_modelo" class="sr-only">Modelo de IA</label>
@@ -1455,7 +1532,7 @@ function guardarDescripcion() {
                             >
                                 <LoaderCircle v-if="ia.generando" class="size-4 animate-spin" />
                                 <Sparkles v-else class="size-4" />
-                                {{ ia.generando ? (ia.url ? 'Leyendo la ficha…' : 'Redactando…') : 'Generar con IA' }}
+                                {{ ia.generando ? (ia.url || pdfFicha ? 'Leyendo la ficha…' : 'Redactando…') : 'Generar con IA' }}
                             </button>
                         </div>
 

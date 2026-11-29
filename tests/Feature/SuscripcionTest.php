@@ -4,11 +4,16 @@ namespace Tests\Feature;
 
 use App\Models\Empresa;
 use App\Models\Plan;
+use App\Models\PlataformaAjuste;
 use App\Models\Rubro;
 use App\Models\Suscripcion;
 use App\Models\Usuario;
 use App\Services\SuscripcionService;
 use App\Support\DocumentoIdentidad;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\URL;
 use Tests\Concerns\CreaEscenarioPos;
 use Tests\TestCase;
 
@@ -74,12 +79,109 @@ class SuscripcionTest extends TestCase
         $this->actingAs($this->admin)->post('/logout')->assertRedirect('/login');
     }
 
-    public function test_en_los_dias_de_gracia_se_sigue_operando(): void
+    /** El plan termina el 30 de noviembre: cubre ese día entero y la gracia corre desde las 00:00 del 1 de diciembre. */
+    private function planQueTerminaEl30(): void
     {
-        $this->vencerSuscripcion(diasAtras: 2);
+        Suscripcion::where('empresa_id', $this->empresa->id)->update(['fecha_inicio' => '2026-11-01', 'fecha_fin' => '2026-11-30']);
+    }
 
-        $this->actingAs($this->admin)->get('/dashboard')->assertOk()
-            ->assertInertia(fn ($p) => $p->where('auth.user.suscripcion.estado', 'en_gracia'));
+    private function horasDeGracia(int $horas): void
+    {
+        PlataformaAjuste::guardar(SuscripcionService::AJUSTE_GRACIA, $horas);
+    }
+
+    private function estado(): string
+    {
+        return app(SuscripcionService::class)->resumen($this->empresa->refresh())['estado'];
+    }
+
+    public function test_la_gracia_es_de_una_hora_despues_del_ultimo_dia_del_plan(): void
+    {
+        $this->horasDeGracia(1);
+        $this->planQueTerminaEl30();
+
+        // el último día se opera normal, hasta las 23:59
+        $this->travelTo(Carbon::parse('2026-11-30 23:59:00'));
+        $this->assertSame('activa', $this->estado());
+
+        // de 00:00 a 00:59 está en gracia: se sigue operando y el aviso dice hasta cuándo
+        $this->travelTo(Carbon::parse('2026-12-01 00:30:00'));
+        $this->assertSame('en_gracia', $this->estado());
+        $this->actingAs($this->admin)->get('/dashboard')->assertOk()->assertInertia(fn ($p) => $p
+            ->where('auth.user.suscripcion.estado', 'en_gracia')
+            ->where('auth.user.suscripcion.gracia_hasta', '2026-12-01 01:00:00')
+            ->where('auth.user.suscripcion.gracia_horas', 1));
+
+        // a la 1:00 se bloquea
+        $this->travelTo(Carbon::parse('2026-12-01 01:00:00'));
+        $this->assertSame('vencida', $this->estado());
+        $this->assertNull(app(SuscripcionService::class)->vigente($this->empresa));
+        $this->actingAs($this->admin)->get('/pos')->assertRedirect('/suscripcion');
+    }
+
+    public function test_las_horas_de_gracia_se_configuran_y_cero_bloquea_al_terminar_el_dia(): void
+    {
+        $this->planQueTerminaEl30();
+        $this->travelTo(Carbon::parse('2026-12-01 00:10:00'));
+
+        $this->horasDeGracia(0);
+        $this->assertSame('vencida', $this->estado());
+
+        // 72 horas = los 3 días de antes
+        $this->horasDeGracia(72);
+        $this->travelTo(Carbon::parse('2026-12-03 23:59:00'));
+        $this->assertSame('en_gracia', $this->estado());
+        $this->travelTo(Carbon::parse('2026-12-04 00:00:00'));
+        $this->assertSame('vencida', $this->estado());
+    }
+
+    public function test_sin_el_ajuste_guardado_la_gracia_es_de_una_hora(): void
+    {
+        PlataformaAjuste::query()->where('clave', SuscripcionService::AJUSTE_GRACIA)->delete();
+        Cache::flush();
+
+        $this->assertSame(1, SuscripcionService::horasGracia());
+    }
+
+    public function test_la_tienda_en_linea_tambien_se_apaga_al_terminar_la_gracia(): void
+    {
+        $this->empresa->forceFill(['tienda_habilitada' => true])->save();
+        $this->empresa->update(['tienda_slug' => 'gracia', 'tienda_publicada' => true, 'tienda_config' => ['whatsapp' => '987654321']]);
+        $this->horasDeGracia(1);
+        $this->planQueTerminaEl30();
+
+        $this->travelTo(Carbon::parse('2026-12-01 00:30:00'));
+        $this->get('http://gracia.tienda.test/')->assertOk();
+
+        $this->travelTo(Carbon::parse('2026-12-01 01:05:00'));
+        $this->get('http://gracia.tienda.test/')->assertNotFound();
+        URL::setRequest(Request::create(config('app.url')));
+    }
+
+    public function test_el_superadmin_cambia_las_horas_de_gracia(): void
+    {
+        $plataforma = $this->crearUsuario('admin', 'plataforma'.random_int(1000, 999999).'@test.local');
+        $plataforma->forceFill(['es_superadmin' => true])->save();
+
+        $this->actingAs($plataforma)->get('/admin/planes')->assertInertia(fn ($p) => $p
+            ->where('gracia.horas', SuscripcionService::horasGracia())
+            ->where('gracia.maximo', SuscripcionService::HORAS_GRACIA_MAXIMO));
+
+        $this->actingAs($plataforma)->put('/admin/planes/gracia', ['horas' => 24])->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertSame(24, SuscripcionService::horasGracia());
+        $this->assertDatabaseHas('auditoria', ['accion' => 'plataforma.gracia_editada']);
+
+        $this->actingAs($plataforma)->put('/admin/planes/gracia', ['horas' => 0])->assertSessionHasNoErrors();
+        $this->assertSame(0, SuscripcionService::horasGracia());
+
+        foreach ([-1, 721, 'dos', null, 1.5] as $malo) {
+            $this->actingAs($plataforma)->put('/admin/planes/gracia', ['horas' => $malo])->assertSessionHasErrors('horas');
+        }
+        $this->assertSame(0, SuscripcionService::horasGracia());
+
+        // el administrador de un negocio no puede cambiarla
+        $this->actingAs($this->admin)->put('/admin/planes/gracia', ['horas' => 100])->assertForbidden();
+        $this->assertSame(0, SuscripcionService::horasGracia());
     }
 
     public function test_una_empresa_desactivada_no_entra(): void
@@ -178,6 +280,21 @@ class SuscripcionTest extends TestCase
 
         $this->artisan('suscripciones:vencer')->assertSuccessful();
 
+        $this->assertSame('vencida', Suscripcion::where('empresa_id', $this->empresa->id)->value('estado'));
+    }
+
+    public function test_el_comando_de_vencimiento_respeta_la_gracia(): void
+    {
+        $this->horasDeGracia(1);
+        $this->planQueTerminaEl30();
+
+        // a las 00:10 del día siguiente sigue en gracia: no se marca
+        $this->travelTo(Carbon::parse('2026-12-01 00:10:00'));
+        $this->artisan('suscripciones:vencer')->assertSuccessful();
+        $this->assertSame('activa', Suscripcion::where('empresa_id', $this->empresa->id)->value('estado'));
+
+        $this->travelTo(Carbon::parse('2026-12-01 01:10:00'));
+        $this->artisan('suscripciones:vencer')->assertSuccessful();
         $this->assertSame('vencida', Suscripcion::where('empresa_id', $this->empresa->id)->value('estado'));
     }
 }

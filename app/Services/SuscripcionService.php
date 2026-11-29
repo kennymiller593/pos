@@ -6,9 +6,11 @@ use App\Exceptions\ErrorDeNegocio;
 use App\Models\Comprobante;
 use App\Models\Empresa;
 use App\Models\Plan;
+use App\Models\PlataformaAjuste;
 use App\Models\Sucursal;
 use App\Models\Suscripcion;
 use App\Models\Usuario;
+use Carbon\CarbonInterface;
 
 /**
  * Estado y límites de la suscripción de cada empresa. Sin pasarela de pago
@@ -19,8 +21,38 @@ class SuscripcionService
 {
     public const DIAS_PRUEBA = 14;
 
-    /** Días de gracia tras el vencimiento antes de bloquear el acceso. */
-    public const DIAS_GRACIA = 3;
+    /** Ajuste de la plataforma con las horas de gracia (Superadmin → Planes). */
+    public const AJUSTE_GRACIA = 'suscripcion_gracia_horas';
+
+    /** Horas de gracia si el ajuste todavía no existe. */
+    public const HORAS_GRACIA = 1;
+
+    /** Tope del ajuste: un mes. */
+    public const HORAS_GRACIA_MAXIMO = 720;
+
+    /**
+     * Horas que una empresa sigue operando después de que termina el último día de su plan.
+     * El plan cubre su fecha de fin completa (hasta las 23:59); la gracia empieza a las 00:00 del día siguiente.
+     */
+    public static function horasGracia(): int
+    {
+        return max(0, min(self::HORAS_GRACIA_MAXIMO, (int) PlataformaAjuste::valor(self::AJUSTE_GRACIA, self::HORAS_GRACIA)));
+    }
+
+    /**
+     * La última fecha de fin que todavía da acceso ahora: un plan que terminó el día D sirve hasta las 00:00 del
+     * día D+1 más las horas de gracia, o sea mientras D >= la fecha de (ahora - horas de gracia).
+     */
+    public static function fechaFinMinimaVigente(): string
+    {
+        return now()->subHours(self::horasGracia())->toDateString();
+    }
+
+    /** Hasta cuándo da acceso una suscripción: el final de su último día más la gracia. */
+    public static function accesoHasta(Suscripcion $suscripcion): CarbonInterface
+    {
+        return $suscripcion->fecha_fin->copy()->addDay()->startOfDay()->addHours(self::horasGracia());
+    }
 
     /** Suscripción que hoy da acceso (activa y dentro de fecha + gracia), o null. */
     public function vigente(Empresa $empresa): ?Suscripcion
@@ -28,7 +60,7 @@ class SuscripcionService
         return Suscripcion::query()
             ->where('empresa_id', $empresa->id)
             ->where('estado', 'activa')
-            ->where('fecha_fin', '>=', now()->subDays(self::DIAS_GRACIA)->toDateString())
+            ->where('fecha_fin', '>=', self::fechaFinMinimaVigente())
             ->with('plan')
             ->orderByDesc('fecha_fin')
             ->first();
@@ -101,14 +133,18 @@ class SuscripcionService
         $suscripcion = $this->vigente($empresa) ?? $this->ultima($empresa);
 
         if (! $suscripcion) {
-            return ['estado' => 'sin_plan', 'plan' => null, 'fecha_fin' => null, 'dias_restantes' => 0, 'es_prueba' => false, 'vigente' => false];
+            return ['estado' => 'sin_plan', 'plan' => null, 'fecha_fin' => null, 'dias_restantes' => 0, 'es_prueba' => false, 'vigente' => false, 'gracia_hasta' => null, 'gracia_horas' => self::horasGracia()];
         }
 
         $diasRestantes = (int) now()->startOfDay()->diffInDays($suscripcion->fecha_fin->startOfDay(), false);
-        $vigente = $suscripcion->estado === 'activa' && $diasRestantes >= -self::DIAS_GRACIA;
+        $hasta = self::accesoHasta($suscripcion);
+        $vigente = $suscripcion->estado === 'activa' && now()->lt($hasta);
 
         return [
             'estado' => $vigente ? ($diasRestantes < 0 ? 'en_gracia' : 'activa') : 'vencida',
+            // hasta cuándo se puede seguir operando (fin del plan + gracia), para el aviso de "renueva antes de..."
+            'gracia_hasta' => $hasta->toDateTimeString(),
+            'gracia_horas' => self::horasGracia(),
             'plan' => $suscripcion->plan?->nombre,
             'plan_codigo' => $suscripcion->plan?->codigo,
             'fecha_fin' => $suscripcion->fecha_fin->toDateString(),
