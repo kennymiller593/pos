@@ -241,13 +241,20 @@ class Tienda
     /**
      * Expresión para la ruta de un dominio propio: cualquier nombre con terminación de letras
      * (nunca una IP ni localhost) que no sea nuestro dominio ni uno bajo él, ni el host del sistema.
+     *
+     * Las exclusiones NO pueden usar "$" para decir "aquí termina el nombre". Con las rutas en caché
+     * (producción) el enrutador junta host y ruta en un solo texto ("pos.inkanet.pro./asistente") y ese "$"
+     * deja de coincidir: las rutas de tienda con parte variable ("/{retirada}", "/catalogo/{ref}") pasaban a
+     * atender también el dominio del sistema, y /asistente del panel daba 404. En su lugar se pide que
+     * después del nombre no siga otra parte del host (ni letra, ni guion, ni ".algo").
      */
     public static function patronDeDominioPropio(): string
     {
         $nuestro = preg_quote((string) self::dominio(), '/');
         $hostApp = preg_quote((string) config('tienda.host_app'), '/');
+        $fin = '(?![a-z0-9-]|\.[a-z0-9])';
 
-        return "(?!(?:[a-z0-9-]+\.)*{$nuestro}$)(?!{$hostApp}$)[a-z0-9][a-z0-9.-]*\.[a-z]{2,24}";
+        return "(?!(?:[a-z0-9-]+\.)*{$nuestro}{$fin})(?!{$hostApp}{$fin})[a-z0-9][a-z0-9.-]*\.[a-z]{2,24}";
     }
 
     /** Hosts de confianza que agrega la tienda (expresiones, como las espera TrustHosts). */
