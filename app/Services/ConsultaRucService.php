@@ -2,13 +2,12 @@
 
 namespace App\Services;
 
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
 
 /**
  * Consulta de RUC en SUNAT vía Decolecta. Cachea los aciertos 24 h (y los
- * "no existe" 1 h) para no gastar el plan.
+ * "no existe" 1 h) para no gastar el plan. La cuenta con que se consulta la
+ * elige ConsultaApiService (las administra la plataforma).
  */
 class ConsultaRucService
 {
@@ -16,13 +15,14 @@ class ConsultaRucService
 
     public const SIN_SERVICIO = 'sin_servicio';
 
+    public function __construct(private readonly ConsultaApiService $api) {}
+
     /**
      * @return array{ruc: string, razon_social: ?string, direccion: ?string, distrito: ?string, provincia: ?string, departamento: ?string, ubigeo: ?string, estado: ?string, condicion: ?string}|string
-     *                                                                                                                                                                                                  Datos normalizados, NO_EXISTE si SUNAT no lo tiene, o SIN_SERVICIO si la API no respondió.
      */
     public function consultar(string $numero): array|string
     {
-        if (blank(config('services.decolecta.token'))) {
+        if (! $this->api->configurado()) {
             return self::SIN_SERVICIO;
         }
 
@@ -34,29 +34,25 @@ class ConsultaRucService
         }
 
         if ($datos === null) {
-            try {
-                $respuesta = Http::withToken(config('services.decolecta.token'))
-                    ->acceptJson()
-                    ->timeout(10)
-                    ->get(config('services.decolecta.url').'/sunat/ruc', ['numero' => $numero]);
+            $respuesta = $this->api->pedir('sunat/ruc', ['numero' => $numero]);
 
-                // Decolecta responde 422 cuando el RUC no existe en SUNAT
-                if ($respuesta->notFound() || $respuesta->unprocessableEntity()) {
-                    Cache::put($claveCache, self::NO_EXISTE, now()->addHour());
-
-                    return self::NO_EXISTE;
-                }
-
-                $respuesta->throw();
-                $datos = $respuesta->json();
-                Cache::put($claveCache, $datos, now()->addDay());
-            } catch (ConnectionException) {
-                return self::SIN_SERVICIO;
-            } catch (\Throwable $e) {
-                report($e);
-
+            if ($respuesta === null) {
                 return self::SIN_SERVICIO;
             }
+
+            // Decolecta responde 422 cuando el RUC no existe en SUNAT
+            if ($respuesta->notFound() || $respuesta->unprocessableEntity()) {
+                Cache::put($claveCache, self::NO_EXISTE, now()->addHour());
+
+                return self::NO_EXISTE;
+            }
+
+            $datos = $respuesta->json();
+            if (! $respuesta->successful() || ! is_array($datos)) {
+                return self::SIN_SERVICIO;
+            }
+
+            Cache::put($claveCache, $datos, now()->addDay());
         }
 
         // SUNAT devuelve "-" en varios campos (tipico en RUC 10 de personas naturales)

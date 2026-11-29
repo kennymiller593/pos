@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Admin\AgenteIaController as AdminAgenteIaController;
 use App\Http\Controllers\Admin\CuentaController as AdminCuentaController;
+use App\Http\Controllers\Admin\CuentaConsultaController as AdminCuentaConsultaController;
 use App\Http\Controllers\Admin\EmpresaController as AdminEmpresaController;
 use App\Http\Controllers\Admin\ErrorClienteController as AdminErrorClienteController;
 use App\Http\Controllers\ErrorClienteController;
@@ -211,6 +212,13 @@ Route::middleware('auth')->group(function () {
         Route::put('/ia/agentes/{agente}', [AdminAgenteIaController::class, 'update'])->name('ia.agentes.update');
         Route::post('/ia/agentes/{agente}/activar-rubro', [AdminAgenteIaController::class, 'activarRubro'])->name('ia.agentes.rubro');
         Route::post('/ia/agentes/{agente}/probar', [AdminAgenteIaController::class, 'probar'])->middleware('throttle:20,1')->name('ia.agentes.probar');
+        // consultas de DNI y RUC: las cuentas de la API que usan todos los negocios (cuál se usa y cuáles respaldan)
+        Route::get('/consultas', [AdminCuentaConsultaController::class, 'index'])->name('consultas.index');
+        Route::post('/consultas', [AdminCuentaConsultaController::class, 'store'])->name('consultas.store');
+        Route::put('/consultas/{cuenta}', [AdminCuentaConsultaController::class, 'update'])->whereUuid('cuenta')->name('consultas.update');
+        Route::post('/consultas/{cuenta}/usar', [AdminCuentaConsultaController::class, 'usar'])->whereUuid('cuenta')->name('consultas.usar');
+        Route::post('/consultas/{cuenta}/probar', [AdminCuentaConsultaController::class, 'probar'])->whereUuid('cuenta')->middleware('throttle:20,1')->name('consultas.probar');
+        Route::delete('/consultas/{cuenta}', [AdminCuentaConsultaController::class, 'destroy'])->whereUuid('cuenta')->name('consultas.destroy');
         Route::get('/planes', [AdminPlanController::class, 'index'])->name('planes.index');
         Route::post('/planes', [AdminPlanController::class, 'store'])->name('planes.store');
         Route::put('/planes/{plan}', [AdminPlanController::class, 'update'])->name('planes.update');

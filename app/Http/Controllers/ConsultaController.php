@@ -3,12 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\Ubigeo;
+use App\Services\ConsultaApiService;
 use App\Services\ConsultaRucService;
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
 
 class ConsultaController extends Controller
 {
@@ -27,30 +26,29 @@ class ConsultaController extends Controller
     }
 
     /** Consulta un DNI en RENIEC via Decolecta. Cachea los aciertos 24h. */
-    public function dni(string $numero): JsonResponse
+    public function dni(string $numero, ConsultaApiService $api): JsonResponse
     {
         $claveCache = "consulta.dni.{$numero}";
         $datos = Cache::get($claveCache);
 
         if ($datos === null) {
-            try {
-                $respuesta = Http::withToken(config('services.decolecta.token'))
-                    ->acceptJson()
-                    ->timeout(10)
-                    ->get(config('services.decolecta.url').'/reniec/dni', ['numero' => $numero]);
+            // la cuenta la elige el servicio (las administra la plataforma); null = ninguna pudo o no hubo conexión
+            $respuesta = $api->pedir('reniec/dni', ['numero' => $numero]);
 
-                if ($respuesta->notFound() || $respuesta->unprocessableEntity()) {
-                    return response()->json(['message' => 'No se encontró el DNI en RENIEC.'], 404);
-                }
+            if ($respuesta === null) {
+                return response()->json(['message' => 'La consulta a RENIEC no está disponible en este momento. Completa los datos manualmente.'], 503);
+            }
 
-                $respuesta->throw();
-                $datos = $respuesta->json();
-                Cache::put($claveCache, $datos, now()->addDay());
-            } catch (ConnectionException) {
-                return response()->json(['message' => 'No se pudo conectar con RENIEC. Intenta de nuevo.'], 503);
-            } catch (\Throwable) {
+            if ($respuesta->notFound() || $respuesta->unprocessableEntity()) {
+                return response()->json(['message' => 'No se encontró el DNI en RENIEC.'], 404);
+            }
+
+            $datos = $respuesta->json();
+            if (! $respuesta->successful() || ! is_array($datos)) {
                 return response()->json(['message' => 'La consulta a RENIEC falló. Completa los datos manualmente.'], 502);
             }
+
+            Cache::put($claveCache, $datos, now()->addDay());
         }
 
         return response()->json([
