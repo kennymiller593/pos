@@ -6,10 +6,12 @@ use App\Models\Comprobante;
 use App\Models\ComprobanteDetalle;
 use App\Models\MovimientoInventario;
 use App\Models\Producto;
+use App\Models\UnidadMedida;
 use App\Services\ReportesNegocioService;
 use App\Support\ExportadorExcel;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -38,6 +40,7 @@ class ReporteController extends Controller
     public const CATALOGO = [
         ['grupo' => 'Ventas', 'reportes' => [
             ['valor' => 'ventas', 'label' => 'Detalle de ventas', 'descripcion' => 'Cada comprobante emitido, con su cliente, condición y vendedor.'],
+            ['valor' => 'ventas_productos', 'label' => 'Ventas con sus productos', 'descripcion' => 'Cada venta con los productos que llevó: cantidad, unidad y precio. Para revisarlas o emitir sus boletas de corrido.'],
             ['valor' => 'productos', 'label' => 'Por producto', 'descripcion' => 'Qué productos se venden más y cuánto pesa cada uno en tu venta.'],
             ['valor' => 'categorias', 'label' => 'Por categoría', 'descripcion' => 'Venta, costo y utilidad de cada categoría de productos.'],
             ['valor' => 'vendedores', 'label' => 'Por vendedor', 'descripcion' => 'Cuánto vendió cada persona, su ticket promedio y la utilidad que dejó.'],
@@ -78,6 +81,8 @@ class ReporteController extends Controller
             // el kardex es de una sola sucursal: viendo "todas" se elige aquí
             'sucursalesKardex' => $this->sucursalDeTrabajo($request) ? [] : $this->contextoSucursal($request)->accesibles->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre])->values(),
             'datos' => $datos,
+            // nombre de cada unidad (NIU -> Unidad) para la ventana de productos de una venta
+            'unidades' => UnidadMedida::pluck('nombre', 'codigo')->mapWithKeys(fn ($nombre, $codigo) => [trim($codigo) => $nombre]),
             'productos' => Producto::query()
                 ->where('empresa_id', $request->user()->empresa_id)
                 ->where('controla_stock', true)
@@ -181,6 +186,7 @@ class ReporteController extends Controller
             'clientes' => $this->negocio->clientesQueMasCompran($empresaId, $sucursalIds, $desde, $hasta),
             'cobranza' => $this->negocio->cobranzaPorAntiguedad($empresaId, $sucursalIds),
             'caja' => $this->negocio->cajaPorMedioDePago($empresaId, $sucursalIds, $desde, $hasta),
+            'ventas_productos' => $this->reporteVentasConProductos($request, $desde, $hasta),
             default => $this->reporteVentas($request, $desde, $hasta),
         };
     }
@@ -289,6 +295,8 @@ class ReporteController extends Controller
                 $c->usuario?->nombre_completo ?? '—',
                 number_format($signo($c) * (float) $c->total, 2),
             ])->values(),
+            // el comprobante de cada fila: la pantalla pone un ojito que muestra sus productos (no va a la exportación)
+            'ver' => $comprobantes->pluck('id')->values(),
             'resumen' => [
                 ['etiqueta' => 'Comprobantes', 'valor' => (string) $comprobantes->where('tipo_comprobante_codigo', '!=', '07')->count()],
                 ['etiqueta' => 'Total vendido', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $signo($c) * (float) $c->total), 2)],
@@ -296,6 +304,92 @@ class ReporteController extends Controller
                 ['etiqueta' => 'Descuentos', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $signo($c) * (float) $c->total_descuentos), 2)],
             ],
         ];
+    }
+
+    /**
+     * Cada venta con los productos que llevó, una fila por producto y en el orden de las ventas. Sirve para
+     * revisarlas o para emitir sus boletas en otro sistema sin abrir venta por venta.
+     */
+    private function reporteVentasConProductos(Request $request, string $desde, string $hasta): array
+    {
+        $comprobantes = Comprobante::query()
+            ->where('empresa_id', $request->user()->empresa_id)
+            ->when($this->sucursalesConsulta($request), fn ($q, $ids) => $q->whereIn('sucursal_id', $ids))
+            ->where('estado', 'emitido')
+            ->whereBetween('fecha_emision', [$desde, $hasta])
+            ->with(['detalles' => fn ($q) => $q->orderBy('id')->select('id', 'comprobante_id', 'descripcion', 'unidad_codigo', 'cantidad', 'precio_unitario', 'total')])
+            ->orderBy('fecha_emision')
+            ->orderBy('serie')
+            ->orderBy('correlativo')
+            ->get(['id', 'tipo_comprobante_codigo', 'serie', 'correlativo', 'fecha_emision', 'cliente_nombre', 'total']);
+
+        $tipos = ['00' => 'Nota de venta', '01' => 'Factura', '03' => 'Boleta', '07' => 'Nota de crédito'];
+        $unidades = UnidadMedida::pluck('nombre', 'codigo')->mapWithKeys(fn ($nombre, $codigo) => [trim($codigo) => $nombre]);
+        $cantidad = fn ($n) => rtrim(rtrim(number_format((float) $n, 3, '.', ','), '0'), '.');
+
+        $filas = collect();
+        $ver = collect();
+        foreach ($comprobantes as $c) {
+            // las notas de crédito restan: lo devuelto sale en negativo
+            $signo = $c->tipo_comprobante_codigo === '07' ? -1 : 1;
+            foreach ($c->detalles as $d) {
+                $filas->push([
+                    $c->fecha_emision->format('d/m/Y'),
+                    "{$c->serie}-".str_pad($c->correlativo, 6, '0', STR_PAD_LEFT),
+                    $tipos[$c->tipo_comprobante_codigo] ?? $c->tipo_comprobante_codigo,
+                    $c->cliente_nombre ?? 'Público general',
+                    $d->descripcion,
+                    $unidades[trim((string) $d->unidad_codigo)] ?? trim((string) $d->unidad_codigo),
+                    $cantidad($signo * (float) $d->cantidad),
+                    number_format((float) $d->precio_unitario, 2),
+                    number_format($signo * (float) $d->total, 2),
+                ]);
+                $ver->push($c->id);
+            }
+        }
+
+        $ventas = $comprobantes->where('tipo_comprobante_codigo', '!=', '07');
+
+        return [
+            'titulo' => 'Ventas con sus productos',
+            'columnas' => ['Fecha', 'Comprobante', 'Tipo', 'Cliente', 'Producto', 'Unidad', 'Cantidad', 'P. unitario', 'Total'],
+            'numericas' => [6, 7, 8],
+            'filas' => $filas->values(),
+            'ver' => $ver->values(),
+            'resumen' => [
+                ['etiqueta' => 'Ventas', 'valor' => (string) $ventas->count()],
+                ['etiqueta' => 'Productos vendidos', 'valor' => (string) $filas->count()],
+                ['etiqueta' => 'Total vendido', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => ($c->tipo_comprobante_codigo === '07' ? -1 : 1) * (float) $c->total), 2)],
+            ],
+        ];
+    }
+
+    /** Los productos de una venta, para el ojito de los reportes de ventas. */
+    public function venta(Request $request, Comprobante $comprobante): JsonResponse
+    {
+        abort_unless($comprobante->empresa_id === $request->user()->empresa_id, 404);
+        // quien solo ve algunas sucursales no abre ventas de otra
+        $sucursales = $this->sucursalesConsulta($request);
+        abort_if($sucursales !== null && ! in_array($comprobante->sucursal_id, $sucursales, true), 404);
+
+        $comprobante->load(['detalles' => fn ($q) => $q->orderBy('id')->select('id', 'comprobante_id', 'descripcion', 'unidad_codigo', 'cantidad', 'precio_unitario', 'total')]);
+        $tipos = ['00' => 'Nota de venta', '01' => 'Factura', '03' => 'Boleta', '07' => 'Nota de crédito'];
+
+        return response()->json([
+            'numero' => "{$comprobante->serie}-".str_pad($comprobante->correlativo, 6, '0', STR_PAD_LEFT),
+            'tipo' => $tipos[$comprobante->tipo_comprobante_codigo] ?? $comprobante->tipo_comprobante_codigo,
+            'fecha' => $comprobante->fecha_emision->format('d/m/Y'),
+            'cliente' => $comprobante->cliente_nombre ?? 'Público general',
+            'total' => (float) $comprobante->total,
+            'detalles' => $comprobante->detalles->map(fn ($d) => [
+                'id' => $d->id,
+                'descripcion' => $d->descripcion,
+                'unidad_codigo' => trim((string) $d->unidad_codigo),
+                'cantidad' => (float) $d->cantidad,
+                'precio_unitario' => (float) $d->precio_unitario,
+                'total' => (float) $d->total,
+            ])->values(),
+        ]);
     }
 
     private function reporteMargen(Request $request, string $desde, string $hasta): array

@@ -72,7 +72,9 @@ class ReportesNegocioTest extends TestCase
             ->where('filtros.tipo', 'ventas')
             ->has('catalogo', 6)
             ->where('catalogo.0.grupo', 'Ventas')
-            ->has('catalogo.0.reportes', 6));
+            // detalle, con sus productos, por producto, categoría, vendedor, hora y día (sin canal: la empresa no lo usa)
+            ->has('catalogo.0.reportes', 7)
+            ->where('catalogo.0.reportes.1.valor', 'ventas_productos'));
     }
 
     public function test_ventas_por_producto_suma_en_unidad_base_y_no_cuenta_lo_anulado(): void

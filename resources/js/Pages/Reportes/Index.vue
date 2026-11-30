@@ -4,8 +4,9 @@ import { router } from '@inertiajs/vue3'
 import { useDark } from '@vueuse/core'
 import { BarElement, CategoryScale, Chart as ChartJS, LinearScale, Tooltip } from 'chart.js'
 import { Bar } from 'vue-chartjs'
-import { BookOpenText, Boxes, Download, FileText, Info, ShoppingCart, TrendingUp, Users, Wallet } from '@lucide/vue'
+import { BookOpenText, Boxes, Download, Eye, FileText, Info, ShoppingCart, TrendingUp, Users, Wallet } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import DetalleProductos from '@/Components/Comprobantes/DetalleProductos.vue'
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip)
 
@@ -17,7 +18,39 @@ const props = defineProps({
     catalogo: { type: Array, required: true },
     // kardex viendo "todas las sucursales": [{ id, nombre }] para elegir una
     sucursalesKardex: { type: Array, default: () => [] },
+    // código de unidad -> nombre (NIU -> Unidad), para la ventana de productos de una venta
+    unidades: { type: Object, default: () => ({}) },
 })
+
+// ---- ojito: los productos de la venta de esa fila (reportes de ventas; datos.ver trae el id de cada fila) ----
+const conVer = computed(() => Array.isArray(props.datos.ver) && props.datos.ver.length === props.datos.filas.length)
+const venta = ref(null)
+const cargandoVenta = ref(false)
+let pedidoVenta = 0
+
+async function verVenta(i) {
+    const id = props.datos.ver?.[i]
+    if (!id) return
+    const turno = ++pedidoVenta
+    venta.value = { numero: props.datos.filas[i]?.[1] ?? '', cliente: props.datos.filas[i]?.[3] ?? '', detalles: [], total: 0 }
+    cargandoVenta.value = true
+    try {
+        const r = await fetch(`/reportes/venta/${id}`, { headers: { Accept: 'application/json' } })
+        if (!r.ok) throw new Error()
+        const datos = await r.json()
+        if (turno === pedidoVenta) venta.value = datos
+    } catch {
+        if (turno === pedidoVenta) venta.value = null
+    } finally {
+        if (turno === pedidoVenta) cargandoVenta.value = false
+    }
+}
+
+function cerrarVenta() {
+    pedidoVenta++
+    venta.value = null
+    cargandoVenta.value = false
+}
 
 const ICONOS = { Ventas: ShoppingCart, Ganancias: TrendingUp, Clientes: Users, Caja: Wallet, Inventario: Boxes, Contabilidad: BookOpenText }
 
@@ -317,11 +350,12 @@ const claseInput =
                             >
                                 {{ col }}
                             </th>
+                            <th v-if="conVer" class="w-12 px-2 py-3.5"><span class="sr-only">Ver productos</span></th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-stone-100 dark:divide-neutral-800">
                         <tr v-if="!datos.filas.length">
-                            <td :colspan="datos.columnas.length" class="px-4 py-12 text-center text-neutral-500 dark:text-neutral-400">
+                            <td :colspan="datos.columnas.length + (conVer ? 1 : 0)" class="px-4 py-12 text-center text-neutral-500 dark:text-neutral-400">
                                 {{ mensajeVacio }}
                             </td>
                         </tr>
@@ -334,6 +368,18 @@ const claseInput =
                             >
                                 {{ celda }}
                             </td>
+                            <td v-if="conVer" class="px-2 py-1.5 text-right">
+                                <button
+                                    type="button"
+                                    class="inline-grid size-8 place-items-center rounded-lg text-neutral-400 transition-colors hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-400"
+                                    :title="`Ver los productos de ${fila[1]}`"
+                                    :aria-label="`Ver los productos de ${fila[1]}`"
+                                    data-ver-venta
+                                    @click="verVenta(i)"
+                                >
+                                    <Eye class="size-4" />
+                                </button>
+                            </td>
                         </tr>
                     </tbody>
                 </table>
@@ -343,5 +389,17 @@ const claseInput =
                 <template v-if="datos.contexto"> · {{ datos.contexto }}</template>
             </p>
         </div>
+        <!-- Los productos de una venta (ojito) -->
+        <DetalleProductos
+            v-if="venta"
+            :titulo="`${venta.tipo ? `${venta.tipo} ` : ''}${venta.numero}${venta.cliente ? ` · ${venta.cliente}` : ''}`"
+            :detalles="venta.detalles"
+            :total="venta.total"
+            :unidades="unidades"
+            :cargando="cargandoVenta"
+            @cerrar="cerrarVenta"
+        >
+            <p v-if="venta.fecha && !cargandoVenta" class="border-t border-[#E2E8F0] px-5 py-3 text-xs text-[#64748B] dark:border-neutral-800 dark:text-neutral-400">Fecha de la venta: {{ venta.fecha }}</p>
+        </DetalleProductos>
     </AppLayout>
 </template>

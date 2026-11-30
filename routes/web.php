@@ -276,6 +276,8 @@ Route::middleware('auth')->group(function () {
     Route::middleware('can:reportes.ver')->group(function () {
         Route::get('/reportes', [ReporteController::class, 'index'])->name('reportes.index');
         Route::get('/reportes/exportar', [ReporteController::class, 'exportar'])->name('reportes.exportar');
+        // los productos de una venta (el ojito de los reportes de ventas)
+        Route::get('/reportes/venta/{comprobante}', [ReporteController::class, 'venta'])->whereUuid('comprobante')->name('reportes.venta');
     });
 
     Route::middleware('can:usuarios.gestionar')->group(function () {
