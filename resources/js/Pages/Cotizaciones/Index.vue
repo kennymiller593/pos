@@ -2,9 +2,10 @@
 import { reactive, ref } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
-import { Ban, Copy, Eye, FileDown, FileText, Mail, MessageCircle, Pencil, Plus, Search, Send, ShoppingCart, X } from '@lucide/vue'
+import { Ban, Copy, Eye, FileDown, FileText, Mail, MessageCircle, Pencil, Plus, Printer, Search, Send, ShoppingCart, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { useConfirmar } from '@/composables/confirmar'
+import { useImpresion } from '@/composables/impresion'
 import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
 import { formatoMoneda } from '@/utils/moneda'
@@ -18,6 +19,7 @@ const props = defineProps({
 const { puede } = usePermisos()
 const { multisucursal } = useSucursales()
 const { confirmar } = useConfirmar()
+const { imprimirTicket } = useImpresion()
 
 // importe en la moneda de la cotización (soles si no se indica)
 const soles = (n, moneda) => formatoMoneda(n, moneda)
@@ -215,6 +217,7 @@ const claseIcono = 'rounded-lg p-2 text-neutral-500 hover:bg-stone-100 hover:tex
                                     </Link>
                                     <button :class="claseIcono" title="Ver detalle" @click.stop="ver = c"><Eye class="size-4" /></button>
                                     <a :href="`/cotizaciones/${c.id}/pdf`" target="_blank" rel="noopener" :class="claseIcono" title="Ver PDF" @click.stop><FileDown class="size-4" /></a>
+                                    <button type="button" :class="claseIcono" title="Imprimir en ticket" aria-label="Imprimir en ticket" data-cotizacion-ticket @click.stop="imprimirTicket(`/cotizaciones/${c.id}/ticket`)"><Printer class="size-4" /></button>
                                     <button v-if="c.estado !== 'anulada' && puede('cotizaciones.gestionar')" :class="claseIcono" title="Enviar al cliente" @click.stop="abrirEnvio(c)">
                                         <Send class="size-4" />
                                     </button>
@@ -347,6 +350,15 @@ const claseIcono = 'rounded-lg p-2 text-neutral-500 hover:bg-stone-100 hover:tex
                                 <FileDown class="size-4" />
                                 PDF
                             </a>
+                            <button
+                                type="button"
+                                class="inline-flex items-center gap-2 rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                                data-cotizacion-ticket-detalle
+                                @click="imprimirTicket(`/cotizaciones/${ver.id}/ticket`)"
+                            >
+                                <Printer class="size-4" />
+                                Ticket
+                            </button>
                             <button
                                 v-if="ver.estado !== 'anulada' && puede('cotizaciones.gestionar')"
                                 class="inline-flex items-center gap-2 rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
