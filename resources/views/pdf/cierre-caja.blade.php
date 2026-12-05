@@ -45,7 +45,11 @@
     <div class="negrita">CUADRE POR MEDIO DE PAGO</div>
 
     @foreach ($medios as $m)
-        @php $cierre = $cierres->get($m['codigo']); @endphp
+        @php
+            $cierre = $cierres->get($m['codigo']);
+            // medio en dólares: los importes de su bloque son el equivalente en soles; no se declara al cerrar
+            $medioUsd = ($m['moneda'] ?? 'PEN') === 'USD';
+        @endphp
         <div class="medio">
             <div class="negrita">{{ mb_strtoupper($m['nombre']) }}</div>
             @if ($m['inicial'] > 0)<div class="fila sub"><span class="izq">Inicial</span><span class="der">{{ $s($m['inicial']) }}</span></div>@endif
@@ -54,11 +58,16 @@
             @if ($m['ingresos'] > 0)<div class="fila sub"><span class="izq">Ingresos</span><span class="der">{{ $s($m['ingresos']) }}</span></div>@endif
             @if ($m['egresos'] > 0)<div class="fila sub"><span class="izq">Egresos / devoluciones</span><span class="der">-{{ $s($m['egresos']) }}</span></div>@endif
             @if ($m['pagos_proveedor'] > 0)<div class="fila sub"><span class="izq">Pagos a proveedores</span><span class="der">-{{ $s($m['pagos_proveedor']) }}</span></div>@endif
+            @if ($medioUsd)
+                <div class="fila sub"><span class="izq">En dólares</span><span class="der">US$ {{ number_format((float) ($m['origen'] ?? 0), 2) }}</span></div>
+                <div class="fila sub"><span class="izq">Equivale a</span><span class="der">≈ {{ $s($cierre?->esperado ?? $m['esperado']) }}</span></div>
+            @else
             <div class="fila sub"><span class="izq">Esperado</span><span class="der">{{ $s($cierre?->esperado ?? $m['esperado']) }}</span></div>
             <div class="fila sub">
                 <span class="izq">{{ $m['codigo'] === 'efectivo' ? 'Contado' : 'Declarado' }}</span>
                 <span class="der">{{ $cierre?->declarado !== null ? $s($cierre->declarado) : 'no verificado' }}</span>
             </div>
+            @endif
             @if ($cierre && abs((float) $cierre->diferencia) >= 0.005)
                 <div class="fila sub alerta">
                     <span class="izq">{{ $cierre->diferencia > 0 ? 'SOBRA' : 'FALTA' }}</span>

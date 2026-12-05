@@ -61,6 +61,8 @@ class InicioController extends Controller
         // margen real: venta - costo FIFO registrado en cada detalle
         // (los detalles de una nota de credito revierten el margen de lo devuelto)
         $signo = "(CASE WHEN comprobantes.tipo_comprobante_codigo = '07' THEN -1 ELSE 1 END)";
+        // lo vendido en dólares se pasa a soles con el tipo de cambio del comprobante (el costo ya está en soles)
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
 
         $margenEnRango = fn (string $desde, string $hasta) => (float) ComprobanteDetalle::query()
             ->join('comprobantes', 'comprobantes.id', '=', 'comprobante_detalles.comprobante_id')
@@ -68,7 +70,7 @@ class InicioController extends Controller
             ->when($sucursalIds, fn ($q) => $q->whereIn('comprobantes.sucursal_id', $sucursalIds))
             ->where('comprobantes.estado', 'emitido')
             ->whereBetween('comprobantes.fecha_emision', [$desde, $hasta])
-            ->selectRaw("COALESCE(SUM({$signo} * (comprobante_detalles.total - comprobante_detalles.costo_unitario * comprobante_detalles.cantidad)), 0) as margen")
+            ->selectRaw("COALESCE(SUM({$signo} * ({$linea} - comprobante_detalles.costo_unitario * comprobante_detalles.cantidad)), 0) as margen")
             ->value('margen');
 
         $margenHoy = $margenEnRango($hoy, $hoy);
@@ -116,7 +118,7 @@ class InicioController extends Controller
             ->where('comprobantes.estado', 'emitido')
             ->whereDate('comprobantes.fecha_emision', '>=', now()->subDays(29)->toDateString())
             ->groupBy('productos.id', 'productos.nombre')
-            ->selectRaw("productos.nombre, SUM({$signo} * comprobante_detalles.cantidad) as cantidad, SUM({$signo} * comprobante_detalles.total) as total")
+            ->selectRaw("productos.nombre, SUM({$signo} * comprobante_detalles.cantidad) as cantidad, SUM({$signo} * {$linea}) as total")
             ->orderByDesc('total')
             ->limit(5)
             ->get()
@@ -221,6 +223,8 @@ class InicioController extends Controller
                 'hora' => substr((string) $c->hora_emision, 0, 5),
                 'fecha' => $c->fecha_emision->toDateString(),
                 'total' => (float) $c->total,
+                // el total de cada venta va en su moneda (PEN o USD)
+                'moneda' => $c->monedaCodigo(),
                 'estado' => $c->estado,
                 'es_credito' => (bool) $c->es_credito,
             ]);
@@ -231,7 +235,8 @@ class InicioController extends Controller
             ->where('empresa_id', $empresaId)
             ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
             ->where('estado', '!=', 'pagado')
-            ->selectRaw('COALESCE(SUM(monto_total - monto_pagado), 0) as saldo')
+            // en soles: las deudas en dólares cuentan a su tipo de cambio
+            ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0) as saldo')
             ->value('saldo');
 
         $porPagar = (float) CuentaPorPagar::query()

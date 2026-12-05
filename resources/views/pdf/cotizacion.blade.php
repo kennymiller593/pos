@@ -55,6 +55,13 @@
     </style>
 </head>
 <body>
+    {{-- moneda de la cotización: S/ (por defecto) o US$; en soles todo sale igual que siempre --}}
+    @php
+        $simbolo = $simbolo ?? \App\Support\Moneda::simbolo($cotizacion->moneda);
+        $enDolares = \App\Support\Moneda::esDolares($cotizacion->moneda);
+        // 1 = se cotizó sin tipo de cambio referencial: no se muestra
+        $tcReferencial = (float) ($tipoCambio ?? $cotizacion->tipo_cambio);
+    @endphp
     {{-- Encabezado: datos del emisor + cuadro del documento --}}
     <table class="encabezado">
         <tr>
@@ -114,9 +121,22 @@
             <tr>
                 <td class="etiqueta">Vendedor</td>
                 <td>{{ $cotizacion->usuario?->nombre_completo ?? '—' }}</td>
-                <td class="etiqueta">Moneda</td>
-                <td>Soles (PEN)</td>
+                @if ($enDolares)
+                    <td class="etiqueta">Tipo de moneda</td>
+                    <td style="white-space: nowrap;">DÓLARES AMERICANOS</td>
+                @else
+                    <td class="etiqueta">Moneda</td>
+                    <td>Soles (PEN)</td>
+                @endif
             </tr>
+            @if ($enDolares && $tcReferencial > 1)
+                <tr>
+                    <td class="etiqueta"></td>
+                    <td></td>
+                    <td class="etiqueta">Tipo de cambio</td>
+                    <td>S/ {{ number_format($tcReferencial, 3) }} (referencial)</td>
+                </tr>
+            @endif
         </table>
     </div>
 
@@ -135,7 +155,7 @@
                     @if ($conDescuento)
                         <th style="width: 60px;">Dscto.</th>
                     @endif
-                    <th style="width: 80px;">Total S/</th>
+                    <th style="width: 80px;">Total {{ $simbolo }}</th>
                 </tr>
             </thead>
             <tbody>
@@ -168,21 +188,21 @@
             <td style="width: 240px; vertical-align: bottom;">
                 <table class="totales">
                     @if ((float) $cotizacion->total_gravado > 0)
-                        <tr><td class="etiqueta">Op. gravada</td><td class="num">S/ {{ number_format($cotizacion->total_gravado, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Op. gravada</td><td class="num">{{ $simbolo }} {{ number_format($cotizacion->total_gravado, 2) }}</td></tr>
                     @endif
                     @if ((float) $cotizacion->total_exonerado > 0)
-                        <tr><td class="etiqueta">Op. exonerada</td><td class="num">S/ {{ number_format($cotizacion->total_exonerado, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Op. exonerada</td><td class="num">{{ $simbolo }} {{ number_format($cotizacion->total_exonerado, 2) }}</td></tr>
                     @endif
                     @if ((float) $cotizacion->total_inafecto > 0)
-                        <tr><td class="etiqueta">Op. inafecta</td><td class="num">S/ {{ number_format($cotizacion->total_inafecto, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Op. inafecta</td><td class="num">{{ $simbolo }} {{ number_format($cotizacion->total_inafecto, 2) }}</td></tr>
                     @endif
                     @if ((float) $cotizacion->total_descuentos > 0)
-                        <tr><td class="etiqueta">Descuentos</td><td class="num">-S/ {{ number_format($cotizacion->total_descuentos, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Descuentos</td><td class="num">-{{ $simbolo }} {{ number_format($cotizacion->total_descuentos, 2) }}</td></tr>
                     @endif
                     @if ((float) $cotizacion->total_gravado > 0)
-                        <tr><td class="etiqueta">IGV (18%)</td><td class="num">S/ {{ number_format($cotizacion->total_igv, 2) }}</td></tr>
+                        <tr><td class="etiqueta">IGV (18%)</td><td class="num">{{ $simbolo }} {{ number_format($cotizacion->total_igv, 2) }}</td></tr>
                     @endif
-                    <tr class="fila-total"><td>TOTAL</td><td class="num">S/ {{ number_format($cotizacion->total, 2) }}</td></tr>
+                    <tr class="fila-total"><td>TOTAL</td><td class="num">{{ $simbolo }} {{ number_format($cotizacion->total, 2) }}</td></tr>
                 </table>
             </td>
         </tr>

@@ -99,6 +99,8 @@ class HandleInertiaRequests extends Middleware
                             'series_activo' => (bool) $usuario->empresa->series_activo,
                             // opción: el POS pregunta si la venta fue en tienda u online
                             'canal_venta_activo' => (bool) $usuario->empresa->canal_venta_activo,
+                            // opción: cotizar y vender también en dólares (selector S/ | US$)
+                            'moneda_usd_activo' => (bool) $usuario->empresa->moneda_usd_activo,
                         ],
                         'sucursal' => $usuario->sucursal ? [
                             'id' => $usuario->sucursal->id,

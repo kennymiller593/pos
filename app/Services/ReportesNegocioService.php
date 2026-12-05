@@ -10,6 +10,7 @@ use App\Models\MedioPago;
 use App\Models\MovimientoCaja;
 use App\Models\Pago;
 use App\Models\PagoProveedor;
+use App\Support\Moneda;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -47,6 +48,9 @@ class ReportesNegocioService
     public function porProducto(string $empresaId, ?array $sucursalIds, string $desde, string $hasta): array
     {
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
 
         $filas = $this->detalles($empresaId, $sucursalIds, $desde, $hasta)
             ->join('productos', 'productos.id', '=', 'comprobante_detalles.producto_id')
@@ -60,7 +64,7 @@ class ReportesNegocioService
                 categorias.nombre as categoria,
                 SUM({$signo} * comprobante_detalles.cantidad * COALESCE(producto_presentaciones.factor_conversion, 1)) as cantidad,
                 COUNT(DISTINCT comprobantes.id) FILTER (WHERE ".self::ES_VENTA.") as ventas,
-                SUM({$signo} * comprobante_detalles.total) as venta
+                SUM({$signo} * {$linea}) as venta
             ")
             ->orderByDesc('venta')
             ->orderBy('productos.nombre')
@@ -95,6 +99,9 @@ class ReportesNegocioService
     public function porCategoria(string $empresaId, ?array $sucursalIds, string $desde, string $hasta): array
     {
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
         $costo = self::COSTO;
 
         $filas = $this->detalles($empresaId, $sucursalIds, $desde, $hasta)
@@ -104,7 +111,7 @@ class ReportesNegocioService
             ->selectRaw("
                 categorias.nombre as categoria,
                 COUNT(DISTINCT productos.id) as productos,
-                SUM({$signo} * comprobante_detalles.total) as venta,
+                SUM({$signo} * {$linea}) as venta,
                 SUM({$signo} * {$costo}) as costo
             ")
             ->orderByDesc('venta')
@@ -141,6 +148,9 @@ class ReportesNegocioService
     public function porVendedor(string $empresaId, ?array $sucursalIds, string $desde, string $hasta): array
     {
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
 
         $filas = $this->comprobantes($empresaId, $sucursalIds, $desde, $hasta)
             ->join('usuarios', 'usuarios.id', '=', 'comprobantes.usuario_id')
@@ -149,14 +159,14 @@ class ReportesNegocioService
                 usuarios.id,
                 usuarios.nombre_completo as nombre,
                 COUNT(*) FILTER (WHERE '.self::ES_VENTA.") as ventas,
-                COALESCE(SUM({$signo} * comprobantes.total), 0) as venta
+                COALESCE(SUM({$signo} * {$totalSoles}), 0) as venta
             ")
             ->orderByDesc('venta')
             ->get();
 
         $utilidades = $this->detalles($empresaId, $sucursalIds, $desde, $hasta)
             ->groupBy('comprobantes.usuario_id')
-            ->selectRaw("comprobantes.usuario_id, SUM({$signo} * (comprobante_detalles.total - ".self::COSTO.')) as utilidad')
+            ->selectRaw("comprobantes.usuario_id, SUM({$signo} * ({$linea} - ".self::COSTO.')) as utilidad')
             ->pluck('utilidad', 'usuario_id');
 
         $total = (float) $filas->sum('venta');
@@ -189,6 +199,9 @@ class ReportesNegocioService
     public function porCanal(string $empresaId, ?array $sucursalIds, string $desde, string $hasta): array
     {
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
         $canal = "COALESCE(comprobantes.canal_venta, venta_original.canal_venta, 'sin_dato')";
         $nombres = ['tienda' => 'Tienda', 'online' => 'Online', 'sin_dato' => 'Sin especificar'];
 
@@ -198,7 +211,7 @@ class ReportesNegocioService
             ->selectRaw("
                 {$canal} as canal,
                 COUNT(*) FILTER (WHERE ".self::ES_VENTA.") as ventas,
-                COALESCE(SUM({$signo} * comprobantes.total), 0) as venta
+                COALESCE(SUM({$signo} * {$totalSoles}), 0) as venta
             ")
             ->orderByDesc('venta')
             ->get();
@@ -206,7 +219,7 @@ class ReportesNegocioService
         $utilidades = $this->detalles($empresaId, $sucursalIds, $desde, $hasta)
             ->leftJoin('comprobantes as venta_original', 'venta_original.id', '=', 'comprobantes.comprobante_ref_id')
             ->groupByRaw($canal)
-            ->selectRaw("{$canal} as canal, SUM({$signo} * (comprobante_detalles.total - ".self::COSTO.')) as utilidad')
+            ->selectRaw("{$canal} as canal, SUM({$signo} * ({$linea} - ".self::COSTO.')) as utilidad')
             ->pluck('utilidad', 'canal');
 
         $total = (float) $filas->sum('venta');
@@ -239,13 +252,16 @@ class ReportesNegocioService
     public function porHora(string $empresaId, ?array $sucursalIds, string $desde, string $hasta): array
     {
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
 
         $porHora = $this->comprobantes($empresaId, $sucursalIds, $desde, $hasta)
             ->groupByRaw('EXTRACT(hour FROM comprobantes.hora_emision)')
             ->selectRaw('
                 EXTRACT(hour FROM comprobantes.hora_emision)::int as hora,
                 COUNT(*) FILTER (WHERE '.self::ES_VENTA.") as ventas,
-                COALESCE(SUM({$signo} * comprobantes.total), 0) as venta
+                COALESCE(SUM({$signo} * {$totalSoles}), 0) as venta
             ")
             ->get()
             ->keyBy('hora');
@@ -292,6 +308,9 @@ class ReportesNegocioService
     public function porDiaSemana(string $empresaId, ?array $sucursalIds, string $desde, string $hasta): array
     {
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
 
         $porDia = $this->comprobantes($empresaId, $sucursalIds, $desde, $hasta)
             ->groupByRaw('EXTRACT(isodow FROM comprobantes.fecha_emision)')
@@ -299,7 +318,7 @@ class ReportesNegocioService
                 EXTRACT(isodow FROM comprobantes.fecha_emision)::int as dia,
                 COUNT(DISTINCT comprobantes.fecha_emision) as dias,
                 COUNT(*) FILTER (WHERE '.self::ES_VENTA.") as ventas,
-                COALESCE(SUM({$signo} * comprobantes.total), 0) as venta
+                COALESCE(SUM({$signo} * {$totalSoles}), 0) as venta
             ")
             ->get()
             ->keyBy('dia');
@@ -352,6 +371,9 @@ class ReportesNegocioService
     {
         $agrupar = in_array($agrupar, ['dia', 'semana', 'mes'], true) ? $agrupar : $this->agrupacionSugerida($desde, $hasta);
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
 
         $periodo = match ($agrupar) {
             'semana' => "date_trunc('week', comprobantes.fecha_emision)",
@@ -364,7 +386,7 @@ class ReportesNegocioService
             ->selectRaw("
                 to_char({$periodo}, 'YYYY-MM-DD') as periodo,
                 COUNT(DISTINCT comprobantes.id) FILTER (WHERE ".self::ES_VENTA.") as ventas,
-                SUM({$signo} * comprobante_detalles.total) as venta,
+                SUM({$signo} * {$linea}) as venta,
                 SUM({$signo} * ".self::COSTO.') as costo
             ')
             ->orderByRaw($periodo)
@@ -428,6 +450,9 @@ class ReportesNegocioService
     public function clientesQueMasCompran(string $empresaId, ?array $sucursalIds, string $desde, string $hasta): array
     {
         $signo = self::SIGNO;
+        // en soles: cada comprobante (y cada línea) convertido y redondeado al céntimo antes de sumar
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
+        $totalSoles = Comprobante::SQL_TOTAL_SOLES;
 
         $filas = $this->comprobantes($empresaId, $sucursalIds, $desde, $hasta)
             ->leftJoin('clientes', 'clientes.id', '=', 'comprobantes.cliente_id')
@@ -437,7 +462,7 @@ class ReportesNegocioService
                 clientes.nombre,
                 clientes.numero_documento as documento,
                 COUNT(*) FILTER (WHERE '.self::ES_VENTA.") as compras,
-                COALESCE(SUM({$signo} * comprobantes.total), 0) as total,
+                COALESCE(SUM({$signo} * {$totalSoles}), 0) as total,
                 MAX(comprobantes.fecha_emision) FILTER (WHERE ".self::ES_VENTA.') as ultima
             ')
             ->orderByDesc('total')
@@ -496,7 +521,9 @@ class ReportesNegocioService
                 comprobantes.correlativo,
                 comprobantes.fecha_emision,
                 cuentas_por_cobrar.monto_total,
-                cuentas_por_cobrar.monto_pagado
+                cuentas_por_cobrar.monto_pagado,
+                cuentas_por_cobrar.moneda,
+                cuentas_por_cobrar.tipo_cambio
             ')
             ->orderBy('comprobantes.fecha_emision')
             ->orderBy('clientes.nombre')
@@ -504,11 +531,21 @@ class ReportesNegocioService
             ->get()
             ->map(function ($c) use ($hoy) {
                 $c->dias = (int) Carbon::parse($c->fecha_emision)->startOfDay()->diffInDays($hoy);
-                $c->saldo = (float) $c->monto_total - (float) $c->monto_pagado;
+                // todo el reporte va en soles: una deuda en dólares se convierte con su tipo de cambio
+                $c->moneda = Moneda::normalizar($c->moneda);
+                $c->saldo_origen = round((float) $c->monto_total - (float) $c->monto_pagado, 2);
+                // el saldo es lo que se convierte y redondea (misma regla que CuentaPorCobrar::SQL_SALDO_SOLES, la del
+                // Dashboard y la pantalla de cuentas por cobrar); "Pagado" sale por diferencia para que la fila cuadre
+                $c->saldo = Moneda::enSoles($c->saldo_origen, $c->tipo_cambio);
+                $c->monto_total = Moneda::enSoles($c->monto_total, $c->tipo_cambio);
+                $c->monto_pagado = round((float) $c->monto_total - $c->saldo, 2);
                 $c->tramo = $this->tramo($c->dias);
 
                 return $c;
             });
+
+        // si hay deudas en dólares, dos columnas más: la moneda de cada deuda y su saldo en esa moneda
+        $conMoneda = $cuentas->contains(fn ($c) => $c->moneda === Moneda::USD);
 
         $total = (float) $cuentas->sum('saldo');
         $porTramo = collect(self::TRAMOS)->keys()->mapWithKeys(fn ($t) => [$t => (float) $cuentas->where('tramo', $t)->sum('saldo')]);
@@ -517,8 +554,8 @@ class ReportesNegocioService
             'titulo' => 'Cuentas por cobrar por antigüedad',
             'periodo' => 'Al '.$hoy->format('d/m/Y'),
             'nota' => 'Muestra lo que te deben hoy; no depende de las fechas. La antigüedad se cuenta desde el día de la venta a crédito.',
-            'columnas' => ['Cliente', 'Documento', 'Teléfono', 'Comprobante', 'Fecha de venta', 'Días', 'Antigüedad', 'Total', 'Pagado', 'Saldo'],
-            'numericas' => [5, 7, 8, 9],
+            'columnas' => ['Cliente', 'Documento', 'Teléfono', 'Comprobante', 'Fecha de venta', 'Días', 'Antigüedad', 'Total', 'Pagado', 'Saldo', ...($conMoneda ? ['Moneda', 'Saldo en su moneda'] : [])],
+            'numericas' => [5, 7, 8, 9, ...($conMoneda ? [11] : [])],
             'filas' => $cuentas->map(fn ($c) => [
                 $c->cliente,
                 $c->documento ?: '—',
@@ -530,6 +567,7 @@ class ReportesNegocioService
                 $this->numero((float) $c->monto_total),
                 $this->numero((float) $c->monto_pagado),
                 $this->numero($c->saldo),
+                ...($conMoneda ? [$c->moneda, $this->numero($c->saldo_origen)] : []),
             ])->values(),
             'resumen' => $cuentas->isEmpty() ? [] : [
                 ['etiqueta' => 'Total por cobrar', 'valor' => $this->soles($total)],

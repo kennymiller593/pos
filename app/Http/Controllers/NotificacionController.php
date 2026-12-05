@@ -65,7 +65,7 @@ class NotificacionController extends Controller
             ->where('empresa_id', $empresaId)
             ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
             ->where('estado', '!=', 'pagado')
-            ->selectRaw('COUNT(*) as cuentas, COALESCE(SUM(monto_total - monto_pagado), 0) as saldo')
+            ->selectRaw('COUNT(*) as cuentas, COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0) as saldo')
             ->first();
 
         $items = [];

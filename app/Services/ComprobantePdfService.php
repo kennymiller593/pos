@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Comprobante;
 use App\Models\Empresa;
+use App\Support\Moneda;
 use App\Support\NumeroALetras;
 use BaconQrCode\Renderer\Image\SvgImageBackEnd;
 use BaconQrCode\Renderer\ImageRenderer;
@@ -45,7 +46,10 @@ class ComprobantePdfService
             'logo' => $empresa->logoParaPdf(),
             'qr' => $this->qr($comprobante, $empresa),
             'hash' => $comprobante->hash_cpe,
-            'letras' => NumeroALetras::enSoles((float) $comprobante->total),
+            'letras' => NumeroALetras::enMoneda((float) $comprobante->total, $comprobante->monedaCodigo()),
+            // moneda del comprobante para la plantilla: código y símbolo (S/ o US$)
+            'moneda' => $comprobante->monedaCodigo(),
+            'simbolo' => Moneda::simbolo($comprobante->moneda),
             'motivoNota' => NotaCreditoService::MOTIVOS[trim((string) $comprobante->motivo_nota)] ?? null,
             // venta fiada con abono en el momento: lo pagado a cuenta y el saldo
             'abono' => $comprobante->cuentaPorCobrar?->abonoInicial(),

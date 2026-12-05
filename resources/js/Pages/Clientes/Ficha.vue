@@ -18,6 +18,7 @@ import {
     Star,
     X,
 } from '@lucide/vue'
+import { formatoMoneda } from '@/utils/moneda'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { usePermisos } from '@/composables/permisos'
 
@@ -35,7 +36,8 @@ const props = defineProps({
 const { puede } = usePermisos()
 const page = usePage()
 
-const soles = (n) => `S/ ${Number(n ?? 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+// importe en la moneda de la venta o deuda (soles si no se indica)
+const soles = (n, moneda) => formatoMoneda(n, moneda, { miles: true })
 const cantidad = (n) => Number(n ?? 0).toLocaleString('es-PE', { maximumFractionDigits: 3 })
 // 'YYYY-MM-DD' o 'YYYY-MM-DD HH:MM:SS' como fecha local (sin correr un día por la zona horaria)
 const aFecha = (texto) => new Date(String(texto).replace(' ', 'T').length <= 10 ? `${texto}T00:00:00` : String(texto).replace(' ', 'T'))
@@ -212,7 +214,7 @@ const claseBotonPaso = 'grid w-11 shrink-0 place-items-center text-neutral-500 t
                                     <span :class="c.estado === 'anulado' ? 'text-neutral-400 line-through' : ''">{{ c.numero }}</span>
                                     <span class="text-xs font-normal text-neutral-500 dark:text-neutral-400">{{ c.tipo }}</span>
                                     <span v-if="c.estado === 'anulado'" class="rounded-md bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700 dark:bg-red-500/15 dark:text-red-400">Anulado</span>
-                                    <span v-else-if="c.saldo > 0" class="rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">Debe {{ soles(c.saldo) }}</span>
+                                    <span v-else-if="c.saldo > 0" class="rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">Debe {{ soles(c.saldo, c.moneda) }}</span>
                                     <span v-else-if="c.es_credito" class="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">Crédito pagado</span>
                                 </p>
                                 <p class="text-xs text-neutral-500 dark:text-neutral-400">
@@ -225,7 +227,7 @@ const claseBotonPaso = 'grid w-11 shrink-0 place-items-center text-neutral-500 t
                                 class="shrink-0 text-sm font-semibold tabular-nums"
                                 :class="c.estado === 'anulado' ? 'text-neutral-400 line-through' : c.es_nota_credito ? 'text-red-600 dark:text-red-400' : ''"
                             >
-                                {{ c.es_nota_credito ? '−' : '' }}{{ soles(c.total) }}
+                                {{ c.es_nota_credito ? '−' : '' }}{{ soles(c.total, c.moneda) }}
                             </span>
                             <ChevronDown class="size-4 shrink-0 text-neutral-400 transition-transform" :class="abierta === c.id ? 'rotate-180' : ''" />
                         </button>
@@ -237,10 +239,10 @@ const claseBotonPaso = 'grid w-11 shrink-0 place-items-center text-neutral-500 t
                                     <span class="w-14 shrink-0 text-right text-neutral-500 tabular-nums dark:text-neutral-400">{{ cantidad(item.cantidad) }} ×</span>
                                     <span class="min-w-0 flex-1">
                                         {{ item.descripcion }}
-                                        <span class="text-xs text-neutral-400 dark:text-neutral-500">a {{ soles(item.precio_unitario) }}</span>
-                                        <span v-if="item.descuento > 0" class="text-xs text-amber-600 dark:text-amber-400"> · desc. {{ soles(item.descuento) }}</span>
+                                        <span class="text-xs text-neutral-400 dark:text-neutral-500">a {{ soles(item.precio_unitario, c.moneda) }}</span>
+                                        <span v-if="item.descuento > 0" class="text-xs text-amber-600 dark:text-amber-400"> · desc. {{ soles(item.descuento, c.moneda) }}</span>
                                     </span>
-                                    <span class="shrink-0 font-medium tabular-nums">{{ soles(item.total) }}</span>
+                                    <span class="shrink-0 font-medium tabular-nums">{{ soles(item.total, c.moneda) }}</span>
                                 </li>
                             </ul>
                             <a
@@ -301,10 +303,10 @@ const claseBotonPaso = 'grid w-11 shrink-0 place-items-center text-neutral-500 t
                                 <p class="text-sm font-medium">{{ d.comprobante }}</p>
                                 <p class="text-xs text-neutral-500 dark:text-neutral-400">
                                     {{ fecha(d.fecha) }} · {{ d.dias === 0 ? 'hoy' : `hace ${d.dias} día${d.dias === 1 ? '' : 's'}` }}
-                                    <template v-if="d.pagado > 0"> · pagó {{ soles(d.pagado) }} de {{ soles(d.total) }}</template>
+                                    <template v-if="d.pagado > 0"> · pagó {{ soles(d.pagado, d.moneda) }} de {{ soles(d.total, d.moneda) }}</template>
                                 </p>
                             </div>
-                            <span class="shrink-0 text-sm font-semibold tabular-nums">{{ soles(d.saldo) }}</span>
+                            <span class="shrink-0 text-sm font-semibold tabular-nums">{{ soles(d.saldo, d.moneda) }}</span>
                         </li>
                     </ul>
 
@@ -337,7 +339,7 @@ const claseBotonPaso = 'grid w-11 shrink-0 place-items-center text-neutral-500 t
                                 <span class="min-w-0 truncate text-neutral-600 dark:text-neutral-300">
                                     {{ fecha(c.fecha) }} · {{ c.medio }}<template v-if="c.comprobante"> · {{ c.comprobante }}</template>
                                 </span>
-                                <span class="shrink-0 font-medium text-emerald-700 tabular-nums dark:text-emerald-400">{{ soles(c.monto) }}</span>
+                                <span class="shrink-0 font-medium text-emerald-700 tabular-nums dark:text-emerald-400">{{ soles(c.monto_origen ?? c.monto, c.moneda) }}</span>
                             </li>
                         </ul>
                     </div>

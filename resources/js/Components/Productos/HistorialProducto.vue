@@ -3,6 +3,7 @@
 import { onMounted, ref } from 'vue'
 import { Link } from '@inertiajs/vue3'
 import { ShoppingCart, Truck, X } from '@lucide/vue'
+import { formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     // { id, nombre }
@@ -145,8 +146,8 @@ const PESTANAS = [
                                         {{ cantidad(v.cantidad) }}
                                         <span v-if="v.presentacion && v.presentacion !== 'Unidad'" class="text-xs text-neutral-500 dark:text-neutral-400">{{ v.presentacion }}</span>
                                     </td>
-                                    <td class="px-3 py-2.5 text-right text-neutral-600 dark:text-neutral-300">{{ soles(v.precio_unitario) }}</td>
-                                    <td class="py-2.5 pl-3 text-right font-semibold">{{ soles(v.total) }}</td>
+                                    <td class="px-3 py-2.5 text-right text-neutral-600 dark:text-neutral-300">{{ formatoMoneda(v.precio_unitario, v.moneda) }}</td>
+                                    <td class="py-2.5 pl-3 text-right font-semibold">{{ formatoMoneda(v.total, v.moneda) }}</td>
                                 </tr>
                             </tbody>
                         </table>

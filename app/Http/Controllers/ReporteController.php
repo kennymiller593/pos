@@ -9,10 +9,12 @@ use App\Models\Producto;
 use App\Models\UnidadMedida;
 use App\Services\ReportesNegocioService;
 use App\Support\ExportadorExcel;
+use App\Support\Moneda;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -223,8 +225,12 @@ class ReporteController extends Controller
                 return 0.0;
             }
 
-            return ($c->tipo_comprobante_codigo === '07' ? -1 : 1) * (float) $c->{$campo};
+            // el registro va en soles: lo emitido en dólares se convierte con el tipo de cambio del comprobante
+            return ($c->tipo_comprobante_codigo === '07' ? -1 : 1) * $this->importesEnSoles($c)[$campo];
         };
+
+        // con la venta en dólares activa (o si hay algún comprobante en dólares), dos columnas más: moneda y tipo de cambio
+        $conMoneda = (bool) $request->user()->empresa->moneda_usd_activo || $comprobantes->contains(fn (Comprobante $c) => $c->esDolares());
 
         $filas = $comprobantes->map(fn (Comprobante $c) => [
             $c->fecha_emision->format('d/m/Y'),
@@ -244,6 +250,7 @@ class ReporteController extends Controller
             $c->comprobanteRef?->tipo_comprobante_codigo ?? '',
             $c->comprobanteRef ? "{$c->comprobanteRef->serie}-".str_pad($c->comprobanteRef->correlativo, 8, '0', STR_PAD_LEFT) : '',
             $c->comprobanteRef?->fecha_emision?->format('d/m/Y') ?? '',
+            ...($conMoneda ? [$c->monedaCodigo(), number_format((float) $c->tipo_cambio, 3, '.', '')] : []),
         ])->values();
 
         $suma = fn (string $campo) => $comprobantes->sum(fn ($c) => $monto($c, $campo));
@@ -254,6 +261,7 @@ class ReporteController extends Controller
                 'Fecha', 'Tipo', 'Serie', 'Número', 'Tipo doc.', 'Nº doc.', 'Cliente',
                 'Base gravada', 'Exonerado', 'Inafecto', 'IGV', 'Total', 'Estado', 'SUNAT',
                 'Ref. tipo', 'Ref. número', 'Ref. fecha',
+                ...($conMoneda ? ['Moneda', 'T.C.'] : []),
             ],
             'filas' => $filas,
             'resumen' => [
@@ -264,6 +272,65 @@ class ReporteController extends Controller
                 ['etiqueta' => 'Total', 'valor' => 'S/ '.number_format($suma('total'), 2)],
             ],
         ];
+    }
+
+    /**
+     * Importes de un comprobante en soles para el Registro de ventas. En dólares cada importe se convierte y se
+     * redondea por separado, y por eso base + IGV pueden diferir en un céntimo del total convertido: ese céntimo
+     * se ajusta en la base (gravada; si no hay, exonerada o inafecta), para que la fila cuadre con su total,
+     * que es el mismo de los demás reportes. En soles devuelve los importes tal cual.
+     *
+     * @return array{total_gravado: float, total_exonerado: float, total_inafecto: float, total_igv: float, total: float}
+     */
+    private function importesEnSoles(Comprobante $c): array
+    {
+        $campos = ['total_gravado', 'total_exonerado', 'total_inafecto', 'total_igv', 'total'];
+        $importes = [];
+        foreach ($campos as $campo) {
+            $importes[$campo] = Moneda::enSoles($c->{$campo}, $c->tipo_cambio);
+        }
+
+        if (! $c->esDolares()) {
+            return $importes;
+        }
+
+        // el impuesto a las bolsas forma parte del total: se descuenta para comparar solo base + IGV
+        $icbper = Moneda::enSoles($c->total_icbper ?? 0, $c->tipo_cambio);
+        $diferencia = round($importes['total'] - $icbper - $importes['total_gravado'] - $importes['total_exonerado'] - $importes['total_inafecto'] - $importes['total_igv'], 2);
+
+        // solo el céntimo del redondeo (hasta uno por cada importe convertido): una diferencia mayor es otro
+        // concepto del comprobante (por ejemplo el impuesto a las bolsas) y no se toca
+        if ($diferencia != 0.0 && abs($diferencia) <= 0.04) {
+            foreach (['total_gravado', 'total_exonerado', 'total_inafecto'] as $base) {
+                if ($importes[$base] > 0) {
+                    $importes[$base] = round($importes[$base] + $diferencia, 2);
+                    break;
+                }
+            }
+        }
+
+        return $importes;
+    }
+
+    /**
+     * Total en soles de cada línea de un comprobante, en el orden recibido. Misma regla que
+     * ComprobanteDetalle::SQL_TOTAL_SOLES: cada línea convertida y redondeada, y la última absorbe el céntimo
+     * para que la suma coincida con el total de las líneas convertido de una vez.
+     *
+     * @param  Collection<int, ComprobanteDetalle>  $detalles  ordenados por id
+     * @return list<float>
+     */
+    private function lineasEnSoles(Comprobante $c, $detalles): array
+    {
+        $lineas = $detalles->map(fn ($d) => Moneda::enSoles($d->total, $c->tipo_cambio))->values()->all();
+
+        if ($c->esDolares() && $lineas !== []) {
+            $objetivo = Moneda::enSoles(round((float) $detalles->sum(fn ($d) => (float) $d->total), 2), $c->tipo_cambio);
+            $ultima = array_key_last($lineas);
+            $lineas[$ultima] = round($lineas[$ultima] + ($objetivo - array_sum($lineas)), 2);
+        }
+
+        return $lineas;
     }
 
     private function reporteVentas(Request $request, string $desde, string $hasta): array
@@ -282,6 +349,8 @@ class ReporteController extends Controller
 
         // las notas de credito aparecen con importe negativo y restan del total
         $signo = fn ($c) => $c->tipo_comprobante_codigo === '07' ? -1 : 1;
+        // en soles: lo vendido en dólares se convierte con el tipo de cambio del comprobante
+        $soles = fn ($c, string $campo) => $signo($c) * Moneda::enSoles($c->{$campo}, $c->tipo_cambio);
 
         return [
             'titulo' => 'Ventas por rango de fechas',
@@ -293,15 +362,15 @@ class ReporteController extends Controller
                 $c->cliente_nombre ?? 'Público general',
                 $c->es_credito ? 'Crédito' : 'Contado',
                 $c->usuario?->nombre_completo ?? '—',
-                number_format($signo($c) * (float) $c->total, 2),
+                number_format($soles($c, 'total'), 2),
             ])->values(),
             // el comprobante de cada fila: la pantalla pone un ojito que muestra sus productos (no va a la exportación)
             'ver' => $comprobantes->pluck('id')->values(),
             'resumen' => [
                 ['etiqueta' => 'Comprobantes', 'valor' => (string) $comprobantes->where('tipo_comprobante_codigo', '!=', '07')->count()],
-                ['etiqueta' => 'Total vendido', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $signo($c) * (float) $c->total), 2)],
-                ['etiqueta' => 'IGV', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $signo($c) * (float) $c->total_igv), 2)],
-                ['etiqueta' => 'Descuentos', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $signo($c) * (float) $c->total_descuentos), 2)],
+                ['etiqueta' => 'Total vendido', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $soles($c, 'total')), 2)],
+                ['etiqueta' => 'IGV', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $soles($c, 'total_igv')), 2)],
+                ['etiqueta' => 'Descuentos', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => $soles($c, 'total_descuentos')), 2)],
             ],
         ];
     }
@@ -321,7 +390,7 @@ class ReporteController extends Controller
             ->orderBy('fecha_emision')
             ->orderBy('serie')
             ->orderBy('correlativo')
-            ->get(['id', 'tipo_comprobante_codigo', 'serie', 'correlativo', 'fecha_emision', 'cliente_nombre', 'total']);
+            ->get(['id', 'tipo_comprobante_codigo', 'serie', 'correlativo', 'fecha_emision', 'cliente_nombre', 'total', 'moneda', 'tipo_cambio']);
 
         $tipos = ['00' => 'Nota de venta', '01' => 'Factura', '03' => 'Boleta', '07' => 'Nota de crédito'];
         $unidades = UnidadMedida::pluck('nombre', 'codigo')->mapWithKeys(fn ($nombre, $codigo) => [trim($codigo) => $nombre]);
@@ -332,7 +401,9 @@ class ReporteController extends Controller
         foreach ($comprobantes as $c) {
             // las notas de crédito restan: lo devuelto sale en negativo
             $signo = $c->tipo_comprobante_codigo === '07' ? -1 : 1;
-            foreach ($c->detalles as $d) {
+            // en soles, con la regla de todos los reportes: las líneas de una venta suman su total convertido
+            $totales = $this->lineasEnSoles($c, $c->detalles);
+            foreach ($c->detalles->values() as $i => $d) {
                 $filas->push([
                     $c->fecha_emision->format('d/m/Y'),
                     "{$c->serie}-".str_pad($c->correlativo, 6, '0', STR_PAD_LEFT),
@@ -341,8 +412,9 @@ class ReporteController extends Controller
                     $d->descripcion,
                     $unidades[trim((string) $d->unidad_codigo)] ?? trim((string) $d->unidad_codigo),
                     $cantidad($signo * (float) $d->cantidad),
-                    number_format((float) $d->precio_unitario, 2),
-                    number_format($signo * (float) $d->total, 2),
+                    // en soles: lo vendido en dólares se convierte con el tipo de cambio del comprobante
+                    number_format(Moneda::enSoles($d->precio_unitario, $c->tipo_cambio), 2),
+                    number_format($signo * $totales[$i], 2),
                 ]);
                 $ver->push($c->id);
             }
@@ -359,7 +431,7 @@ class ReporteController extends Controller
             'resumen' => [
                 ['etiqueta' => 'Ventas', 'valor' => (string) $ventas->count()],
                 ['etiqueta' => 'Productos vendidos', 'valor' => (string) $filas->count()],
-                ['etiqueta' => 'Total vendido', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => ($c->tipo_comprobante_codigo === '07' ? -1 : 1) * (float) $c->total), 2)],
+                ['etiqueta' => 'Total vendido', 'valor' => 'S/ '.number_format($comprobantes->sum(fn ($c) => ($c->tipo_comprobante_codigo === '07' ? -1 : 1) * $c->totalEnSoles()), 2)],
             ],
         ];
     }
@@ -381,6 +453,9 @@ class ReporteController extends Controller
             'fecha' => $comprobante->fecha_emision->format('d/m/Y'),
             'cliente' => $comprobante->cliente_nombre ?? 'Público general',
             'total' => (float) $comprobante->total,
+            // el detalle se muestra en la moneda del comprobante (los reportes lo listan convertido a soles)
+            'moneda' => $comprobante->monedaCodigo(),
+            'tipo_cambio' => (float) $comprobante->tipo_cambio,
             'detalles' => $comprobante->detalles->map(fn ($d) => [
                 'id' => $d->id,
                 'descripcion' => $d->descripcion,
@@ -396,6 +471,8 @@ class ReporteController extends Controller
     {
         // los detalles de una nota de credito revierten la venta y el costo de lo devuelto
         $signo = "(CASE WHEN comprobantes.tipo_comprobante_codigo = '07' THEN -1 ELSE 1 END)";
+        // en soles: cada línea convertida y redondeada al céntimo (la suma por comprobante coincide con su total convertido)
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
 
         $filas = ComprobanteDetalle::query()
             ->join('comprobantes', 'comprobantes.id', '=', 'comprobante_detalles.comprobante_id')
@@ -408,10 +485,10 @@ class ReporteController extends Controller
             ->selectRaw("
                 productos.nombre,
                 SUM({$signo} * comprobante_detalles.cantidad) as cantidad,
-                SUM({$signo} * comprobante_detalles.total) as venta,
+                SUM({$signo} * {$linea}) as venta,
                 SUM({$signo} * comprobante_detalles.costo_unitario * comprobante_detalles.cantidad) as costo
             ")
-            ->orderByRaw("SUM({$signo} * (comprobante_detalles.total - comprobante_detalles.costo_unitario * comprobante_detalles.cantidad)) desc")
+            ->orderByRaw("SUM({$signo} * ({$linea} - comprobante_detalles.costo_unitario * comprobante_detalles.cantidad)) desc")
             ->get();
 
         $ventaTotal = (float) $filas->sum('venta');

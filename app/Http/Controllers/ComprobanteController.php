@@ -14,10 +14,11 @@ use App\Models\UnidadMedida;
 use App\Models\Usuario;
 use App\Services\ComprobantePdfService;
 use App\Services\NotaCreditoService;
-use App\Services\SunatService;
 use App\Services\SerieService;
+use App\Services\SunatService;
 use App\Services\VentaService;
 use App\Support\ExportadorExcel;
+use App\Support\Moneda;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -45,7 +46,8 @@ class ComprobanteController extends Controller
                 'sucursal:id,nombre',
                 'cliente:id,email',
                 'detalles:id,comprobante_id,descripcion,unidad_codigo,cantidad,precio_unitario,total',
-                'pagos:id,comprobante_id,medio_pago_codigo,monto,referencia',
+                // monto va en soles; en ventas en dólares monto_origen trae lo pagado en dólares
+                'pagos:id,comprobante_id,medio_pago_codigo,monto,referencia,moneda,monto_origen,tipo_cambio',
                 'pagos.medioPago:codigo,nombre',
                 'sunat:comprobante_id,estado,mensaje_sunat,intentos,enviado_en,xml_url,cdr_url,ticket',
                 'notas' => fn ($q) => $q
@@ -72,6 +74,11 @@ class ComprobanteController extends Controller
             'usaCanalVenta' => $request->user()->empresa->usaCanalVenta(),
             'orden' => ['columna' => $orden, 'dir' => $dir],
             'mediosPago' => MedioPago::elegibles()->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia']),
+            // devolver por nota de crédito un comprobante en dólares: sale por un medio en dólares
+            // (solo se cargan si la página lista alguno en dólares)
+            'mediosPagoUsd' => $comprobantes->getCollection()->contains(fn (Comprobante $c) => $c->esDolares())
+                ? MedioPago::elegiblesEn(Moneda::USD)->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia'])
+                : [],
             // nombre de cada unidad para el detalle (KGM -> Kilogramo)
             'unidades' => UnidadMedida::pluck('nombre', 'codigo'),
         ]);
@@ -142,13 +149,16 @@ class ComprobanteController extends Controller
         $sunat = ['aceptado' => 'Aceptado', 'observado' => 'Observado', 'rechazado' => 'Rechazado', 'pendiente' => 'Pendiente', 'baja_pendiente' => 'Baja en proceso', 'baja' => 'Dado de baja'];
         $total = 0.0;
         $cantidad = 0;
+        // con la venta en dólares activa, dos columnas más al final: moneda y tipo de cambio de cada comprobante
+        $conMoneda = (bool) $request->user()->empresa->moneda_usd_activo;
 
         $filas = $consulta
             ->with(['usuario:id,nombre_completo', 'sunat:comprobante_id,estado'])
             ->lazy(500)
-            ->map(function (Comprobante $c) use ($tipos, $sunat, &$total, &$cantidad) {
+            ->map(function (Comprobante $c) use ($tipos, $sunat, $conMoneda, &$total, &$cantidad) {
                 if ($c->estado === 'emitido') {
-                    $total += (float) $c->total;
+                    // el total emitido se suma en soles (lo emitido en dólares, a su tipo de cambio)
+                    $total += $c->totalEnSoles();
                     $cantidad++;
                 }
 
@@ -170,6 +180,7 @@ class ComprobanteController extends Controller
                     in_array($c->tipo_comprobante_codigo, ['01', '03'], true) ? ($sunat[$c->sunat?->estado ?? 'pendiente'] ?? 'Pendiente') : 'No aplica',
                     $c->usuario?->nombre_completo,
                     ['tienda' => 'Tienda', 'online' => 'Online'][$c->canal_venta] ?? '',
+                    ...($conMoneda ? [$c->monedaCodigo(), (float) $c->tipo_cambio] : []),
                 ];
             });
 
@@ -185,7 +196,7 @@ class ComprobanteController extends Controller
                 'Comprobantes',
                 'Comprobantes',
                 $periodo.' · '.now()->format('d/m/Y H:i'),
-                ['Número', 'Tipo', 'Fecha', 'Hora', 'Cliente', 'Documento', 'Gravado', 'Exonerado', 'Inafecto', 'IGV', 'Descuentos', 'Total', 'Condición', 'Estado', 'SUNAT', 'Vendedor', 'Canal'],
+                ['Número', 'Tipo', 'Fecha', 'Hora', 'Cliente', 'Documento', 'Gravado', 'Exonerado', 'Inafecto', 'IGV', 'Descuentos', 'Total', 'Condición', 'Estado', 'SUNAT', 'Vendedor', 'Canal', ...($conMoneda ? ['Moneda', 'T.C.'] : [])],
                 $filas,
                 [
                     ['etiqueta' => 'Comprobantes emitidos', 'valor' => $cantidad],
@@ -254,6 +265,8 @@ class ComprobanteController extends Controller
                 'hash' => $comprobante->hash_cpe,
                 'puntos' => $puntos,
                 'abono' => $abono,
+                'moneda' => $comprobante->monedaCodigo(),
+                'simbolo' => Moneda::simbolo($comprobante->moneda),
                 'imprimirDirecto' => true,
             ]);
         }
@@ -274,6 +287,7 @@ class ComprobanteController extends Controller
             + ($logo ? ($ancho === 58 ? 26 : 32) : 0) // alto máximo del logo en el ticket + su margen
             + ($qr ? 30 : 0)
             + ($puntos ? 6 + ($puntos['ganados'] > 0 ? 3.5 : 0) + ($puntos['canjeados'] > 0 ? 3.5 : 0) : 0)
+            + ($comprobante->esDolares() ? 8 : 0) // en dólares: líneas "Tipo de moneda" y "Tipo de cambio"
         );
         // siempre mas alto que ancho: una pagina mas ancha que alta Chrome la imprime como
         // horizontal y el driver de la termica la encoge al rollo (salia a un tercio del papel)
@@ -289,6 +303,9 @@ class ComprobanteController extends Controller
             'hash' => $comprobante->hash_cpe,
             'puntos' => $puntos,
             'abono' => $abono,
+            // moneda del comprobante para la plantilla: código y símbolo (S/ o US$)
+            'moneda' => $comprobante->monedaCodigo(),
+            'simbolo' => Moneda::simbolo($comprobante->moneda),
         ])
             ->setOption('page-width', "{$ancho}mm")
             ->setOption('page-height', "{$alto}mm")
@@ -575,7 +592,8 @@ class ComprobanteController extends Controller
             // equipos con serie / IMEI: el id de cada unidad que vuelve
             'items.*.series' => ['nullable', 'array', 'max:500'],
             'items.*.series.*' => ['required', 'uuid'],
-            'medio_pago_codigo' => ['nullable', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            // la devolución sale por un medio de la moneda del comprobante
+            'medio_pago_codigo' => ['nullable', MedioPago::reglaElegible($comprobante->monedaCodigo())],
             'referencia' => ['nullable', 'string', 'max:100'],
         ], [
             'items.required' => 'Elige los productos a devolver.',
@@ -596,11 +614,11 @@ class ComprobanteController extends Controller
         EnviarComprobanteSunat::dispatchAfterResponse($nota->id);
 
         $numero = "{$nota->serie}-".str_pad($nota->correlativo, 6, '0', STR_PAD_LEFT);
-        $total = number_format((float) $nota->total, 2);
+        $total = Moneda::formato($nota->total, $nota->moneda);
 
         return back()
             ->with('ticket', route('comprobantes.ticket', $nota))
-            ->with('success', "Nota de crédito {$numero} emitida por S/ {$total}.");
+            ->with('success', "Nota de crédito {$numero} emitida por {$total}.");
     }
 
     public function anular(Request $request, Comprobante $comprobante): RedirectResponse

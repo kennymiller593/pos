@@ -9,7 +9,6 @@ use App\Models\PagoProveedor;
 use App\Services\CajaService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -88,7 +87,7 @@ class CuentaPorPagarController extends Controller
 
         $datos = $request->validate([
             'monto' => ['required', 'numeric', 'gt:0', "max:{$saldo}"],
-            'medio_pago_codigo' => ['required', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'medio_pago_codigo' => ['required', MedioPago::reglaElegible()],
             'referencia' => ['nullable', 'string', 'max:100'],
         ], [
             'monto.required' => 'Ingresa el monto del pago.',

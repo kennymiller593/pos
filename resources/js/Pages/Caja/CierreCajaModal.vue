@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useForm, usePage } from '@inertiajs/vue3'
 import { Calculator, Lock, X } from '@lucide/vue'
 import { useConfirmar } from '@/composables/confirmar'
+import { esDolares, formatoMoneda } from '@/utils/moneda'
 
 // Cierre sencillo, como el sistema anterior de los clientes: el resumen del turno ya viene calculado
 // (ventas + ingresos − egresos = saldo, por cada medio) y cada campo sale prellenado con lo que el
@@ -30,7 +31,10 @@ const soles = (n) => {
 // ---- medios ----
 const medios = computed(() => props.apertura.medios ?? [])
 const medioEfectivo = computed(() => medios.value.find((m) => m.codigo === 'efectivo') ?? null)
-const otrosMedios = computed(() => medios.value.filter((m) => m.codigo !== 'efectivo'))
+const otrosMedios = computed(() => medios.value.filter((m) => m.codigo !== 'efectivo' && !esDolares(m.moneda)))
+// medios en dólares (Efectivo US$, etc.): su fila es el equivalente en soles de lo cobrado en dólares; se muestran pero no se declaran
+const mediosUsd = computed(() => medios.value.filter((m) => esDolares(m.moneda)))
+const dolares = (n) => formatoMoneda(n, 'USD', { miles: true })
 const esperadoEfectivo = computed(() => Number(medioEfectivo.value?.esperado ?? props.apertura.resumen?.esperado ?? 0))
 
 // desglose del efectivo (lo que el viejo mostraba como Ingreso / Egreso / Saldo)
@@ -279,6 +283,22 @@ const claseFila = 'flex items-center justify-between gap-3 py-1.5 text-sm'
                                 />
                             </div>
                         </div>
+                    </section>
+
+                    <!-- ===== Medios en dólares: informativos, no se declaran ===== -->
+                    <section v-if="mediosUsd.length" class="mt-5" data-bloque-medios-usd>
+                        <p class="text-xs font-semibold tracking-wider text-slate-500 uppercase dark:text-neutral-400">Dólares (se cuentan aparte)</p>
+                        <div class="mt-1 divide-y divide-slate-100 dark:divide-neutral-800">
+                            <div v-for="m in mediosUsd" :key="m.codigo" :class="claseFila" :data-medio-usd="m.codigo">
+                                <!-- el título ya dice que son dólares: el medio va sin "US$" (Efectivo — US$ 60.87) -->
+                                <span class="min-w-0 text-slate-600 dark:text-neutral-300">{{ String(m.nombre).replace(/\s*US\$\s*$/, '') }}</span>
+                                <span class="shrink-0 text-right tabular-nums">
+                                    <span class="font-semibold">{{ dolares(m.origen) }}</span>
+                                    <span class="text-xs text-slate-500 dark:text-neutral-400"> (≈ {{ soles(m.esperado) }})</span>
+                                </span>
+                            </div>
+                        </div>
+                        <p class="mt-1 text-xs text-slate-500 dark:text-neutral-400">Cuenta los dólares aparte: debe haber estos montos. No se escriben aquí; en el total del turno van convertidos a soles.</p>
                     </section>
 
                     <!-- ===== Total y observación ===== -->

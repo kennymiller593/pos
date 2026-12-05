@@ -20,6 +20,7 @@ use App\Models\SerieCorrelativo;
 use App\Models\TipoAfectacionIgv;
 use App\Models\Usuario;
 use App\Support\DocumentoIdentidad;
+use App\Support\Moneda;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -41,6 +42,7 @@ class VentaService
         private readonly SuscripcionService $suscripciones,
         private readonly PuntosService $puntos,
         private readonly SerieService $series,
+        private readonly TipoCambioService $tipoCambio,
     ) {}
 
     /**
@@ -53,6 +55,10 @@ class VentaService
      * paga ahora a cuenta; queda como cobro del turno y la deuda nace por el saldo.
      * adelanto?{monto, referencia?}: lo arma el controlador desde el pedido que se entrega (nunca viene
      * del cliente); ese dinero ya entró a caja el día que lo dejaron, aquí solo completa el total.
+     * moneda? (PEN por defecto; USD solo si la empresa lo activó), tipo_cambio_manual? (solo vale si hoy no hay
+     * tipo de cambio oficial), tipo_cambio_visto? (el que mostró la pantalla: si el del servidor es otro, se rechaza)
+     * y tipo_cambio_resuelto? ([valor, ¿manual?], lo pone el controlador cuando ya lo resolvió fuera de su transacción). En dólares cada item trae su precio_unitario en dólares, los pagos y el abono van
+     * en dólares con medios en dólares, y a caja entra el equivalente en soles.
      *
      * @throws ErrorDeNegocio
      */
@@ -69,35 +75,71 @@ class VentaService
             throw new ErrorDeNegocio('Tu empresa está en el Nuevo RUS: solo puede emitir boletas, no facturas.');
         }
 
-        [$lineas, $totales] = $this->calcularLineas($empresaId, $datos['items'], $esRus);
-        $totalVenta = round($totales['total'], 2);
-
-        $this->validarClienteParaTipo($datos['tipo_comprobante_codigo'], $cliente, $totalVenta);
-
+        // moneda del comprobante: soles salvo que la empresa venda en dólares y esta venta lo pida
+        $moneda = Moneda::normalizar($datos['moneda'] ?? null);
+        $enDolares = $moneda === Moneda::USD;
         $puntosCanjeados = (int) ($datos['puntos_canjeados'] ?? 0);
+        $adelanto = round((float) ($datos['adelanto']['monto'] ?? 0), 2);
+        $tipoCambio = 1.0;
+        $tipoCambioManual = false;
+
+        if ($enDolares) {
+            if (! $usuario->empresa->moneda_usd_activo) {
+                throw new ErrorDeNegocio('Tu empresa no tiene activada la venta en dólares. Actívala en Empresa o registra la venta en soles.');
+            }
+            if ($puntosCanjeados > 0) {
+                throw new ErrorDeNegocio('El canje de puntos solo aplica a ventas en soles.');
+            }
+            if ($adelanto > 0 || filled($datos['pedido_id'] ?? null)) {
+                throw new ErrorDeNegocio('Un pedido con adelanto se entrega en soles: no se puede cobrar en dólares.');
+            }
+
+            // quien llama con una transacción abierta lo trae ya resuelto (tipo_cambio_resuelto: [valor, ¿manual?]):
+            // resolverlo puede consultar la API. Si no viene, se resuelve aquí
+            [$tipoCambio, $tipoCambioManual] = $datos['tipo_cambio_resuelto'] ?? $this->tipoCambio->resolverConOrigen(
+                $usuario->empresa,
+                filled($datos['tipo_cambio_manual'] ?? null) ? (float) $datos['tipo_cambio_manual'] : null,
+                filled($datos['tipo_cambio_visto'] ?? null) ? (float) $datos['tipo_cambio_visto'] : null,
+            );
+            $tipoCambio = (float) $tipoCambio;
+            $tipoCambioManual = (bool) $tipoCambioManual;
+        }
+
+        [$lineas, $totales] = $this->calcularLineas($empresaId, $datos['items'], $esRus, $moneda, $tipoCambio);
+        $totalVenta = round($totales['total'], 2);
+        $simbolo = Moneda::simbolo($moneda);
+
+        // importe que el cliente debe pagar o que queda fiado. Hoy es el total; la detracción y la retención
+        // (etapas siguientes) solo tendrán que cambiar este valor
+        $totalACobrar = $totalVenta;
+
+        // las reglas tributarias y la línea de crédito se miden en soles
+        $this->validarClienteParaTipo($datos['tipo_comprobante_codigo'], $cliente, Moneda::enSoles($totalVenta, $tipoCambio));
+
         $this->puntos->validarCanje($usuario->empresa, $cliente, $puntosCanjeados, (float) $totales['descuentos']);
 
         // "paga ahora, a cuenta": solo lo que queda fiado consume la linea de credito
-        $abono = $esCredito ? $this->normalizarAbono($datos['abono'] ?? null, $totalVenta) : null;
-        $saldoCredito = round($totalVenta - ($abono['monto'] ?? 0), 2);
-
-        $adelanto = round((float) ($datos['adelanto']['monto'] ?? 0), 2);
+        $abono = $esCredito ? $this->normalizarAbono($datos['abono'] ?? null, $totalACobrar) : null;
+        $saldoCredito = round($totalACobrar - ($abono['monto'] ?? 0), 2);
+        $saldoCreditoSoles = Moneda::enSoles($saldoCredito, $tipoCambio);
 
         if ($esCredito) {
             if ($adelanto > 0) {
                 throw new ErrorDeNegocio('Un pedido con adelanto se entrega al contado: el saldo se cobra ahora.');
             }
-            $this->validarLineaDeCredito($cliente, $saldoCredito);
+            $this->validarLineaDeCredito($cliente, $saldoCreditoSoles);
             $datos['pagos'] = [];
+            $this->validarMonedaDeMedios($abono ? [$abono] : [], $moneda);
         } else {
-            $this->validarPagos($datos['pagos'] ?? [], $totalVenta, $adelanto);
+            $this->validarPagos($datos['pagos'] ?? [], $totalACobrar, $adelanto, $simbolo);
+            $this->validarMonedaDeMedios($datos['pagos'] ?? [], $moneda);
         }
 
         $this->validarStock($lineas, $sucursalId);
         $this->validarSeries($lineas);
         $this->suscripciones->verificarLimite($usuario->empresa, 'comprobantes');
 
-        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $abono, $saldoCredito, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados) {
+        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual) {
             // dentro de la transaccion se vuelve a validar con bloqueo: dos cajas vendiendo
             // el mismo producto a la vez se serializan aqui y la segunda ve el stock real
             $this->validarStock($lineas, $sucursalId, bloquear: true);
@@ -110,7 +152,7 @@ class VentaService
             }
 
             if ($esCredito) {
-                $this->validarLineaDeCredito($cliente, $saldoCredito, bloquear: true);
+                $this->validarLineaDeCredito($cliente, $saldoCreditoSoles, bloquear: true);
             }
 
             // con el cliente bloqueado: dos cajas no canjean los mismos puntos a la vez
@@ -135,8 +177,8 @@ class VentaService
                 'correlativo' => $serie->correlativo,
                 'fecha_emision' => now()->toDateString(),
                 'hora_emision' => now()->toTimeString(),
-                'moneda' => 'PEN',
-                'tipo_cambio' => 1,
+                'moneda' => $moneda,
+                'tipo_cambio' => $tipoCambio,
                 'cliente_tipo_doc' => $cliente?->tipo_documento_codigo,
                 'cliente_numero_doc' => $cliente?->numero_documento,
                 'cliente_nombre' => $cliente?->nombre,
@@ -159,13 +201,15 @@ class VentaService
                     'empresa_id' => $empresaId,
                     'comprobante_id' => $comprobante->id,
                     'cliente_id' => $cliente->id,
-                    'monto_total' => $totalVenta,
+                    'monto_total' => $totalACobrar,
                     'monto_pagado' => $abono['monto'] ?? 0,
                     'estado' => $abono ? 'parcial' : 'pendiente',
+                    // la deuda va en la moneda del comprobante
+                    ...($enDolares ? ['moneda' => $moneda, 'tipo_cambio' => $tipoCambio] : []),
                 ]);
 
                 if ($abono) {
-                    $this->registrarAbonoInicial($cuenta, $abono, $apertura, $usuario);
+                    $this->registrarAbonoInicial($cuenta, $abono, $apertura, $usuario, $moneda, $tipoCambio);
                 }
             }
 
@@ -187,6 +231,17 @@ class VentaService
                 Auditoria::registrar($usuario, 'venta.precio_modificado', 'comprobante', $comprobante->id, [
                     'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
                     'lineas' => $editadas->all(),
+                    // en dólares los dos precios van en dólares (el de lista, convertido con el tipo de cambio)
+                    ...($enDolares ? ['moneda' => $moneda, 'tipo_cambio' => $tipoCambio] : []),
+                ]);
+            }
+
+            // sin tipo de cambio oficial se usó el que escribió el usuario: queda constancia
+            if ($tipoCambioManual) {
+                Auditoria::registrar($usuario, 'venta.tipo_cambio_manual', 'comprobante', $comprobante->id, [
+                    'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
+                    'tipo_cambio' => $tipoCambio,
+                    'total' => $totalVenta,
                 ]);
             }
 
@@ -197,7 +252,7 @@ class VentaService
                     'apertura_id' => $apertura->id,
                     'usuario_id' => $usuario->id,
                     'medio_pago_codigo' => $pago['medio_pago_codigo'],
-                    'monto' => round((float) $pago['monto'], 2),
+                    ...$this->importeDeCaja(round((float) $pago['monto'], 2), $moneda, $tipoCambio),
                     'referencia' => $pago['referencia'] ?? null,
                 ]);
             }
@@ -317,7 +372,7 @@ class VentaService
             ? $this->resolverCliente($comprobante->empresa_id, $clienteId, false)
             : $comprobante->cliente;
 
-        $this->validarClienteParaTipo($tipo, $cliente, (float) $comprobante->total);
+        $this->validarClienteParaTipo($tipo, $cliente, $comprobante->totalEnSoles());
 
         return DB::transaction(function () use ($comprobante, $usuario, $tipo, $cliente) {
             $bloqueado = Comprobante::lockForUpdate()->find($comprobante->id);
@@ -385,7 +440,7 @@ class VentaService
             ? (string) $comprobante->comprobanteRef?->tipo_comprobante_codigo
             : $comprobante->tipo_comprobante_codigo;
 
-        $this->validarClienteParaTipo($tipoParaValidar, $cliente, (float) $comprobante->total);
+        $this->validarClienteParaTipo($tipoParaValidar, $cliente, $comprobante->totalEnSoles());
         $comprobante->save();
 
         return $this->sunat->emitir($comprobante->fresh(['empresa', 'sucursal', 'detalles']));
@@ -395,6 +450,8 @@ class VentaService
      * Reglas del Reglamento de Comprobantes de Pago sobre el adquirente:
      * la factura exige RUC válido; la boleta identifica al cliente desde
      * S/ 700; y cualquier documento informado debe tener el formato correcto.
+     *
+     * $total va en soles (un comprobante en dólares se mide con su tipo de cambio).
      *
      * @throws ErrorDeNegocio
      */
@@ -542,6 +599,7 @@ class VentaService
                 'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
                 'total' => (float) $comprobante->total,
                 'motivo' => $motivo,
+                ...($comprobante->esDolares() ? ['moneda' => $comprobante->monedaCodigo(), 'tipo_cambio' => (float) $comprobante->tipo_cambio] : []),
             ]);
         });
     }
@@ -571,10 +629,16 @@ class VentaService
      * Construye las lineas de venta con su calculo de IGV (tambien las usa la cotizacion,
      * para que cotizar y vender den exactamente los mismos importes).
      *
+     * En dólares ($moneda = USD) los precios de lista siguen en soles: cada línea debe traer su precio en
+     * dólares (si no, se vendería el precio en soles como si fueran dólares) y "precio_lista" se devuelve
+     * convertido con el tipo de cambio, para comparar contra lo cobrado.
+     *
      * @return array{0: list<array<string, mixed>>, 1: array<string, float>}
      */
-    public function calcularLineas(string $empresaId, array $items, bool $esRus = false): array
+    public function calcularLineas(string $empresaId, array $items, bool $esRus = false, string $moneda = Moneda::PEN, float $tipoCambio = 1): array
     {
+        $enDolares = Moneda::esDolares($moneda);
+
         $presentaciones = ProductoPresentacion::query()
             ->where('empresa_id', $empresaId)
             ->whereIn('id', collect($items)->pluck('presentacion_id'))
@@ -603,6 +667,14 @@ class VentaService
             // el cajero puede fijar un precio manual; si no, aplica el de lista (o mayorista)
             $precioLista = $this->precioAplicable($presentacion, $cantidad);
             $precioManual = $item['precio_unitario'] ?? null;
+
+            if ($enDolares) {
+                if ($precioManual === null || $precioManual === '') {
+                    throw new ErrorDeNegocio("Indica el precio en dólares de \"{$producto->nombre}\".");
+                }
+                $precioLista = $tipoCambio > 0 ? round($precioLista / $tipoCambio, 2) : $precioLista;
+            }
+
             $precio = ($precioManual !== null && $precioManual !== '')
                 ? round((float) $precioManual, 2)
                 : $precioLista;
@@ -713,7 +785,7 @@ class VentaService
     }
 
     /** El abono inicial entra como cobro del turno abierto, marcado para que la anulación de la venta lo revierta. */
-    private function registrarAbonoInicial(CuentaPorCobrar $cuenta, array $abono, AperturaCaja $apertura, Usuario $usuario): Cobro
+    private function registrarAbonoInicial(CuentaPorCobrar $cuenta, array $abono, AperturaCaja $apertura, Usuario $usuario, string $moneda = Moneda::PEN, float $tipoCambio = 1): Cobro
     {
         return Cobro::create([
             'empresa_id' => $cuenta->empresa_id,
@@ -721,13 +793,54 @@ class VentaService
             'apertura_id' => $apertura->id,
             'usuario_id' => $usuario->id,
             'medio_pago_codigo' => $abono['medio_pago_codigo'],
-            'monto' => $abono['monto'],
+            ...$this->importeDeCaja((float) $abono['monto'], $moneda, $tipoCambio),
             'referencia' => $abono['referencia'],
             'abono_inicial' => true,
         ]);
     }
 
-    /** $saldoFiado es lo que queda por cobrar de la venta (total menos el abono a cuenta, si lo hubo). */
+    /**
+     * Columnas de importe de un pago o cobro. A caja entra siempre soles: en dólares "monto" es el equivalente
+     * y el importe original queda en monto_origen con su tipo de cambio. En soles solo se escribe "monto", como siempre.
+     *
+     * @return array<string, mixed>
+     */
+    public function importeDeCaja(float $monto, string $moneda, float $tipoCambio): array
+    {
+        if (! Moneda::esDolares($moneda)) {
+            return ['monto' => $monto];
+        }
+
+        return [
+            'monto' => Moneda::enSoles($monto, $tipoCambio),
+            'moneda' => Moneda::USD,
+            'monto_origen' => $monto,
+            'tipo_cambio' => $tipoCambio,
+        ];
+    }
+
+    /**
+     * Un comprobante en dólares se paga solo con medios en dólares y uno en soles solo con medios en soles
+     * (así el arqueo no mezcla monedas en una misma fila).
+     *
+     * @throws ErrorDeNegocio
+     */
+    private function validarMonedaDeMedios(array $pagos, string $moneda): void
+    {
+        $codigos = collect($pagos)->pluck('medio_pago_codigo')->filter()->unique()->values();
+
+        if ($codigos->isEmpty()) {
+            return;
+        }
+
+        if (MedioPago::whereIn('codigo', $codigos)->where('moneda', '!=', $moneda)->exists()) {
+            throw new ErrorDeNegocio(Moneda::esDolares($moneda)
+                ? 'Una venta en dólares se paga con un medio de pago en dólares (Efectivo US$, Transferencia US$ o Depósito US$).'
+                : 'Una venta en soles se paga con un medio de pago en soles.');
+        }
+    }
+
+    /** $saldoFiado es lo que queda por cobrar de la venta (total menos el abono a cuenta, si lo hubo), en soles. */
     private function validarLineaDeCredito(Cliente $cliente, float $saldoFiado, bool $bloquear = false): void
     {
         if ($bloquear) {
@@ -744,7 +857,8 @@ class VentaService
         $deuda = (float) CuentaPorCobrar::query()
             ->where('cliente_id', $cliente->id)
             ->where('estado', '!=', 'pagado')
-            ->selectRaw('COALESCE(SUM(monto_total - monto_pagado), 0) as saldo')
+            // el límite de crédito es en soles: las deudas en dólares cuentan a su tipo de cambio
+            ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0) as saldo')
             ->value('saldo');
 
         if ($deuda + $saldoFiado > $limite) {
@@ -755,7 +869,7 @@ class VentaService
         }
     }
 
-    private function validarPagos(array $pagos, float $totalVenta, float $adelanto = 0): void
+    private function validarPagos(array $pagos, float $totalVenta, float $adelanto = 0, string $simbolo = 'S/'): void
     {
         $totalPagos = round(collect($pagos)->sum('monto'), 2);
 
@@ -769,7 +883,7 @@ class VentaService
         if (abs($totalPagos + $adelanto - $totalVenta) > 0.01) {
             throw new ErrorDeNegocio($adelanto > 0
                 ? sprintf('Los pagos (S/ %s) más el adelanto (S/ %s) no coinciden con el total (S/ %s).', number_format($totalPagos, 2), number_format($adelanto, 2), number_format($totalVenta, 2))
-                : "Los pagos (S/ {$totalPagos}) no coinciden con el total (S/ {$totalVenta}).");
+                : "Los pagos ({$simbolo} {$totalPagos}) no coinciden con el total ({$simbolo} {$totalVenta}).");
         }
     }
 

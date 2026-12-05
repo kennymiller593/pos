@@ -397,9 +397,10 @@ const claseInput =
             :total="venta.total"
             :unidades="unidades"
             :cargando="cargandoVenta"
+            :moneda="venta.moneda"
             @cerrar="cerrarVenta"
         >
-            <p v-if="venta.fecha && !cargandoVenta" class="border-t border-[#E2E8F0] px-5 py-3 text-xs text-[#64748B] dark:border-neutral-800 dark:text-neutral-400">Fecha de la venta: {{ venta.fecha }}</p>
+            <p v-if="venta.fecha && !cargandoVenta" class="border-t border-[#E2E8F0] px-5 py-3 text-xs text-[#64748B] dark:border-neutral-800 dark:text-neutral-400"><template v-if="venta.moneda === 'USD' && venta.tipo_cambio > 1">Venta en dólares · tipo de cambio S/ {{ Number(venta.tipo_cambio).toFixed(3) }} (los reportes la suman en soles) · </template>Fecha de la venta: {{ venta.fecha }}</p>
         </DetalleProductos>
     </AppLayout>
 </template>

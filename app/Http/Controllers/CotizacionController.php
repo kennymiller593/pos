@@ -9,6 +9,8 @@ use App\Models\Producto;
 use App\Models\TipoAfectacionIgv;
 use App\Models\TipoDocumentoIdentidad;
 use App\Services\CotizacionService;
+use App\Services\TipoCambioService;
+use App\Support\Moneda;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
@@ -76,6 +78,9 @@ class CotizacionController extends Controller
                 'es_credito' => $c->es_credito,
                 'observaciones' => $c->observaciones,
                 'total' => (float) $c->total,
+                // moneda de la cotización: total y precios de sus líneas van en ella
+                'moneda' => $c->monedaCodigo(),
+                'tipo_cambio' => (float) $c->tipo_cambio,
                 'vendedor' => $c->usuario?->nombre_completo,
                 'sucursal' => $c->sucursal?->nombre,
                 'comprobante' => $c->comprobante
@@ -213,13 +218,33 @@ class CotizacionController extends Controller
             'items.*.cantidad' => ['required', 'numeric', 'gt:0'],
             'items.*.descuento' => ['nullable', 'numeric', 'min:0'],
             'items.*.precio_unitario' => ['nullable', 'numeric', 'gt:0'],
+            'moneda' => ['nullable', Rule::in(Moneda::TODAS)],
+            // referencial, solo se usa si hoy no hay tipo de cambio oficial
+            'tipo_cambio_manual' => ['nullable', 'numeric', 'min:'.TipoCambioService::MINIMO, 'max:'.TipoCambioService::MAXIMO],            // el tipo de cambio con que la pantalla calculó los precios: si el del servidor ya es otro, se rechaza
+            'tipo_cambio_visto' => ['nullable', 'numeric', 'gt:0'],
         ], [
+            'moneda.in' => 'La moneda debe ser soles o dólares.',
+            'tipo_cambio_manual.numeric' => 'Escribe el tipo de cambio (por ejemplo 3.75).',
+            'tipo_cambio_manual.min' => 'El tipo de cambio escrito no parece correcto.',
+            'tipo_cambio_manual.max' => 'El tipo de cambio escrito no parece correcto.',
             'fecha_emision.required' => 'Indica la fecha de la cotización.',
             'valida_hasta.required' => 'Indica hasta cuándo es válida la cotización.',
             'valida_hasta.after_or_equal' => 'La validez no puede ser anterior a la fecha de emisión.',
             'items.required' => 'Agrega al menos un producto.',
             'items.*.cantidad.gt' => 'La cantidad debe ser mayor a 0.',
         ]);
+
+        // si al editar no llega la moneda, se conserva la de la cotización
+        $enDolares = Moneda::esDolares($datos['moneda'] ?? $cotizacion?->moneda);
+
+        if ($enDolares && ! $usuario->empresa->moneda_usd_activo) {
+            return back()->with('error', 'Tu empresa no tiene activada la venta en dólares. Actívala en Empresa o cotiza en soles.');
+        }
+
+        // en dólares cada precio se escribe a mano (la lista está en soles): hace falta el permiso de fijar precios
+        if ($enDolares && ! $usuario->can('pos.precio_manual')) {
+            return back()->with('error', 'Tu rol no puede fijar precios, y en dólares cada precio se escribe a mano. Pide a un administrador o cajero que haga la cotización en dólares.');
+        }
 
         // cotizar a un precio distinto al de lista exige el mismo permiso que en el POS
         if (! $usuario->can('pos.precio_manual')) {
@@ -242,12 +267,12 @@ class CotizacionController extends Controller
             return back()->with('error', 'No se pudo guardar la cotización. Intenta de nuevo.');
         }
 
-        $total = number_format((float) $guardada->total, 2);
+        $total = Moneda::formato($guardada->total, $guardada->moneda);
 
         return redirect()->route('cotizaciones.index')
             ->with('success', $cotizacion
-                ? "Cotización {$guardada->codigo()} actualizada (S/ {$total})."
-                : "Cotización {$guardada->codigo()} creada por S/ {$total}.");
+                ? "Cotización {$guardada->codigo()} actualizada ({$total})."
+                : "Cotización {$guardada->codigo()} creada por {$total}.");
     }
 
     /** Formulario de crear/editar: catálogo con precios y, si aplica, la cotización a cargar. */
@@ -291,9 +316,17 @@ class CotizacionController extends Controller
             ]),
             'tiposDocumento' => TipoDocumentoIdentidad::orderBy('codigo')->get(['codigo', 'nombre']),
             'validezDias' => self::VALIDEZ_DIAS,
+            // cotizar en dólares (solo si la empresa lo activó): selector de moneda y tipo de cambio de hoy
+            // (null = no se pudo obtener; en la cotización es solo referencial)
+            'monedaUsd' => (bool) $empresa->moneda_usd_activo,
+            'tipoCambio' => $empresa->moneda_usd_activo ? app(TipoCambioService::class)->delDia() : null,
             // al editar se conserva todo; al duplicar solo cliente, condiciones y productos (fechas nuevas)
             'cotizacion' => $cotizacion ? ['id' => $cotizacion->id, 'codigo' => $cotizacion->codigo()] : null,
             'inicial' => $base ? [
+                // con la función apagada una cotización en dólares duplicada vuelve a soles (y hay que revisar sus precios)
+                'moneda' => $empresa->moneda_usd_activo ? $base->monedaCodigo() : Moneda::PEN,
+                // moneda con que se guardó: si era dólares y la función ya está apagada, el formulario avisa y no carga esos precios como soles
+                'moneda_original' => $base->monedaCodigo(),
                 'fecha_emision' => $cotizacion?->fecha_emision->toDateString(),
                 'valida_hasta' => $cotizacion?->valida_hasta->toDateString(),
                 'tiempo_entrega' => $base->tiempo_entrega,

@@ -8,6 +8,7 @@ import { router } from '@inertiajs/vue3'
 import { useImpresion } from '@/composables/impresion'
 import { useConfirmar } from '@/composables/confirmar'
 import { usePermisos } from '@/composables/permisos'
+import { esDolares, formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     entradas: { type: Array, default: () => [] },
@@ -83,7 +84,13 @@ const COLOR_MEDIO = {
     tarjeta: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
 }
 const claseMedio = (codigo) => COLOR_MEDIO[codigo] ?? 'bg-teal-100 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300'
-const desglose = (filas) => (filas ?? []).map((m) => `${m.medio} ${soles(m.monto)}`).join(' · ')
+// operaciones en dólares: "monto" va siempre en soles (así suman las columnas) y monto_origen trae los dólares
+const dolares = (n) => formatoMoneda(Math.abs(Number(n ?? 0)), 'USD', { miles: true })
+// importe en la moneda del documento (venta o deuda): en soles, el formato de siempre
+const enMoneda = (n, moneda) => (esDolares(moneda) ? dolares(n) : soles(n))
+const enUsd = (f) => esDolares(f?.moneda) && f?.monto_origen != null
+const montoConOrigen = (f) => (enUsd(f) ? `${dolares(f.monto_origen)} (≈ ${soles(f.monto)})` : soles(f.monto))
+const desglose = (filas) => (filas ?? []).map((m) => `${m.medio} ${montoConOrigen(m)}`).join(' · ')
 
 // ---- bloques ----
 const bloques = computed(() => [
@@ -228,7 +235,7 @@ const claseBotonSec =
                                     <span :class="[claseChip, claseMedio(f.medio_codigo)]">{{ f.medio }}</span>
                                     <p v-if="f.referencia" class="text-[11px] leading-tight whitespace-nowrap text-neutral-500 dark:text-neutral-400">op. {{ f.referencia }}</p>
                                 </td>
-                                <td class="px-3 py-1.5 text-right font-semibold whitespace-nowrap tabular-nums" :class="claseMonto(b.clave)">{{ b.signo }} {{ soles(f.monto) }}</td>
+                                <td class="px-3 py-1.5 text-right font-semibold whitespace-nowrap tabular-nums" :class="claseMonto(b.clave)"><template v-if="enUsd(f)"><span data-medio-usd>{{ b.signo }} {{ dolares(f.monto_origen) }}</span><span class="block text-[11px] leading-tight font-normal text-neutral-500 dark:text-neutral-400">(≈ {{ soles(f.monto) }})</span></template><template v-else>{{ b.signo }} {{ soles(f.monto) }}</template></td>
                                 <td class="px-4 py-1.5 text-center whitespace-nowrap">
                                     <button
                                         v-if="sePuedeEliminar(f)"
@@ -284,7 +291,7 @@ const claseBotonSec =
                                 </p>
                             </div>
                             <div class="flex shrink-0 flex-col items-end gap-1">
-                                <span class="text-sm font-bold whitespace-nowrap tabular-nums" :class="claseMonto(b.clave)">{{ b.signo }} {{ soles(f.monto) }}</span>
+                                <span class="text-right text-sm font-bold whitespace-nowrap tabular-nums" :class="claseMonto(b.clave)"><template v-if="enUsd(f)"><span data-medio-usd>{{ b.signo }} {{ dolares(f.monto_origen) }}</span><span class="block text-[11px] leading-tight font-normal text-neutral-500 dark:text-neutral-400">(≈ {{ soles(f.monto) }})</span></template><template v-else>{{ b.signo }} {{ soles(f.monto) }}</template></span>
                                 <Eye class="size-4 text-neutral-400" />
                             </div>
                         </button>
@@ -359,6 +366,9 @@ const claseBotonSec =
 
                         <!-- venta -->
                         <div v-else-if="d?.tipo === 'venta'" class="space-y-4" data-detalle-venta>
+                            <p v-if="esDolares(d.moneda)" class="rounded-xl bg-stone-50 px-3 py-2 text-xs text-neutral-600 dark:bg-neutral-800/60 dark:text-neutral-300" data-detalle-moneda>
+                                Venta en dólares · tipo de cambio S/ {{ Number(d.tipo_cambio).toFixed(3) }}. A caja entró su equivalente en soles.
+                            </p>
                             <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                                 <div class="col-span-2 min-w-0"><dt class="text-xs text-neutral-500 dark:text-neutral-400">Cliente</dt><dd class="font-medium break-words">{{ d.cliente }}</dd></div>
                                 <div><dt class="text-xs text-neutral-500 dark:text-neutral-400">Condición</dt><dd class="font-medium">{{ d.condicion }}</dd></div>
@@ -378,14 +388,14 @@ const claseBotonSec =
                                             <p class="break-words">{{ it.descripcion }}</p>
                                             <p class="text-xs text-neutral-500 dark:text-neutral-400">{{ cantidad(it.cantidad) }}{{ it.unidad ? ` ${unidad(it.unidad)}` : '' }}</p>
                                         </td>
-                                        <td class="px-2 py-2 text-right align-top whitespace-nowrap tabular-nums">{{ soles(it.precio) }}</td>
-                                        <td class="py-2 pl-2 text-right align-top font-medium whitespace-nowrap tabular-nums">{{ soles(it.total) }}</td>
+                                        <td class="px-2 py-2 text-right align-top whitespace-nowrap tabular-nums">{{ enMoneda(it.precio, d.moneda) }}</td>
+                                        <td class="py-2 pl-2 text-right align-top font-medium whitespace-nowrap tabular-nums">{{ enMoneda(it.total, d.moneda) }}</td>
                                     </tr>
                                 </tbody>
                                 <tfoot class="border-t-2 border-stone-200 dark:border-neutral-700">
                                     <tr>
                                         <td colspan="2" class="py-2 pr-2 font-bold">Total</td>
-                                        <td class="py-2 pl-2 text-right text-base font-bold whitespace-nowrap tabular-nums">{{ soles(d.total) }}</td>
+                                        <td class="py-2 pl-2 text-right text-base font-bold whitespace-nowrap tabular-nums">{{ enMoneda(d.total, d.moneda) }}</td>
                                     </tr>
                                 </tfoot>
                             </table>
@@ -394,7 +404,7 @@ const claseBotonSec =
                                 <ul class="space-y-1.5 text-sm">
                                     <li v-for="(p, i) in d.pagos" :key="i" class="flex items-center justify-between gap-3 rounded-xl bg-stone-50 px-3 py-2 dark:bg-neutral-800/60">
                                         <span class="min-w-0">{{ p.medio }}<span v-if="p.referencia" class="text-xs break-all text-neutral-500 dark:text-neutral-400"> · op. {{ p.referencia }}</span></span>
-                                        <span class="font-semibold whitespace-nowrap tabular-nums">{{ soles(p.monto) }}</span>
+                                        <span class="text-right font-semibold whitespace-nowrap tabular-nums"><template v-if="p.monto_origen != null"><span data-medio-usd>{{ dolares(p.monto_origen) }}</span> <span class="text-xs font-normal text-neutral-500 dark:text-neutral-400">(≈ {{ soles(p.monto) }})</span></template><template v-else>{{ soles(p.monto) }}</template></span>
                                     </li>
                                 </ul>
                             </div>
@@ -445,7 +455,8 @@ const claseBotonSec =
                         <!-- cobro / pago a proveedor -->
                         <div v-else-if="d?.tipo === 'cobro' || d?.tipo === 'pago_proveedor'" class="space-y-4" :data-detalle-deuda="d.tipo">
                             <p class="text-2xl font-bold tabular-nums" :class="d.tipo === 'cobro' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'">
-                                {{ d.tipo === 'cobro' ? '+' : '−' }} {{ soles(d.monto) }}
+                                {{ d.tipo === 'cobro' ? '+' : '−' }} {{ enUsd(d) ? dolares(d.monto_origen) : soles(d.monto) }}
+                                <span v-if="enUsd(d)" class="block text-sm font-medium text-neutral-500 dark:text-neutral-400" data-medio-usd>≈ {{ soles(d.monto) }} al tipo de cambio S/ {{ Number(d.tipo_cambio).toFixed(3) }}</span>
                             </p>
                             <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                                 <div class="col-span-2 min-w-0">
@@ -463,7 +474,7 @@ const claseBotonSec =
                                 <div class="col-span-2 min-w-0"><dt class="text-xs text-neutral-500 dark:text-neutral-400">Registró</dt><dd class="font-medium break-words">{{ d.usuario ?? '—' }}</dd></div>
                             </dl>
                             <div v-if="d.deuda_total > 0" class="rounded-xl bg-stone-50 px-3 py-2.5 text-sm dark:bg-neutral-800/60">
-                                <p>Deuda: pagado <b class="tabular-nums">{{ soles(d.deuda_pagada) }}</b> de <b class="tabular-nums">{{ soles(d.deuda_total) }}</b></p>
+                                <p>Deuda: pagado <b class="tabular-nums">{{ enMoneda(d.deuda_pagada, d.moneda) }}</b> de <b class="tabular-nums">{{ enMoneda(d.deuda_total, d.moneda) }}</b></p>
                                 <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-stone-200 dark:bg-neutral-700">
                                     <div class="h-full rounded-full bg-emerald-500" :style="{ width: `${Math.min(100, (d.deuda_pagada / d.deuda_total) * 100)}%` }" />
                                 </div>
@@ -474,7 +485,8 @@ const claseBotonSec =
                         <div v-else-if="d?.tipo === 'movimiento'" class="space-y-4" data-detalle-movimiento>
                             <p class="text-lg font-semibold break-words">{{ d.concepto }}</p>
                             <p class="text-2xl font-bold tabular-nums" :class="esSalida ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'">
-                                {{ esSalida ? '−' : '+' }} {{ soles(d.monto) }}
+                                {{ esSalida ? '−' : '+' }} {{ enUsd(d) ? dolares(d.monto_origen) : soles(d.monto) }}
+                                <span v-if="enUsd(d)" class="block text-sm font-medium text-neutral-500 dark:text-neutral-400" data-medio-usd>≈ {{ soles(d.monto) }}</span>
                             </p>
                             <p v-if="d.pedido" class="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200" data-detalle-pedido>
                                 Pedido <b>{{ d.pedido.codigo }}</b> · {{ d.pedido.cliente }}

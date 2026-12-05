@@ -13,6 +13,7 @@ class Pago extends Model
     protected $table = 'pagos';
 
     public const CREATED_AT = 'creado_en';
+
     public const UPDATED_AT = null;
 
     protected $fillable = [
@@ -23,14 +24,26 @@ class Pago extends Model
         'medio_pago_codigo',
         'monto',
         'referencia',
+        // solo en operaciones en dólares: monto va siempre en soles y monto_origen guarda los dólares
+        'moneda',
+        'monto_origen',
+        'tipo_cambio',
     ];
 
     protected function casts(): array
     {
         return [
             'monto' => 'decimal:2',
+            'monto_origen' => 'decimal:2',
+            'tipo_cambio' => 'decimal:4',
             'creado_en' => 'datetime',
         ];
+    }
+
+    /** Importe en la moneda del documento: los dólares originales si la operación fue en dólares; si no, el monto (soles). */
+    public function montoDocumento(): float
+    {
+        return (float) ($this->monto_origen ?? $this->monto);
     }
 
     public function empresa(): BelongsTo

@@ -45,6 +45,7 @@ class Empresa extends Model
         'variantes_activo',
         'series_activo',
         'canal_venta_activo',
+        'moneda_usd_activo',
         'tienda_slug',
         'tienda_publicada',
         'tienda_config',
@@ -91,6 +92,7 @@ class Empresa extends Model
             'variantes_activo' => 'boolean',
             'series_activo' => 'boolean',
             'canal_venta_activo' => 'boolean',
+            'moneda_usd_activo' => 'boolean',
             'tienda_publicada' => 'boolean',
             // adicional de pago: solo lo cambia la plataforma (no es fillable a proposito)
             'tienda_habilitada' => 'boolean',

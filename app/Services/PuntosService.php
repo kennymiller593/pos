@@ -99,7 +99,8 @@ class PuntosService
             $this->mover($cliente, -$canjeados, 'canje', "Canje en {$numero}", $comprobante, $usuario);
         }
 
-        $ganados = $this->puntosPorCompra($comprobante->empresa, (float) $comprobante->total);
+        // los puntos se ganan por soles de compra: una venta en dólares cuenta a su tipo de cambio
+        $ganados = $this->puntosPorCompra($comprobante->empresa, $comprobante->totalEnSoles());
         if ($ganados > 0) {
             $this->mover($cliente, $ganados, 'ganado', "Compra {$numero}", $comprobante, $usuario);
         }

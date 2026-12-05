@@ -6,18 +6,23 @@ use App\Exceptions\ErrorDeNegocio;
 use App\Models\Cobro;
 use App\Models\CuentaPorCobrar;
 use App\Models\MedioPago;
+use App\Models\Sucursal;
 use App\Models\UnidadMedida;
 use App\Services\CajaService;
+use App\Services\TipoCambioService;
+use App\Support\Moneda;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class CuentaPorCobrarController extends Controller
 {
-    public function __construct(private readonly CajaService $caja) {}
+    public function __construct(
+        private readonly CajaService $caja,
+        private readonly TipoCambioService $tipoCambio,
+    ) {}
 
     public function index(Request $request): Response
     {
@@ -32,7 +37,7 @@ class CuentaPorCobrarController extends Controller
             ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
             ->with([
                 'cliente:id,nombre,numero_documento,telefono',
-                'comprobante:id,serie,correlativo,fecha_emision,sucursal_id,total,tipo_comprobante_codigo',
+                'comprobante:id,serie,correlativo,fecha_emision,sucursal_id,total,tipo_comprobante_codigo,moneda,tipo_cambio',
                 'comprobante.sucursal:id,nombre',
                 // lo que se compró, para verlo sin salir de la pantalla
                 'comprobante.detalles:id,comprobante_id,descripcion,unidad_codigo,cantidad,precio_unitario,total',
@@ -54,6 +59,15 @@ class CuentaPorCobrarController extends Controller
                 ->where('empresa_id', $empresaId)
                 ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
                 ->where('estado', '!=', 'pagado')
+                // en soles: las deudas en dólares se suman a su tipo de cambio
+                ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0) as saldo')
+                ->value('saldo'),
+            // lo que de ese total está pendiente en dólares (0 si no hay deudas en dólares)
+            'por_cobrar_usd' => (float) CuentaPorCobrar::query()
+                ->where('empresa_id', $empresaId)
+                ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
+                ->where('estado', '!=', 'pagado')
+                ->where('moneda', Moneda::USD)
                 ->selectRaw('COALESCE(SUM(monto_total - monto_pagado), 0) as saldo')
                 ->value('saldo'),
             'cuentas_pendientes' => CuentaPorCobrar::query()
@@ -68,12 +82,27 @@ class CuentaPorCobrarController extends Controller
             'filtros' => $filtros,
             'resumen' => $resumen,
             'mediosPago' => MedioPago::elegibles()->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia']),
+            // deudas en dólares: se cobran con medios en dólares y al tipo de cambio de hoy (null = hay que escribirlo).
+            // Solo se cargan si la página muestra alguna cuenta en dólares
+            ...$this->propsDolares($request, $cuentas->getCollection()->contains(fn (CuentaPorCobrar $c) => $c->monedaCodigo() === Moneda::USD)),
             'cajaAbierta' => ($apertura = $this->caja->aperturaDe($request->user())) !== null,
             // cada sucursal cobra sus propias deudas: la pantalla apaga "Cobrar" en las de otra sucursal
             'cajaSucursalId' => $apertura?->caja?->sucursal_id,
             // nombre de cada unidad para el detalle de la venta (KGM -> Kilogramo)
             'unidades' => UnidadMedida::pluck('nombre', 'codigo'),
         ]);
+    }
+
+    /** @return array{monedaUsd: bool, tipoCambio: float|null, mediosPagoUsd: mixed} */
+    private function propsDolares(Request $request, bool $hayCuentasEnDolares): array
+    {
+        return [
+            'monedaUsd' => (bool) $request->user()->empresa->moneda_usd_activo,
+            'tipoCambio' => $hayCuentasEnDolares ? $this->tipoCambio->delDia() : null,
+            'mediosPagoUsd' => $hayCuentasEnDolares
+                ? MedioPago::elegiblesEn(Moneda::USD)->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia'])
+                : [],
+        ];
     }
 
     public function cobrar(Request $request, CuentaPorCobrar $cuenta): RedirectResponse
@@ -99,31 +128,60 @@ class CuentaPorCobrarController extends Controller
         // cada sucursal cobra sus propias deudas: el dinero entra en una caja de la sucursal que vendió
         $sucursalVenta = $cuenta->comprobante?->sucursal_id;
         if ($sucursalVenta && $apertura->caja?->sucursal_id !== $sucursalVenta) {
-            $nombre = \App\Models\Sucursal::whereKey($sucursalVenta)->value('nombre') ?? 'otra sucursal';
+            $nombre = Sucursal::whereKey($sucursalVenta)->value('nombre') ?? 'otra sucursal';
+
             return back()->with('error', "Esta deuda es de la sucursal {$nombre}: se cobra desde una caja de esa sucursal.");
         }
 
         $saldo = round((float) $cuenta->monto_total - (float) $cuenta->monto_pagado, 2);
 
+        // la deuda se cobra en su moneda: una cuenta en dólares, con medios en dólares (monto y saldo en dólares)
+        $moneda = $cuenta->monedaCodigo();
+        $enDolares = $moneda === Moneda::USD;
+        $simbolo = Moneda::simbolo($moneda);
+
         $datos = $request->validate([
             'monto' => ['required', 'numeric', 'gt:0', "max:{$saldo}"],
-            'medio_pago_codigo' => ['required', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'medio_pago_codigo' => ['required', MedioPago::reglaElegible($moneda)],
             'referencia' => ['nullable', 'string', 'max:100'],
+            // solo en cuentas en dólares y solo si hoy no hay tipo de cambio oficial
+            'tipo_cambio_manual' => ['nullable', 'numeric', 'min:'.TipoCambioService::MINIMO, 'max:'.TipoCambioService::MAXIMO],            // el tipo de cambio con que la pantalla calculó los precios: si el del servidor ya es otro, se rechaza
+            'tipo_cambio_visto' => ['nullable', 'numeric', 'gt:0'],
         ], [
             'monto.required' => 'Ingresa el monto del cobro.',
             'monto.gt' => 'El monto debe ser mayor a 0.',
-            'monto.max' => "El monto no puede superar el saldo (S/ {$saldo}).",
+            'monto.max' => "El monto no puede superar el saldo ({$simbolo} {$saldo}).",
+            'tipo_cambio_manual.numeric' => 'Escribe el tipo de cambio (por ejemplo 3.75).',
+            'tipo_cambio_manual.min' => 'El tipo de cambio escrito no parece correcto.',
+            'tipo_cambio_manual.max' => 'El tipo de cambio escrito no parece correcto.',
+            ...($enDolares ? ['medio_pago_codigo.exists' => 'Esta deuda es en dólares: se cobra con un medio de pago en dólares.'] : []),
         ]);
 
+        // a caja entra el equivalente en soles al tipo de cambio de HOY (no al de la venta). Una deuda en dólares
+        // se sigue pudiendo cobrar aunque la empresa haya apagado después la venta en dólares
+        // Se resuelve aquí, antes de abrir la transacción del cobro (puede consultar la API). Si la pantalla mostró
+        // un tipo de cambio y el del servidor ya es otro, se rechaza: el equivalente en soles sería distinto al visto
+        $tipoCambio = 1.0;
+        if ($enDolares) {
+            try {
+                [$tipoCambio] = $this->tipoCambio->resolverSinEmpresa(
+                    filled($datos['tipo_cambio_manual'] ?? null) ? (float) $datos['tipo_cambio_manual'] : null,
+                    filled($datos['tipo_cambio_visto'] ?? null) ? (float) $datos['tipo_cambio_visto'] : null,
+                );
+            } catch (ErrorDeNegocio $e) {
+                return back()->with('error', $e->getMessage());
+            }
+        }
+
         try {
-            DB::transaction(function () use ($cuenta, $datos, $apertura, $usuario) {
+            DB::transaction(function () use ($cuenta, $datos, $apertura, $usuario, $moneda, $enDolares, $simbolo, $tipoCambio) {
                 // se relee con bloqueo: un doble clic o dos cajeros no pueden cobrar de mas
                 $bloqueada = CuentaPorCobrar::lockForUpdate()->findOrFail($cuenta->id);
                 $monto = round((float) $datos['monto'], 2);
                 $saldo = round((float) $bloqueada->monto_total - (float) $bloqueada->monto_pagado, 2);
 
                 if ($bloqueada->estado === 'pagado' || $monto > $saldo + 0.001) {
-                    throw new ErrorDeNegocio('El saldo cambió mientras registrabas el cobro (ahora es S/ '.number_format($saldo, 2).'). Revisa y vuelve a intentarlo.');
+                    throw new ErrorDeNegocio("El saldo cambió mientras registrabas el cobro (ahora es {$simbolo} ".number_format($saldo, 2).'). Revisa y vuelve a intentarlo.');
                 }
 
                 Cobro::create([
@@ -132,7 +190,10 @@ class CuentaPorCobrarController extends Controller
                     'apertura_id' => $apertura->id,
                     'usuario_id' => $usuario->id,
                     'medio_pago_codigo' => $datos['medio_pago_codigo'],
-                    'monto' => $monto,
+                    // en dólares: monto = equivalente en soles; monto_origen = los dólares cobrados (lo que baja la deuda)
+                    ...($enDolares
+                        ? ['monto' => Moneda::enSoles($monto, $tipoCambio), 'moneda' => $moneda, 'monto_origen' => $monto, 'tipo_cambio' => $tipoCambio]
+                        : ['monto' => $monto]),
                     'referencia' => $datos['referencia'] ?? null,
                 ]);
 
@@ -155,6 +216,6 @@ class CuentaPorCobrarController extends Controller
 
         return back()->with('success', $cuenta->estado === 'pagado'
             ? 'Cobro registrado. ¡Cuenta saldada!'
-            : 'Cobro registrado. Saldo restante: S/ '.number_format((float) $cuenta->monto_total - (float) $cuenta->monto_pagado, 2).'.');
+            : "Cobro registrado. Saldo restante: {$simbolo} ".number_format((float) $cuenta->monto_total - (float) $cuenta->monto_pagado, 2).'.');
     }
 }

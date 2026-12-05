@@ -7,6 +7,7 @@ import AppLayout from '@/Layouts/AppLayout.vue'
 import { useConfirmar } from '@/composables/confirmar'
 import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
+import { formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     cotizaciones: { type: Object, required: true },
@@ -18,7 +19,8 @@ const { puede } = usePermisos()
 const { multisucursal } = useSucursales()
 const { confirmar } = useConfirmar()
 
-const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
+// importe en la moneda de la cotización (soles si no se indica)
+const soles = (n, moneda) => formatoMoneda(n, moneda)
 const fecha = (f) => (f ? new Date(`${String(f).slice(0, 10)}T00:00:00`) : null)?.toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: 'numeric' })
 const cantidad = (n) => Number(n ?? 0).toLocaleString('es-PE', { maximumFractionDigits: 3 })
 
@@ -91,7 +93,7 @@ function enviarWhatsapp() {
         return
     }
     const c = enviar.value
-    const texto = `Hola${c.cliente_nombre ? ` ${c.cliente_nombre}` : ''}, te enviamos la cotización ${c.codigo} de ${props.empresaNombre} por ${soles(c.total)}, válida hasta el ${fecha(c.valida_hasta)}: ${c.enlace_publico}`
+    const texto = `Hola${c.cliente_nombre ? ` ${c.cliente_nombre}` : ''}, te enviamos la cotización ${c.codigo} de ${props.empresaNombre} por ${soles(c.total, c.moneda)}, válida hasta el ${fecha(c.valida_hasta)}: ${c.enlace_publico}`
     window.open(`https://wa.me/51${numero}?text=${encodeURIComponent(texto)}`, '_blank', 'noopener')
 }
 
@@ -190,7 +192,7 @@ const claseIcono = 'rounded-lg p-2 text-neutral-500 hover:bg-stone-100 hover:tex
                                 <p class="font-medium">{{ c.cliente_nombre ?? 'Sin cliente' }}</p>
                                 <p v-if="c.cliente_numero_doc" class="text-xs text-neutral-500 dark:text-neutral-400">{{ c.cliente_numero_doc }}</p>
                             </td>
-                            <td class="px-4 py-3 text-right font-semibold whitespace-nowrap tabular-nums">{{ soles(c.total) }}</td>
+                            <td class="px-4 py-3 text-right font-semibold whitespace-nowrap tabular-nums">{{ soles(c.total, c.moneda) }}</td>
                             <td class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ fecha(c.valida_hasta) }}</td>
                             <td class="px-4 py-3 text-center">
                                 <span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="ESTADOS[c.estado].clase">
@@ -320,11 +322,11 @@ const claseIcono = 'rounded-lg p-2 text-neutral-500 hover:bg-stone-100 hover:tex
                                 <tr v-for="d in ver.detalles" :key="d.id">
                                     <td class="py-2.5 pr-2">
                                         {{ d.descripcion }}
-                                        <span v-if="d.descuento > 0" class="block text-xs text-amber-600 dark:text-amber-400">Descuento −{{ soles(d.descuento) }}</span>
+                                        <span v-if="d.descuento > 0" class="block text-xs text-amber-600 dark:text-amber-400">Descuento −{{ soles(d.descuento, ver.moneda) }}</span>
                                     </td>
                                     <td class="py-2.5 text-center whitespace-nowrap">{{ cantidad(d.cantidad) }} <span class="text-xs text-neutral-400">{{ d.unidad_codigo }}</span></td>
-                                    <td class="py-2.5 text-right text-neutral-600 dark:text-neutral-300">{{ soles(d.precio_unitario) }}</td>
-                                    <td class="py-2.5 text-right font-medium">{{ soles(d.total) }}</td>
+                                    <td class="py-2.5 text-right text-neutral-600 dark:text-neutral-300">{{ soles(d.precio_unitario, ver.moneda) }}</td>
+                                    <td class="py-2.5 text-right font-medium">{{ soles(d.total, ver.moneda) }}</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -333,7 +335,7 @@ const claseIcono = 'rounded-lg p-2 text-neutral-500 hover:bg-stone-100 hover:tex
                     <div class="flex flex-col gap-3 border-t border-stone-200 px-6 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-neutral-800">
                         <div>
                             <p class="text-xs text-neutral-500 dark:text-neutral-400">Total cotizado</p>
-                            <p class="text-xl font-bold tracking-tight">{{ soles(ver.total) }}</p>
+                            <p class="text-xl font-bold tracking-tight">{{ soles(ver.total, ver.moneda) }}</p>
                         </div>
                         <div class="flex flex-wrap gap-2">
                             <a

@@ -46,6 +46,7 @@ import {
     soles,
 } from './comun'
 import { usePermisos } from '@/composables/permisos'
+import { esDolares } from '@/utils/moneda'
 import { useSucursales } from '@/composables/sucursales'
 import { useImpresion } from '@/composables/impresion'
 import DetalleProductos from '@/Components/Comprobantes/DetalleProductos.vue'
@@ -58,6 +59,8 @@ const props = defineProps({
     usaCanalVenta: { type: Boolean, default: false },
     orden: { type: Object, default: () => ({ columna: 'fecha', dir: 'desc' }) },
     mediosPago: { type: Array, default: () => [] },
+    // medios en dólares: para devolver por nota de crédito un comprobante en dólares
+    mediosPagoUsd: { type: Array, default: () => [] },
     unidades: { type: Object, default: () => ({}) },
 })
 
@@ -340,11 +343,13 @@ const puedeNotaCredito = (c) =>
     puede('comprobantes.nota_credito') && esElectronico(c) && c.estado === 'emitido' && ['aceptado', 'observado'].includes(c.sunat?.estado)
 
 function medioPagoPorDefecto(c) {
-    if (!c.pagos?.length) return 'efectivo'
+    if (!c.pagos?.length) return esDolares(c.moneda) ? 'efectivo_usd' : 'efectivo'
     return c.pagos.reduce((mayor, p) => (Number(p.monto) > Number(mayor.monto) ? p : mayor), c.pagos[0]).medio_pago_codigo
 }
 
-const medioSeleccionadoNota = computed(() => props.mediosPago.find((m) => m.codigo === formNota.medio_pago_codigo))
+// la devolución sale por un medio de la moneda del comprobante
+const mediosNota = computed(() => (esDolares(comprobanteNota.value?.moneda) ? props.mediosPagoUsd : props.mediosPago))
+const medioSeleccionadoNota = computed(() => mediosNota.value.find((m) => m.codigo === formNota.medio_pago_codigo))
 
 function abrirNotaCredito(c) {
     comprobanteNota.value = c
@@ -597,7 +602,7 @@ const claseInput =
                                         </div>
                                     </div>
                                 </td>
-                                <td class="px-3 py-4 text-right text-base font-bold whitespace-nowrap text-[#0F172A] tabular-nums dark:text-neutral-100">{{ soles(c.total) }}</td>
+                                <td class="px-3 py-4 text-right text-base font-bold whitespace-nowrap text-[#0F172A] tabular-nums dark:text-neutral-100">{{ soles(c.total, c.moneda) }}</td>
                                 <td class="px-3 py-4"><span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="c.es_credito ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-slate-100 text-[#475569] dark:bg-neutral-800 dark:text-neutral-300'" data-condicion>{{ c.es_credito ? 'Crédito' : 'Contado' }}</span></td>
                                 <td v-if="usaCanalVenta" class="px-3 py-4 whitespace-nowrap text-[#475569] dark:text-neutral-300" data-canal>{{ NOMBRE_CANAL[c.canal_venta] ?? '—' }}</td>
                                 <td class="px-3 py-4">
@@ -689,7 +694,7 @@ const claseInput =
                             <p class="mt-1 truncate text-sm text-[#475569] dark:text-neutral-300">{{ c.cliente_nombre ?? 'Público general' }}</p>
                             <p class="text-xs text-[#94A3B8]">{{ fecha(c) }} · {{ hora(c) }} · {{ primerNombre(c.usuario?.nombre_completo) }}</p>
                         </div>
-                        <p class="shrink-0 text-lg font-bold text-[#0F172A] tabular-nums dark:text-neutral-100">{{ soles(c.total) }}</p>
+                        <p class="shrink-0 text-lg font-bold text-[#0F172A] tabular-nums dark:text-neutral-100">{{ soles(c.total, c.moneda) }}</p>
                     </div>
                     <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
                         <span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold" :class="c.estado === 'emitido' ? ESTILO_OK : ESTILO_ERROR">{{ c.estado === 'emitido' ? 'Emitido' : 'Anulado' }}
@@ -742,7 +747,7 @@ const claseInput =
         </div>
 
         <!-- Modal de detalle: productos y, si es electrónico, la respuesta de SUNAT -->
-        <DetalleProductos v-if="ver" :titulo="`Detalle de ${numero(ver)}`" :detalles="ver.detalles" :total="ver.total" :unidades="unidades" @cerrar="verId = null">
+        <DetalleProductos v-if="ver" :titulo="`Detalle de ${numero(ver)}`" :detalles="ver.detalles" :total="ver.total" :unidades="unidades" :moneda="ver.moneda" @cerrar="verId = null">
                     <!-- pie: pago, SUNAT y notas de crédito (antes estaba en la fila desplegable) -->
                     <div
                         v-if="ver.pagos?.length || ver.estado === 'anulado' || ver.sunat_respuesta?.convertido_de || (esElectronico(ver) && (ver.sunat?.mensaje_sunat || ver.sunat?.xml_url || ver.sunat?.cdr_url)) || ver.notas?.length"
@@ -750,7 +755,7 @@ const claseInput =
                     >
                         <p v-if="ver.pagos?.length" class="text-[#475569] dark:text-neutral-300">
                             <span class="text-[#94A3B8]">Pago:</span>
-                            {{ ver.pagos.map((p) => `${p.medio_pago?.nombre ?? p.medio_pago_codigo} ${soles(p.monto)}${p.referencia ? ` (${p.referencia})` : ''}`).join(' · ') }}
+                            {{ ver.pagos.map((p) => `${p.medio_pago?.nombre ?? p.medio_pago_codigo} ${soles(p.monto_origen ?? p.monto, ver.moneda)}${p.referencia ? ` (${p.referencia})` : ''}`).join(' · ') }}
                         </p>
                         <p v-if="ver.sunat_respuesta?.convertido_de" class="text-xs text-[#64748B] dark:text-neutral-400">
                             Emitido a partir de la nota de venta <span class="font-semibold">{{ ver.sunat_respuesta.convertido_de }}</span>
@@ -792,7 +797,7 @@ const claseInput =
                                     <span class="inline-flex rounded-full px-2 py-0.5 font-semibold" :class="SUNAT_BADGES[n.sunat?.estado ?? 'pendiente']?.[1]" :title="n.sunat?.mensaje_sunat ?? ''">
                                         {{ SUNAT_BADGES[n.sunat?.estado ?? 'pendiente']?.[0] }}
                                     </span>
-                                    <span class="ml-auto font-semibold text-amber-700 dark:text-amber-400">-{{ soles(n.total) }}</span>
+                                    <span class="ml-auto font-semibold text-amber-700 dark:text-amber-400">-{{ soles(n.total, ver.moneda) }}</span>
                                 </div>
                                 <div class="mt-1.5 flex items-center gap-1">
                                     <button
@@ -924,7 +929,7 @@ const claseInput =
                                 <div class="min-w-0 flex-1">
                                     <p class="truncate">{{ d.descripcion }}</p>
                                     <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                                        Vendido: {{ Number(d.cantidad) }} × S/ {{ Number(d.precio_unitario).toFixed(2) }}
+                                        Vendido: {{ Number(d.cantidad) }} × {{ soles(d.precio_unitario, comprobanteNota.moneda) }}
                                     </p>
                                 </div>
                                 <!-- equipo con serie / IMEI: se elige qué unidad vuelve y la cantidad sale sola -->
@@ -964,7 +969,7 @@ const claseInput =
                             v-model="formNota.medio_pago_codigo"
                             class="h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
                         >
-                            <option v-for="mp in mediosPago" :key="mp.codigo" :value="mp.codigo">{{ mp.nombre }}</option>
+                            <option v-for="mp in mediosNota" :key="mp.codigo" :value="mp.codigo">{{ mp.nombre }}</option>
                         </select>
                         <p v-if="formNota.errors.medio_pago_codigo" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ formNota.errors.medio_pago_codigo }}</p>
                     </div>
@@ -983,7 +988,7 @@ const claseInput =
 
                     <div class="mt-4 flex items-center justify-between rounded-xl bg-stone-100 px-4 py-2.5 text-sm dark:bg-neutral-800">
                         <span class="text-neutral-500 dark:text-neutral-400">Total a acreditar</span>
-                        <span class="font-semibold">{{ soles(totalNota) }}</span>
+                        <span class="font-semibold">{{ soles(totalNota, comprobanteNota.moneda) }}</span>
                     </div>
 
                     <p class="mt-3 text-xs text-neutral-500 dark:text-neutral-400">
@@ -1024,7 +1029,7 @@ const claseInput =
                         <div>
                             <h3 class="font-semibold tracking-tight">Emitir comprobante electrónico</h3>
                             <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                                A partir de la nota de venta {{ numero(comprobanteConvertir) }} · {{ soles(comprobanteConvertir.total) }}
+                                A partir de la nota de venta {{ numero(comprobanteConvertir) }} · {{ soles(comprobanteConvertir.total, comprobanteConvertir.moneda) }}
                             </p>
                         </div>
                         <button

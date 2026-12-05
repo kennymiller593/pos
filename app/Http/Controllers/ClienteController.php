@@ -14,6 +14,7 @@ use App\Models\MovimientoPuntos;
 use App\Models\TipoDocumentoIdentidad;
 use App\Services\PuntosService;
 use App\Support\DocumentoIdentidad;
+use App\Support\Moneda;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -30,7 +31,8 @@ class ClienteController extends Controller
         $clientes = Cliente::query()
             ->where('empresa_id', $empresaId)
             ->addSelect(['deuda' => CuentaPorCobrar::query()
-                ->selectRaw('COALESCE(SUM(monto_total - monto_pagado), 0)')
+                // en soles: las deudas en dólares cuentan a su tipo de cambio
+                ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0)')
                 ->whereColumn('cliente_id', 'clientes.id')
                 ->where('estado', '!=', 'pagado'),
             ])
@@ -84,7 +86,8 @@ class ClienteController extends Controller
             ->sortBy(fn ($c) => $c->comprobante?->fecha_emision)
             ->values();
 
-        $deuda = (float) $cuentas->sum(fn ($c) => (float) $c->monto_total - (float) $c->monto_pagado);
+        // deuda total en soles (cada cuenta a su tipo de cambio): se compara con el límite de crédito, que es en soles
+        $deuda = (float) $cuentas->sum(fn ($c) => Moneda::enSoles($c->saldo(), $c->tipo_cambio));
         $limite = (float) $cliente->limite_credito;
 
         $compras = Comprobante::query()
@@ -108,6 +111,8 @@ class ClienteController extends Controller
                 'fecha' => $c->fecha_emision->toDateString(),
                 'hora' => substr((string) $c->hora_emision, 0, 5),
                 'total' => (float) $c->total,
+                // total, saldo e items van en la moneda del comprobante
+                'moneda' => $c->monedaCodigo(),
                 'es_credito' => (bool) $c->es_credito,
                 'estado' => $c->estado,
                 'saldo' => $c->cuentaPorCobrar && $c->cuentaPorCobrar->estado !== 'pagado'
@@ -123,6 +128,8 @@ class ClienteController extends Controller
             ]);
 
         $signo = "(CASE WHEN comprobantes.tipo_comprobante_codigo = '07' THEN -1 ELSE 1 END)";
+        // en soles: cada línea convertida y redondeada al céntimo (la suma por comprobante coincide con su total convertido)
+        $linea = ComprobanteDetalle::SQL_TOTAL_SOLES;
 
         // lo que mas lleva: sirve para saber que ofrecerle
         $frecuentes = ComprobanteDetalle::query()
@@ -136,7 +143,7 @@ class ClienteController extends Controller
                 productos.nombre,
                 SUM({$signo} * comprobante_detalles.cantidad * COALESCE(producto_presentaciones.factor_conversion, 1)) as cantidad,
                 COUNT(DISTINCT comprobantes.id) FILTER (WHERE comprobantes.tipo_comprobante_codigo <> '07') as veces,
-                SUM({$signo} * comprobante_detalles.total) as total,
+                SUM({$signo} * {$linea}) as total,
                 MAX(comprobantes.fecha_emision) as ultima
             ")
             ->havingRaw("SUM({$signo} * comprobante_detalles.total) > 0")
@@ -162,6 +169,9 @@ class ClienteController extends Controller
                 'id' => $c->id,
                 'fecha' => $c->creado_en->toDateTimeString(),
                 'monto' => (float) $c->monto,
+                // cobro en dólares: monto es el equivalente en soles y monto_origen lo cobrado en dólares
+                'moneda' => Moneda::normalizar($c->moneda),
+                'monto_origen' => $c->monto_origen !== null ? (float) $c->monto_origen : null,
                 'medio' => $c->medioPago?->nombre ?? $c->medio_pago_codigo,
                 'comprobante' => $c->cuenta?->comprobante ? $numero($c->cuenta->comprobante) : null,
             ]);
@@ -196,6 +206,8 @@ class ClienteController extends Controller
                 'comprobante' => $c->comprobante ? $numero($c->comprobante) : '—',
                 'fecha' => $c->comprobante?->fecha_emision?->toDateString(),
                 'dias' => $c->comprobante?->fecha_emision ? (int) $c->comprobante->fecha_emision->startOfDay()->diffInDays(now()->startOfDay()) : 0,
+                // total, pagado y saldo van en la moneda de la deuda
+                'moneda' => $c->monedaCodigo(),
                 'total' => (float) $c->monto_total,
                 'pagado' => (float) $c->monto_pagado,
                 'saldo' => round((float) $c->monto_total - (float) $c->monto_pagado, 2),

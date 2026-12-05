@@ -2,9 +2,12 @@
 
 namespace App\Models;
 
+use App\Support\Moneda;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Exists;
 
 class MedioPago extends Model
 {
@@ -28,6 +31,7 @@ class MedioPago extends Model
         'codigo',
         'nombre',
         'requiere_referencia',
+        'moneda',
     ];
 
     protected function casts(): array
@@ -37,10 +41,24 @@ class MedioPago extends Model
         ];
     }
 
-    /** Medios con los que un cliente puede pagar (sin los internos). */
+    /** Medios en soles con los que se puede pagar (sin los internos): lo que ofrecen todas las pantallas. */
     public function scopeElegibles(Builder $query): Builder
     {
-        return $query->whereNotIn('codigo', self::INTERNOS);
+        return $query->elegiblesEn(Moneda::PEN);
+    }
+
+    /** Medios de una moneda (sin los internos): un documento en dólares se paga y se cobra solo con medios en dólares. */
+    public function scopeElegiblesEn(Builder $query, string $moneda): Builder
+    {
+        return $query->whereNotIn('codigo', self::INTERNOS)->where('moneda', Moneda::normalizar($moneda));
+    }
+
+    /** Regla de validación: el código existe, no es interno y es de esa moneda (por defecto soles). */
+    public static function reglaElegible(string $moneda = Moneda::PEN): Exists
+    {
+        return Rule::exists('medios_pago', 'codigo')
+            ->whereNotIn('codigo', self::INTERNOS)
+            ->where('moneda', Moneda::normalizar($moneda));
     }
 
     public function pagos(): HasMany

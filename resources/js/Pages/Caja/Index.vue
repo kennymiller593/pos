@@ -21,6 +21,7 @@ import { useImpresion } from '@/composables/impresion'
 import CierreCajaModal from './CierreCajaModal.vue'
 import ListaMovimientos from '@/Components/Caja/ListaMovimientos.vue'
 import { usePermisos } from '@/composables/permisos'
+import { esDolares, formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     cajas: { type: Array, required: true },
@@ -102,6 +103,8 @@ const COLUMNAS_CUADRE = [
     { clave: 'pagos_proveedor', titulo: 'Pagos prov.', resta: true },
 ]
 const mediosTurno = computed(() => props.apertura?.medios ?? [])
+// dólares en efectivo del turno: se guardan aparte del efectivo en soles del cajón
+const efectivoUsd = computed(() => Number(mediosTurno.value.find((m) => m.codigo === 'efectivo_usd')?.origen ?? 0))
 const columnasCuadre = computed(() =>
     COLUMNAS_CUADRE.filter((c) => mediosTurno.value.some((m) => Math.abs(Number(m[c.clave] ?? 0)) >= 0.005)))
 const totalCuadre = (clave) => mediosTurno.value.reduce((s, m) => s + Number(m[clave] ?? 0), 0)
@@ -318,19 +321,35 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </thead>
                         <tbody class="divide-y divide-slate-100 dark:divide-neutral-800">
                             <tr v-for="m in mediosTurno" :key="m.codigo">
-                                <td class="px-4 py-3 font-medium whitespace-nowrap text-slate-900 dark:text-neutral-100">{{ m.nombre }}</td>
+                                <td class="px-4 py-3 font-medium whitespace-nowrap text-slate-900 dark:text-neutral-100">
+                                    {{ m.nombre }}
+                                    <!-- medio en dólares: lo que hay en dólares, bajo el nombre (en celular se ve sin deslizar la tabla) -->
+                                    <span v-if="esDolares(m.moneda) && m.origen != null" class="block text-xs font-normal text-slate-500 dark:text-neutral-400" :data-medio-usd-linea="m.codigo">
+                                        {{ formatoMoneda(m.origen, 'USD', { miles: true }) }} en dólares
+                                    </span>
+                                </td>
+                                <!-- en un medio en dólares estas celdas son equivalentes en soles, no soles reales: van con ≈ y en gris -->
                                 <td
                                     v-for="c in columnasCuadre"
                                     :key="c.clave"
                                     class="px-3 py-3 text-right whitespace-nowrap tabular-nums"
                                     :class="Number(m[c.clave] ?? 0) === 0
                                         ? 'text-slate-300 dark:text-neutral-600'
-                                        : c.resta ? 'text-red-600 dark:text-red-400' : 'text-slate-600 dark:text-neutral-300'"
+                                        : esDolares(m.moneda)
+                                            ? 'text-slate-500 dark:text-neutral-400'
+                                            : c.resta ? 'text-red-600 dark:text-red-400' : 'text-slate-600 dark:text-neutral-300'"
                                 >
                                     <template v-if="Number(m[c.clave] ?? 0) === 0">—</template>
-                                    <template v-else>{{ c.resta ? '− ' : '' }}{{ soles(m[c.clave]) }}</template>
+                                    <template v-else>{{ esDolares(m.moneda) ? '≈ ' : '' }}{{ c.resta ? '− ' : '' }}{{ soles(m[c.clave]) }}</template>
                                 </td>
-                                <td class="px-4 py-3 text-right font-bold whitespace-nowrap tabular-nums text-slate-900 dark:text-neutral-100">{{ soles(m.esperado) }}</td>
+                                <td class="px-4 py-3 text-right font-bold whitespace-nowrap tabular-nums text-slate-900 dark:text-neutral-100">
+                                    <!-- medio en dólares: lo que debería haber en dólares y su equivalente en soles (el que suma al total) -->
+                                    <template v-if="esDolares(m.moneda) && m.origen != null">
+                                        <span :data-medio-usd="m.codigo">{{ formatoMoneda(m.origen, 'USD', { miles: true }) }}</span>
+                                        <span class="block text-xs font-normal text-slate-500 dark:text-neutral-400">(≈ {{ soles(m.esperado) }})</span>
+                                    </template>
+                                    <template v-else>{{ soles(m.esperado) }}</template>
+                                </td>
                             </tr>
                         </tbody>
                         <tfoot class="border-t border-slate-200 bg-slate-50 dark:border-neutral-800 dark:bg-neutral-950/50">
@@ -373,6 +392,8 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         <div class="mt-4 flex flex-col gap-2 border-t border-stone-200 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-neutral-800">
                             <p class="text-sm text-neutral-500 dark:text-neutral-400">
                                 Efectivo esperado en el cajón: <b class="whitespace-nowrap text-neutral-900 tabular-nums dark:text-neutral-100">{{ soles(apertura.resumen.esperado) }}</b>
+                                <!-- los dólares en efectivo se guardan aparte: no están dentro de los soles -->
+                                <template v-if="efectivoUsd > 0"> + <b class="whitespace-nowrap text-neutral-900 tabular-nums dark:text-neutral-100" data-efectivo-usd-cajon>{{ formatoMoneda(efectivoUsd, 'USD', { miles: true }) }}</b></template>
                             </p>
                             <button
                                 type="button"

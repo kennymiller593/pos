@@ -51,6 +51,7 @@ import HistorialProducto from '@/Components/Productos/HistorialProducto.vue'
 import { useImpresion } from '@/composables/impresion'
 import { useSonido } from '@/composables/sonido'
 import { ayudaDocumento, esSinDocumento } from '@/composables/documentoIdentidad'
+import { enSoles, formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     apertura: { type: Object, default: null },
@@ -69,6 +70,11 @@ const props = defineProps({
     puntos: { type: Object, default: null },
     // variantes (tallas y colores): modelos de los productos con `grupo_id` [{ id, nombre, atributos }]; vacío si no hay
     modelos: { type: Array, default: () => [] },
+    // vender en dólares (opción de la empresa): selector S/ | US$, tipo de cambio de hoy (null = hay que escribirlo)
+    // y medios de pago en dólares
+    monedaUsd: { type: Boolean, default: false },
+    tipoCambio: { type: Number, default: null },
+    mediosPagoUsd: { type: Array, default: () => [] },
 })
 
 const page = usePage()
@@ -252,7 +258,68 @@ const pedidoEnVenta = useStorage(`pos-pedido-${empresaId}`, null, localStorage, 
 // el servidor devuelve la venta ya hecha en vez de repetirla. Cambia cada vez que el carrito queda vacío.
 const nuevaClave = () => crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16))
 const claveVenta = useStorage(`pos-clave-${empresaId}`, nuevaClave())
-watch(() => carrito.value.length, (n) => { if (n === 0) claveVenta.value = nuevaClave() })
+watch(() => carrito.value.length, (n) => {
+    if (n !== 0) return
+    claveVenta.value = nuevaClave()
+    // un carrito nuevo empieza en soles: vaciarlo (o quitar su último producto) no deja marcada la venta siguiente en dólares
+    moneda.value = 'PEN'
+})
+
+// ================= moneda de la venta (soles o dólares) =================
+// Solo si la empresa activó "Vender en dólares". Los precios de lista están en soles: en dólares cada línea
+// propone lista ÷ tipo de cambio (editable) y la venta se paga con medios en dólares.
+const moneda = useStorage(`pos-moneda-${empresaId}`, 'PEN')
+// tipo de cambio escrito a mano: solo se usa (y se envía) cuando hoy no hay uno oficial
+const tcManual = useStorage(`pos-tc-manual-${empresaId}`, '')
+// ...y vale solo el día en que se escribió: se guarda con su fecha y al día siguiente (o si ya hay oficial) se descarta
+const hoyLocal = () => new Date().toLocaleDateString('en-CA')
+const tcManualFecha = useStorage(`pos-tc-manual-fecha-${empresaId}`, '')
+if (tcManual.value !== '' && (tcManualFecha.value !== hoyLocal() || props.tipoCambio)) tcManual.value = ''
+watch(tcManual, (valor) => { tcManualFecha.value = valor === '' ? '' : hoyLocal() })
+// quedó un carrito en dólares guardado y la empresa ya apagó la opción: vuelve a soles con precios de lista
+const monedaCaducada = !!props.apertura && !props.monedaUsd && moneda.value !== 'PEN'
+if (monedaCaducada || !['PEN', 'USD'].includes(moneda.value)) moneda.value = 'PEN'
+
+const enDolares = computed(() => props.monedaUsd && moneda.value === 'USD')
+const simbolo = computed(() => (enDolares.value ? 'US$' : 'S/'))
+const tcManualValido = computed(() => {
+    const n = Number(String(tcManual.value ?? '').replace(',', '.'))
+    return n >= 1 && n <= 20 ? n : null
+})
+const tcVenta = computed(() => props.tipoCambio ?? tcManualValido.value)
+const faltaTipoCambio = computed(() => enDolares.value && !tcVenta.value)
+// importe en la moneda de la venta (en soles es el formato de siempre). En dólares y todavía sin tipo de cambio
+// no hay precio que mostrar: una raya, no un "US$ 0.00" que parece un precio
+const dinero = (n) => (faltaTipoCambio.value ? '—' : formatoMoneda(n, enDolares.value ? 'USD' : 'PEN'))
+// precio de una tarjeta del catálogo (la lista está en soles): en dólares se muestra ya convertido; sin tipo de cambio, en soles
+const precioCatalogo = (enSoles) => (enDolares.value && tcVenta.value ? formatoMoneda(aDolares(enSoles), 'USD') : soles(enSoles))
+// un importe de lista (en soles) llevado a la moneda de la venta
+const aDolares = (enSoles) => (tcVenta.value ? Math.round((Number(enSoles ?? 0) / tcVenta.value) * 100) / 100 : 0)
+const deLista = (enSoles) => (enDolares.value ? aDolares(enSoles) : Number(enSoles ?? 0))
+// un importe de la venta llevado a soles (la línea de crédito y los puntos van en soles)
+// misma regla de redondeo que el servidor (enSoles); sin tipo de cambio todavía no hay equivalente
+const aSoles = (n) => (enDolares.value ? (tcVenta.value ? enSoles(n, tcVenta.value) : 0) : n)
+
+// una cotización o un pedido cargados fijan la moneda; en dólares cada precio se escribe a mano (hace falta el permiso)
+const monedaBloqueada = computed(() => {
+    if (cotizacionEnVenta.value && carrito.value.length) return `La cotización ${cotizacionEnVenta.value.codigo} fija la moneda: desvincúlala para cambiarla.`
+    if (pedidoEnVenta.value && carrito.value.length) return 'Un pedido con adelanto se entrega en soles.'
+    if (!enDolares.value && !puede('pos.precio_manual')) return 'Tu rol no puede fijar precios: en dólares solo puedes vender una cotización en dólares.'
+    return null
+})
+
+function cambiarMoneda(nueva) {
+    if (nueva === moneda.value || monedaBloqueada.value) return
+    moneda.value = nueva
+    // precios y descuentos escritos a mano eran de la otra moneda: cada línea vuelve a su precio de lista
+    for (const item of carrito.value) {
+        item.precio = ''
+        item.precioCotizado = null
+        item.descuento = ''
+        item.conDescuento = false
+    }
+    canjeActivo.value = false
+}
 
 // aviso flotante cuando se intenta vender sin stock
 const avisoSinStock = ref(null)
@@ -514,7 +581,7 @@ function leerCodigoCamara(codigo) {
     ultimoEscaneado.value = presentacion.id
     nextTick(() => document.getElementById(`escaner-item-${presentacion.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
 
-    return { ok: true, mensaje: `${producto.nombre} agregado`, detalle: soles(precioUnitario(item)) }
+    return { ok: true, mensaje: `${producto.nombre} agregado`, detalle: dinero(precioUnitario(item)) }
 }
 
 function quitar(indice) {
@@ -545,8 +612,9 @@ const esMayorista = (item) => {
         && p.precio_mayorista !== null
         && Number(item.cantidad || 0) >= Number(p.cantidad_mayorista)
 }
-// precio de lista segun cantidad (normal o mayorista)
-const precioLista = (item) => (esMayorista(item) ? Number(item.presentacion.precio_mayorista) : Number(item.presentacion.precio_venta))
+// precio de lista segun cantidad (normal o mayorista); en dólares, la lista (en soles) entre el tipo de cambio
+const precioListaSoles = (item) => (esMayorista(item) ? Number(item.presentacion.precio_mayorista) : Number(item.presentacion.precio_venta))
+const precioLista = (item) => deLista(precioListaSoles(item))
 // el cajero puede escribir un precio distinto en la linea; vacio = precio de lista
 const precioManual = (item) => {
     // sin permiso de precio manual se cobra el precio de lista, salvo el pactado en una cotización vigente
@@ -568,7 +636,8 @@ function normalizarPrecio(item) {
 // Mientras el cajero escribe, el input muestra lo que teclea tal cual: si no, al borrar
 // o escribir "0" (para llegar a 0.30) volvia de golpe al precio de lista y no se podia editar.
 const precioEnEdicion = ref({ item: null, texto: '' })
-const textoPrecio = (item) => (precioManual(item) !== null ? String(item.precio) : precioLista(item).toFixed(2))
+// (en dólares y todavía sin tipo de cambio no hay precio que proponer: el campo queda vacío, no en 0.00)
+const textoPrecio = (item) => (precioManual(item) !== null ? String(item.precio) : (faltaTipoCambio.value ? '' : precioLista(item).toFixed(2)))
 
 function empezarEdicionPrecio(item, evento) {
     precioEnEdicion.value = { item, texto: textoPrecio(item) }
@@ -608,6 +677,8 @@ const capacidadPuntos = computed(() => carrito.value.map((item) => (
 // lo maximo que se puede canjear en esta venta: lo que tiene el cliente o lo que aguanta el carrito
 const puntosCanjeables = computed(() => {
     const valor = centimos(props.puntos?.valor)
+    // los puntos valen soles: en una venta en dólares no se canjean
+    if (enDolares.value) return 0
     if (!puntosCliente.value || valor <= 0) return 0
     const tope = Math.floor(capacidadPuntos.value.reduce((a, b) => a + b, 0) / valor)
     const puntos = Math.min(puntosCliente.value, tope)
@@ -643,6 +714,8 @@ const descuentoTotalItem = (item) => descuentoItem(item) + descuentoPuntosItem(i
 
 const subtotalItem = (item) => Math.max(0, brutoItem(item) - descuentoTotalItem(item))
 const hayDescuentosInvalidos = computed(() => carrito.value.some(descuentoInvalido))
+// en dólares una línea no puede quedar sin precio (lista muy baja o tipo de cambio sin escribir)
+const hayPreciosEnCero = computed(() => enDolares.value && carrito.value.some((i) => !(precioUnitario(i) > 0)))
 
 const totalDescuentos = computed(() => carrito.value.reduce((suma, i) => suma + (descuentoInvalido(i) ? 0 : descuentoTotalItem(i)), 0))
 // redondeado al centimo: sumar decimales en JS deja restos (573.6500000001) que hacian
@@ -651,7 +724,7 @@ const total = computed(() => Math.round(carrito.value.reduce((suma, i) => suma +
 
 // puntos que dara esta venta (se gana sobre lo que paga, ya con descuentos)
 const puntosPorGanar = computed(() => (props.puntos && clienteSeleccionado.value
-    ? Math.floor(total.value / props.puntos.soles_por_punto + 1e-9)
+    ? Math.floor(aSoles(total.value) / props.puntos.soles_por_punto + 1e-9)
     : 0))
 
 // unidades base requeridas por producto (para validar stock en cliente)
@@ -686,10 +759,11 @@ if (props.productos.length && carritoGuardado.value.length) {
                     producto,
                     presentacion,
                     cantidad: guardado.cantidad,
-                    precio: guardado.precio ?? '',
-                    precioCotizado: guardado.precioCotizado ?? null,
-                    descuento: guardado.descuento ?? '',
-                    conDescuento: !!guardado.conDescuento,
+                    // (un carrito que quedó en dólares con la opción ya apagada vuelve a los precios de lista)
+                    precio: monedaCaducada ? '' : (guardado.precio ?? ''),
+                    precioCotizado: monedaCaducada ? null : (guardado.precioCotizado ?? null),
+                    descuento: monedaCaducada ? '' : (guardado.descuento ?? ''),
+                    conDescuento: !monedaCaducada && !!guardado.conDescuento,
                     // unidades elegidas (si ya se vendieron en otra caja, el servidor lo dice al cobrar)
                     ...(producto.controla_serie ? { series: Array.isArray(guardado.series) ? guardado.series : [] } : {}),
                 })
@@ -777,6 +851,10 @@ if (props.cotizacion && props.productos.length) {
     const cot = props.cotizacion
     const faltantes = []
     carrito.value = []
+    // la venta entra en la moneda de la cotización (sus precios están en esa moneda)
+    moneda.value = props.monedaUsd && cot.moneda === 'USD' ? 'USD' : 'PEN'
+    // cotizada en dólares y la empresa ya no vende en dólares: esos precios no valen como soles
+    const cotizadaEnOtraMoneda = cot.moneda === 'USD' && !props.monedaUsd
 
     for (const item of cot.items) {
         const producto = props.productos.find((p) => p.presentaciones.some((pres) => pres.id === item.presentacion_id))
@@ -790,12 +868,12 @@ if (props.cotizacion && props.productos.length) {
             cantidad: item.cantidad,
             precio: '',
             precioCotizado: null,
-            descuento: item.descuento > 0 ? item.descuento : '',
-            conDescuento: item.descuento > 0,
+            descuento: item.descuento > 0 && !cotizadaEnOtraMoneda ? item.descuento : '',
+            conDescuento: item.descuento > 0 && !cotizadaEnOtraMoneda,
             // con serie / IMEI: las unidades se eligen ahora, al vender
             ...(producto.controla_serie ? { series: [] } : {}),
         }
-        if (cot.vigente) {
+        if (cot.vigente && !cotizadaEnOtraMoneda) {
             linea.precioCotizado = item.precio_unitario
             if (Math.abs(item.precio_unitario - precioLista(linea)) >= 0.005) linea.precio = String(item.precio_unitario)
         }
@@ -803,7 +881,7 @@ if (props.cotizacion && props.productos.length) {
     }
 
     clienteSeleccionado.value = cot.cliente
-    cotizacionEnVenta.value = { id: cot.id, codigo: cot.codigo, vigente: cot.vigente }
+    cotizacionEnVenta.value = { id: cot.id, codigo: cot.codigo, vigente: cot.vigente, moneda: moneda.value, ...(cotizadaEnOtraMoneda ? { otraMoneda: true } : {}) }
     if (faltantes.length) {
         avisoCotizacion.value = `No se cargó: ${faltantes.join(', ')} (ya no está activo en tu catálogo).`
     }
@@ -831,6 +909,8 @@ if (props.pedido && props.productos.length) {
     const faltantes = []
     carrito.value = []
     cotizacionEnVenta.value = null
+    // un pedido con adelanto se entrega en soles
+    moneda.value = 'PEN'
 
     for (const item of ped.items) {
         const producto = props.productos.find((p) => p.presentaciones.some((pres) => pres.id === item.presentacion_id))
@@ -962,17 +1042,20 @@ const procesando = ref(false)
 // lineas de pago: permite mixtos ("20 en efectivo y 15 por Yape")
 const pagos = ref([])
 
-const medioDe = (codigo) => props.mediosPago.find((m) => m.codigo === codigo)
+// una venta en dólares se paga solo con medios en dólares; una en soles, con los de siempre
+const mediosVenta = computed(() => (enDolares.value ? props.mediosPagoUsd : props.mediosPago))
+const medioEfectivo = computed(() => (enDolares.value ? 'efectivo_usd' : 'efectivo'))
+const medioDe = (codigo) => mediosVenta.value.find((m) => m.codigo === codigo)
 
 // fichas de método de pago, en el orden en que más se usan
-const ORDEN_MEDIOS = ['efectivo', 'yape', 'plin', 'tarjeta', 'transferencia']
-const ICONO_MEDIO = { efectivo: Banknote, yape: Smartphone, plin: Smartphone, tarjeta: CreditCard, transferencia: Landmark }
-const NOMBRE_CORTO = { transferencia: 'Transferencia' }
+const ORDEN_MEDIOS = ['efectivo', 'yape', 'plin', 'tarjeta', 'transferencia', 'efectivo_usd', 'transferencia_usd', 'deposito_usd']
+const ICONO_MEDIO = { efectivo: Banknote, yape: Smartphone, plin: Smartphone, tarjeta: CreditCard, transferencia: Landmark, efectivo_usd: Banknote, transferencia_usd: Landmark, deposito_usd: Landmark }
+const NOMBRE_CORTO = { transferencia: 'Transferencia', transferencia_usd: 'Transf. US$' }
 // en la rejilla de cinco fichas del abono no entra "Transferencia"
-const NOMBRE_ABONO = { transferencia: 'Transf.' }
+const NOMBRE_ABONO = { transferencia: 'Transf.', transferencia_usd: 'Transf. US$' }
 const BILLETERAS = ['yape', 'plin']
 const mediosOrdenados = computed(() =>
-    [...props.mediosPago].sort((a, b) => {
+    [...mediosVenta.value].sort((a, b) => {
         const [ia, ib] = [ORDEN_MEDIOS.indexOf(a.codigo), ORDEN_MEDIOS.indexOf(b.codigo)]
         return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
     }),
@@ -994,7 +1077,7 @@ const referenciaObligatoria = (codigo) => !!medioDe(codigo)?.requiere_referencia
 function elegirMedio(codigo) {
     modoMixto.value = false
     pagos.value = [{ medio_pago_codigo: codigo, monto: Number(aCobrar.value.toFixed(2)), referencia: '' }]
-    if (codigo === 'efectivo') {
+    if (codigo === medioEfectivo.value) {
         recibido.value = aCobrar.value.toFixed(2)
         if (window.matchMedia('(pointer: fine)').matches) {
             nextTick(() => {
@@ -1022,7 +1105,7 @@ const totalPagado = computed(() => pagos.value.reduce((suma, p) => suma + Number
 const restante = computed(() => Math.round((aCobrar.value - totalPagado.value) * 100) / 100)
 
 // modo rapido: un solo pago en efectivo -> recibido + vuelto
-const esEfectivoSimple = computed(() => !modoMixto.value && pagos.value.length === 1 && pagos.value[0].medio_pago_codigo === 'efectivo')
+const esEfectivoSimple = computed(() => !modoMixto.value && pagos.value.length === 1 && pagos.value[0].medio_pago_codigo === medioEfectivo.value)
 
 const vuelto = computed(() => {
     if (!esEfectivoSimple.value || recibido.value === '') return null
@@ -1031,9 +1114,9 @@ const vuelto = computed(() => {
 
 function agregarPago() {
     const usados = pagos.value.map((p) => p.medio_pago_codigo)
-    const libre = props.mediosPago.find((m) => !usados.includes(m.codigo))
+    const libre = mediosVenta.value.find((m) => !usados.includes(m.codigo))
     pagos.value.push({
-        medio_pago_codigo: libre?.codigo ?? 'efectivo',
+        medio_pago_codigo: libre?.codigo ?? medioEfectivo.value,
         monto: restante.value > 0 ? restante.value : '',
         referencia: '',
     })
@@ -1063,11 +1146,13 @@ const puedeFiar = computed(() =>
 )
 
 // crédito con abono: el cliente paga una parte ahora (un solo medio) y solo el saldo queda fiado
-const ABONO_VACIO = () => ({ activo: false, monto: '', medio_pago_codigo: 'efectivo', referencia: '' })
+const ABONO_VACIO = () => ({ activo: false, monto: '', medio_pago_codigo: medioEfectivo.value, referencia: '' })
 const abono = ref(ABONO_VACIO())
 const inputAbono = ref(null)
 const montoAbono = computed(() => (abono.value.activo ? Math.round(Number(abono.value.monto || 0) * 100) / 100 : 0))
 const saldoCredito = computed(() => Math.round((total.value - montoAbono.value) * 100) / 100)
+// la línea de crédito del cliente está en soles: una deuda en dólares se compara por su equivalente
+const saldoCreditoSoles = computed(() => aSoles(saldoCredito.value))
 const abonoCubreTotal = computed(() => abono.value.activo && montoAbono.value >= total.value - 0.005)
 const abonoEsBilletera = computed(() => abono.value.activo && BILLETERAS.includes(abono.value.medio_pago_codigo))
 const abonoValido = computed(() => {
@@ -1110,10 +1195,11 @@ const facturaSinRuc = computed(() =>
 const puedeCobrar = computed(() => {
     if (procesando.value || !carrito.value.length || hayDescuentosInvalidos.value || hayFaltaSeries.value) return false
     if (facturaSinRuc.value) return false
+    if (faltaTipoCambio.value || hayPreciosEnCero.value) return false
     if (condicion.value === 'credito') {
         // un pedido con adelanto se entrega al contado (el servidor también lo rechaza)
         if (adelantoAplicado.value > 0) return false
-        return puedeFiar.value && abonoValido.value && saldoCredito.value <= creditoDisponible.value + 0.001
+        return puedeFiar.value && abonoValido.value && saldoCreditoSoles.value <= creditoDisponible.value + 0.001
     }
     // el adelanto del pedido ya cubre el total: se entrega sin pagos
     if (sinSaldo.value) return true
@@ -1123,6 +1209,16 @@ const puedeCobrar = computed(() => {
 
 function abrirCobro() {
     if (!carrito.value.length || hayFaltantes.value || hayDescuentosInvalidos.value) return
+    // en dólares sin tipo de cambio oficial: primero hay que escribirlo (de él salen los precios)
+    if (faltaTipoCambio.value) {
+        avisarSinStock('Escribe el tipo de cambio de hoy para vender en dólares.', 4000)
+        nextTick(() => document.querySelector('[data-tipo-cambio-manual]')?.focus())
+        return
+    }
+    if (hayPreciosEnCero.value) {
+        avisarSinStock('Hay productos sin precio en dólares: escríbelo en la línea.', 4000)
+        return
+    }
     // falta elegir la serie / IMEI de alguna línea: se abre ese selector en vez del cobro
     const sinSerie = carrito.value.find(faltaSerie)
     if (sinSerie) {
@@ -1136,7 +1232,7 @@ function abrirCobro() {
     // cada cobro vuelve a Tienda: una venta online no deja marcada la siguiente
     canalVenta.value = 'tienda'
     modoMixto.value = false
-    pagos.value = sinSaldo.value ? [] : [{ medio_pago_codigo: 'efectivo', monto: Number(aCobrar.value.toFixed(2)), referencia: '' }]
+    pagos.value = sinSaldo.value ? [] : [{ medio_pago_codigo: medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: '' }]
     abono.value = ABONO_VACIO()
     modalCobro.value = true
     // en el celular no se enfoca: abriria el teclado y taparia el boton de confirmar
@@ -1158,6 +1254,8 @@ const inputBuscar = ref(null)
 
 // ---- datos de la venta para el modal ----
 const datosVenta = computed(() => ventaExitosa.value?.venta ?? null)
+// importes de la venta recién hecha, en la moneda de su comprobante
+const dineroVenta = (n) => formatoMoneda(n, datosVenta.value?.moneda)
 const idVenta = computed(() => datosVenta.value?.id ?? idComprobanteVenta())
 
 // ---- vista previa PDF ----
@@ -1257,7 +1355,7 @@ function enviarWhatsapp() {
     }
     const v = datosVenta.value ?? {}
     const tipo = String(v.tipo ?? 'comprobante').toLowerCase()
-    const texto = `Hola, gracias por tu compra en ${v.empresa ?? ''}. Aquí está tu ${tipo} ${v.numero ?? ''} por S/ ${Number(v.total ?? 0).toFixed(2)}: ${v.enlace_publico ?? ''}`
+    const texto = `Hola, gracias por tu compra en ${v.empresa ?? ''}. Aquí está tu ${tipo} ${v.numero ?? ''} por ${formatoMoneda(v.total, v.moneda)}: ${v.enlace_publico ?? ''}`
     window.open(`https://wa.me/51${numero}?text=${encodeURIComponent(texto)}`, '_blank', 'noopener')
 }
 
@@ -1315,10 +1413,14 @@ function cobrar() {
         clave: claveVenta.value,
         canal_venta: usaCanalVenta.value ? canalVenta.value : null,
         tipo_comprobante_codigo: tipoComprobante.value,
+        // venta en dólares: precios y pagos van en dólares (en soles no se envía nada nuevo)
+        // tipo_cambio_visto: el que usó esta pantalla para los precios; si el del servidor ya es otro, avisa en vez de registrar
+        ...(enDolares.value ? { moneda: 'USD', tipo_cambio_manual: props.tipoCambio ? null : tcManualValido.value, tipo_cambio_visto: tcVenta.value } : {}),
         cliente_id: clienteSeleccionado.value?.id ?? null,
         // entrega de un pedido: el servidor suma el adelanto por su cuenta; aquí solo van los pagos del saldo
         pedido_id: pedidoEnVenta.value?.id ?? null,
-        cotizacion_id: pedidoEnVenta.value ? null : (cotizacionEnVenta.value?.id ?? null),
+        // (una cotización en dólares cargada en soles porque la empresa ya no vende en dólares no queda como vendida)
+        cotizacion_id: pedidoEnVenta.value || cotizacionEnVenta.value?.otraMoneda ? null : (cotizacionEnVenta.value?.id ?? null),
         puntos_canjeados: puntosCanjeados.value,
         es_credito: esCredito,
         // fiado con abono: lo que paga ahora se registra como cobro y solo el saldo queda de deuda
@@ -1332,7 +1434,8 @@ function cobrar() {
         items: carrito.value.map((i) => ({
             presentacion_id: i.presentacion.id,
             cantidad: Number(i.cantidad),
-            precio_unitario: precioManual(i),
+            // en dólares el precio va siempre (la lista está en soles); en soles, solo si se cambió
+            precio_unitario: enDolares.value ? precioUnitario(i) : precioManual(i),
             // incluye la parte del canje de puntos que le toca a la linea
             descuento: descuentoTotalItem(i) > 0 ? Number(descuentoTotalItem(i).toFixed(2)) : 0,
             // solo en productos que controlan serie / IMEI: el id de cada unidad que se entrega
@@ -1341,7 +1444,7 @@ function cobrar() {
         pagos: esCredito || sinSaldo.value
             ? []
             : esEfectivoSimple.value
-                ? [{ medio_pago_codigo: 'efectivo', monto: Number(aCobrar.value.toFixed(2)), referencia: null }]
+                ? [{ medio_pago_codigo: medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: null }]
                 : pagos.value.map((p) => ({
                     medio_pago_codigo: p.medio_pago_codigo,
                     monto: Number(Number(p.monto).toFixed(2)),
@@ -1359,6 +1462,10 @@ function cobrar() {
                 cotizacionEnVenta.value = null
                 pedidoEnVenta.value = null
                 avisoPedido.value = ''
+                // cada venta empieza en soles: una venta en dólares no deja marcada la siguiente
+                moneda.value = 'PEN'
+                // el tipo de cambio escrito a mano fue para esta venta
+                tcManual.value = ''
                 modalCobro.value = false
                 formCorreoVenta.clearErrors()
                 formCorreoVenta.email = emailCliente
@@ -1499,7 +1606,7 @@ const claseInput =
                             <div class="min-w-0 flex-1">
                                 <p class="truncate text-sm font-semibold">{{ item.producto.nombre }}</p>
                                 <p class="truncate text-xs text-neutral-500 dark:text-neutral-400">
-                                    {{ soles(precioUnitario(item)) }} c/u<template v-if="item.producto.presentaciones.length > 1"> · {{ item.presentacion.nombre }}</template>
+                                    {{ dinero(precioUnitario(item)) }} c/u<template v-if="item.producto.presentaciones.length > 1"> · {{ item.presentacion.nombre }}</template>
                                 </p>
                                 <SeriesDeLinea v-if="conSerie(item)" class="mt-1" :series="item.series ?? []" :cantidad="Number(item.cantidad)" @elegir="abrirSeries(item.producto, item.presentacion)" />
                                 <div v-else class="mt-1 flex items-center gap-1">
@@ -1534,7 +1641,7 @@ const claseInput =
                                 >
                                     <Trash2 class="size-4" />
                                 </button>
-                                <p class="mt-auto text-base font-bold">{{ soles(subtotalItem(item)) }}</p>
+                                <p class="mt-auto text-base font-bold">{{ dinero(subtotalItem(item)) }}</p>
                             </div>
                         </div>
                     </div>
@@ -1543,7 +1650,7 @@ const claseInput =
                         <div class="flex items-center gap-2">
                             <div class="min-w-0 flex-1 px-1">
                                 <p class="text-xs text-neutral-500 dark:text-neutral-400">Total · {{ unidadesCarrito }} {{ unidadesCarrito === 1 ? 'unidad' : 'unidades' }}</p>
-                                <p class="text-lg leading-tight font-bold tracking-tight">{{ soles(total) }}</p>
+                                <p class="text-lg leading-tight font-bold tracking-tight">{{ dinero(total) }}</p>
                             </div>
                             <button
                                 type="button"
@@ -1664,7 +1771,7 @@ const claseInput =
                         <div class="p-3">
                             <p class="line-clamp-2 min-h-10 text-sm font-medium text-[#0F172A] dark:text-neutral-100">{{ p.nombre }}</p>
                             <p class="mt-1 flex min-h-7 items-baseline gap-1 pt-0.5 text-base font-bold tracking-tight text-emerald-700 dark:text-emerald-400" data-modelo-precio>
-                                <span v-if="!p.precioIgual" class="text-xs font-medium text-neutral-500 dark:text-neutral-400">desde</span>{{ soles(p.precioMin) }}
+                                <span v-if="!p.precioIgual" class="text-xs font-medium text-neutral-500 dark:text-neutral-400">desde</span>{{ precioCatalogo(p.precioMin) }}
                             </p>
                         </div>
                     </div>
@@ -1706,7 +1813,7 @@ const claseInput =
                             <p class="line-clamp-2 min-h-10 text-sm font-medium text-[#0F172A] dark:text-neutral-100">{{ p.nombre }}</p>
                             <div class="mt-1 flex items-center justify-between gap-2">
                                 <p class="text-base font-bold tracking-tight text-emerald-700 dark:text-emerald-400">
-                                    {{ soles(presentacionDefault(p)?.precio_venta) }}
+                                    {{ precioCatalogo(presentacionDefault(p)?.precio_venta) }}
                                 </p>
                                 <button
                                     v-if="puede('stock.costos')"
@@ -1790,7 +1897,7 @@ const claseInput =
                                 <span v-if="puntosCliente > 0" class="text-xs font-normal text-neutral-500 dark:text-neutral-400">· valen {{ soles(puntosCliente * puntos.valor) }}</span>
                             </p>
                             <p v-if="puntosCanjeados > 0" class="font-medium text-amber-700 dark:text-amber-300">
-                                Usa {{ puntosCanjeados }} punto{{ puntosCanjeados === 1 ? '' : 's' }}: −{{ soles(descuentoPuntos) }}
+                                Usa {{ puntosCanjeados }} punto{{ puntosCanjeados === 1 ? '' : 's' }}: −{{ dinero(descuentoPuntos) }}
                             </p>
                             <p v-else-if="puntosCliente > 0 && puntosCliente < puntos.minimo_canje" class="text-neutral-500 dark:text-neutral-400">
                                 Canjea desde {{ puntos.minimo_canje }} puntos
@@ -1846,6 +1953,69 @@ const claseInput =
                     </div>
                 </div>
 
+                <!-- Moneda de la venta (solo si la empresa vende también en dólares) -->
+                <div
+                    v-if="monedaUsd"
+                    class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-stone-200 px-4 py-2.5 dark:border-neutral-800"
+                    data-moneda-venta
+                >
+                    <div class="inline-flex rounded-xl border border-stone-200 bg-stone-50 p-0.5 dark:border-neutral-700 dark:bg-neutral-950" role="group" aria-label="Moneda de la venta">
+                        <button
+                            v-for="m in [{ v: 'PEN', nombre: 'Soles' }, { v: 'USD', nombre: 'Dólares' }]"
+                            :key="m.v"
+                            type="button"
+                            class="h-10 min-w-12 rounded-lg px-3 text-sm font-semibold transition-colors disabled:cursor-not-allowed sm:h-8"
+                            :class="moneda === m.v
+                                ? 'bg-emerald-600 text-white'
+                                : 'text-neutral-600 hover:bg-white disabled:opacity-50 disabled:hover:bg-transparent dark:text-neutral-300 dark:hover:bg-neutral-800'"
+                            :aria-pressed="moneda === m.v"
+                            :disabled="moneda !== m.v && !!monedaBloqueada"
+                            :title="moneda !== m.v && monedaBloqueada ? monedaBloqueada : `Vender en ${m.nombre.toLowerCase()}`"
+                            :data-moneda="m.v"
+                            @click="cambiarMoneda(m.v)"
+                        >
+                            {{ m.nombre }}
+                        </button>
+                    </div>
+                    <template v-if="enDolares">
+                        <span
+                            v-if="tipoCambio"
+                            class="ml-auto rounded-lg bg-stone-100 px-2.5 py-1.5 text-xs font-medium text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+                            title="Tipo de cambio de venta de SUNAT de hoy"
+                            data-tipo-cambio
+                        >
+                            Dólar hoy: <span class="font-semibold tabular-nums">S/ {{ Number(tipoCambio).toFixed(3) }}</span>
+                        </span>
+                        <label v-else class="ml-auto flex items-center gap-2 text-xs font-medium text-neutral-600 dark:text-neutral-300" data-tipo-cambio>
+                            Tipo de cambio
+                            <input
+                                v-model="tcManual"
+                                type="text"
+                                inputmode="decimal"
+                                autocomplete="off"
+                                placeholder="Ej. 3.75"
+                                class="h-10 w-24 rounded-xl border bg-white px-2 text-right text-base tabular-nums placeholder:text-neutral-400 focus:outline-none sm:h-9 sm:text-sm dark:bg-neutral-950"
+                                :class="tcManualValido
+                                    ? 'border-stone-300 focus:border-emerald-500 dark:border-neutral-700'
+                                    : 'border-amber-400 focus:border-amber-500 dark:border-amber-500'"
+                                aria-label="Tipo de cambio de hoy"
+                                data-tipo-cambio-manual
+                                @focus="$event.target.select()"
+                            />
+                        </label>
+                        <p v-if="!tcVenta" class="w-full text-xs text-amber-700 dark:text-amber-300" data-tipo-cambio-aviso>
+                            Hoy no se pudo traer el tipo de cambio. Escribe cuántos soles vale un dólar (ej. 3.75) para calcular los precios.
+                        </p>
+                        <p v-else-if="!tipoCambio" class="w-full text-xs text-neutral-500 dark:text-neutral-400" data-tipo-cambio-escrito>
+                            Tipo de cambio escrito por ti: S/ {{ Number(tcVenta).toFixed(3) }} por dólar.
+                        </p>
+                        <p v-if="tcVenta && carrito.length" class="w-full text-xs text-neutral-500 dark:text-neutral-400" data-moneda-ayuda>
+                            Precio en dólares = tu precio en soles ÷ tipo de cambio. Puedes cambiar cada uno. Al cambiar de moneda, los precios vuelven a los de lista.
+                        </p>
+                    </template>
+                    <p v-else-if="monedaBloqueada && cotizacionEnVenta && carrito.length" class="w-full text-xs text-neutral-500 dark:text-neutral-400">{{ monedaBloqueada }}</p>
+                </div>
+
                 <!-- Venta de una cotización -->
                 <div
                     v-if="cotizacionEnVenta && carrito.length"
@@ -1854,7 +2024,8 @@ const claseInput =
                     <FileText class="mt-0.5 size-4 shrink-0" />
                     <div class="min-w-0 flex-1">
                         <p class="font-semibold">Vendiendo la cotización {{ cotizacionEnVenta.codigo }}</p>
-                        <p v-if="cotizacionEnVenta.vigente">Se respetan los precios cotizados. Al cobrar quedará como vendida.</p>
+                        <p v-if="cotizacionEnVenta.otraMoneda" class="text-amber-700 dark:text-amber-300" data-cotizacion-otra-moneda>Se cotizó en dólares y tu empresa ya no vende en dólares: se cargó con los precios de lista en soles.</p>
+                        <p v-else-if="cotizacionEnVenta.vigente">Se respetan los precios cotizados{{ enDolares ? ' en dólares' : '' }}. Al cobrar quedará como vendida.</p>
                         <p v-else class="text-amber-700 dark:text-amber-300">Ya venció: se cargó con los precios de lista de hoy.</p>
                         <p v-if="avisoCotizacion" class="mt-0.5 font-medium text-amber-700 dark:text-amber-300">{{ avisoCotizacion }}</p>
                     </div>
@@ -1879,7 +2050,7 @@ const claseInput =
                     <div class="min-w-0 flex-1">
                         <p class="font-semibold">Entregando el pedido {{ pedidoEnVenta.codigo }}</p>
                         <p>
-                            <template v-if="adelantoAplicado > 0">Adelanto <span class="font-semibold">{{ soles(adelantoAplicado) }}</span> · saldo <span class="font-semibold">{{ soles(aCobrar) }}</span>. </template>
+                            <template v-if="adelantoAplicado > 0">Adelanto <span class="font-semibold">{{ dinero(adelantoAplicado) }}</span> · saldo <span class="font-semibold">{{ dinero(aCobrar) }}</span>. </template>
                             Se respetan los precios del pedido; al cobrar quedará como entregado.
                         </p>
                         <p v-if="avisoPedido" class="mt-0.5 font-medium text-amber-700 dark:text-amber-300">{{ avisoPedido }}</p>
@@ -1929,9 +2100,9 @@ const claseInput =
                             <div class="flex items-start justify-between gap-2">
                                 <p class="min-w-0 flex-1 text-sm leading-tight font-medium">{{ item.producto.nombre }}</p>
                                 <div class="shrink-0 text-right">
-                                    <p class="text-sm font-semibold">{{ soles(subtotalItem(item)) }}</p>
+                                    <p class="text-sm font-semibold">{{ dinero(subtotalItem(item)) }}</p>
                                     <p v-if="descuentoTotalItem(item) > 0 && !descuentoInvalido(item)" class="text-[11px] text-amber-600 dark:text-amber-400">
-                                        −{{ soles(descuentoTotalItem(item)) }}
+                                        −{{ dinero(descuentoTotalItem(item)) }}
                                     </p>
                                 </div>
                                 <button
@@ -1949,7 +2120,7 @@ const claseInput =
                                     @change="cambiarPresentacion(item, $event.target.value)"
                                 >
                                     <option v-for="pres in item.producto.presentaciones" :key="pres.id" :value="pres.id">
-                                        {{ pres.nombre }} · {{ soles(pres.precio_venta) }}
+                                        {{ pres.nombre }} · {{ dinero(deLista(pres.precio_venta)) }}
                                     </option>
                                 </select>
                                 <span v-else class="text-xs text-neutral-500 dark:text-neutral-400">
@@ -1958,10 +2129,10 @@ const claseInput =
 
                                 <!-- Precio unitario editable (solo con permiso de precio manual) -->
                                 <span v-if="!puede('pos.precio_manual')" class="text-xs text-neutral-500 dark:text-neutral-400">
-                                    {{ soles(precioLista(item)) }} c/u
+                                    {{ dinero(enDolares ? precioUnitario(item) : precioLista(item)) }} c/u
                                 </span>
                                 <div v-else class="flex items-center gap-1 text-xs text-neutral-500 dark:text-neutral-400">
-                                    <span>S/</span>
+                                    <span>{{ simbolo }}</span>
                                     <input
                                         :value="precioEnEdicion.item === item ? precioEnEdicion.texto : textoPrecio(item)"
                                         type="text"
@@ -1980,7 +2151,7 @@ const claseInput =
                                     <button
                                         v-if="precioManual(item)"
                                         class="grid size-6 place-items-center rounded-lg text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/40"
-                                        :title="`Volver al precio de lista (${soles(precioLista(item))})`"
+                                        :title="`Volver al precio de lista (${dinero(precioLista(item))})`"
                                         @click="item.precio = ''"
                                     >
                                         <RotateCcw class="size-3.5" />
@@ -1990,7 +2161,7 @@ const claseInput =
                                 <span
                                     v-if="esMayorista(item) && !precioManual(item)"
                                     class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300"
-                                    :title="`Desde ${item.presentacion.cantidad_mayorista} unid. paga ${soles(item.presentacion.precio_mayorista)} c/u`"
+                                    :title="`Desde ${item.presentacion.cantidad_mayorista} unid. paga ${dinero(deLista(item.presentacion.precio_mayorista))} c/u`"
                                 >
                                     Mayorista
                                 </span>
@@ -2033,7 +2204,7 @@ const claseInput =
                                 </div>
                             </div>
                             <div v-if="item.conDescuento || descuentoItem(item) > 0" class="mt-2 flex items-center gap-2">
-                                <label class="text-xs text-neutral-500 dark:text-neutral-400">Descuento S/</label>
+                                <label class="text-xs text-neutral-500 dark:text-neutral-400">Descuento {{ simbolo }}</label>
                                 <input
                                     v-model="item.descuento"
                                     type="number"
@@ -2046,7 +2217,7 @@ const claseInput =
                                         : 'border-stone-200 focus:border-emerald-500 dark:border-neutral-700'"
                                 />
                                 <span v-if="descuentoInvalido(item)" class="text-xs font-medium text-red-600 dark:text-red-400">
-                                    No puede igualar o superar {{ soles(brutoItem(item)) }}
+                                    No puede igualar o superar {{ dinero(brutoItem(item)) }}
                                 </span>
                             </div>
                             <!-- unidades elegidas (productos que controlan serie / IMEI) -->
@@ -2071,32 +2242,34 @@ const claseInput =
                 <div class="border-t border-stone-200 p-4 dark:border-neutral-800">
                     <div v-if="totalDescuentos - descuentoPuntos > 0.004" class="mb-1 flex items-baseline justify-between text-sm">
                         <span class="text-neutral-500 dark:text-neutral-400">Descuentos</span>
-                        <span class="font-medium text-amber-600 dark:text-amber-400">−{{ soles(totalDescuentos - descuentoPuntos) }}</span>
+                        <span class="font-medium text-amber-600 dark:text-amber-400">−{{ dinero(totalDescuentos - descuentoPuntos) }}</span>
                     </div>
                     <div v-if="descuentoPuntos > 0" class="mb-1 flex items-baseline justify-between text-sm">
                         <span class="flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
                             <Star class="size-3.5 fill-amber-400 text-amber-400" />
                             Canje de {{ puntosCanjeados }} punto{{ puntosCanjeados === 1 ? '' : 's' }}
                         </span>
-                        <span class="font-medium text-amber-600 dark:text-amber-400">−{{ soles(descuentoPuntos) }}</span>
+                        <span class="font-medium text-amber-600 dark:text-amber-400">−{{ dinero(descuentoPuntos) }}</span>
                     </div>
                     <div class="flex items-baseline justify-between">
-                        <span class="text-sm text-neutral-500 dark:text-neutral-400">Total</span>
-                        <span class="text-2xl font-bold tracking-tight">{{ soles(total) }}</span>
+                        <span class="text-sm text-neutral-500 dark:text-neutral-400" data-pos-total-etiqueta>{{ enDolares ? 'Total en dólares' : 'Total' }}</span>
+                        <span class="text-2xl font-bold tracking-tight" data-pos-total>{{ dinero(total) }}</span>
                     </div>
                     <p class="mt-0.5 text-right text-xs text-neutral-400 dark:text-neutral-500">IGV incluido</p>
                     <!-- pedido con adelanto: lo que de verdad entra hoy -->
                     <div v-if="adelantoAplicado > 0" class="mt-1 flex items-baseline justify-between text-sm" data-pos-carrito-saldo>
-                        <span class="text-neutral-500 dark:text-neutral-400">Adelanto del pedido −{{ soles(adelantoAplicado) }} · a cobrar</span>
-                        <span class="font-semibold text-emerald-700 dark:text-emerald-400">{{ soles(aCobrar) }}</span>
+                        <span class="text-neutral-500 dark:text-neutral-400">Adelanto del pedido −{{ dinero(adelantoAplicado) }} · a cobrar</span>
+                        <span class="font-semibold text-emerald-700 dark:text-emerald-400">{{ dinero(aCobrar) }}</span>
                     </div>
                     <button
                         class="mt-3 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-base font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                         :disabled="!carrito.length || hayFaltantes || hayDescuentosInvalidos"
+                        data-pos-cobrar
                         @click="abrirCobro"
                     >
                         <Banknote class="size-5" />
-                        Cobrar
+                        <!-- en dólares el botón dice cuánto y en qué moneda se va a cobrar; en soles, como siempre -->
+                        {{ enDolares && carrito.length && !faltaTipoCambio ? `Cobrar ${dinero(aCobrar)}` : 'Cobrar' }}
                     </button>
 
                     <!-- Modo de impresión del ticket -->
@@ -2173,7 +2346,7 @@ const claseInput =
                         </span>
                     </span>
                     <span class="min-w-0">
-                        <span class="block text-base font-bold tracking-tight">{{ soles(total) }}</span>
+                        <span class="block text-base font-bold tracking-tight">{{ dinero(total) }}</span>
                         <span class="block text-xs text-[#64748B] dark:text-neutral-400">Ver carrito</span>
                     </span>
                 </button>
@@ -2266,17 +2439,17 @@ const claseInput =
                                         <template v-if="datosVenta">Venta exitosa: {{ datosVenta.tipo }} {{ datosVenta.numero }}</template>
                                         <template v-else>¡Venta registrada!</template>
                                     </h3>
-                                    <p v-if="datosVenta" class="mt-0.5 text-2xl font-bold tracking-tight text-[#10B981] dark:text-emerald-400">{{ soles(datosVenta.total) }}</p>
+                                    <p v-if="datosVenta" class="mt-0.5 text-2xl font-bold tracking-tight text-[#10B981] dark:text-emerald-400">{{ dineroVenta(datosVenta.total) }}</p>
                                     <p v-if="datosVenta?.pedido" class="mt-1 text-sm text-[#64748B] dark:text-neutral-400" data-venta-pedido>
                                         <span class="whitespace-nowrap">Pedido <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ datosVenta.pedido.codigo }}</span> entregado</span>
                                         <template v-if="datosVenta.pedido.adelanto > 0">
-                                            · <span class="whitespace-nowrap">adelanto <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ soles(datosVenta.pedido.adelanto) }}</span></span>
-                                            · <span class="whitespace-nowrap">cobrado hoy <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ soles(Math.max(0, datosVenta.total - datosVenta.pedido.adelanto)) }}</span></span>
+                                            · <span class="whitespace-nowrap">adelanto <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ dineroVenta(datosVenta.pedido.adelanto) }}</span></span>
+                                            · <span class="whitespace-nowrap">cobrado hoy <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ dineroVenta(Math.max(0, datosVenta.total - datosVenta.pedido.adelanto)) }}</span></span>
                                         </template>
                                     </p>
                                     <p v-if="datosVenta?.abono > 0" class="mt-1 text-sm text-[#64748B] dark:text-neutral-400" data-venta-abono>
-                                        <span class="whitespace-nowrap">A cuenta <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ soles(datosVenta.abono) }}</span><template v-if="datosVenta.abono_medio"> ({{ datosVenta.abono_medio }})</template></span>
-                                        · <span class="whitespace-nowrap">Saldo fiado <span class="font-semibold text-amber-700 dark:text-amber-300">{{ soles(datosVenta.saldo) }}</span></span>
+                                        <span class="whitespace-nowrap">A cuenta <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ dineroVenta(datosVenta.abono) }}</span><template v-if="datosVenta.abono_medio"> ({{ datosVenta.abono_medio }})</template></span>
+                                        · <span class="whitespace-nowrap">Saldo fiado <span class="font-semibold text-amber-700 dark:text-amber-300">{{ dineroVenta(datosVenta.saldo) }}</span></span>
                                     </p>
                                     <p v-if="datosVenta?.puntos" class="mt-1 flex flex-wrap items-center gap-x-1.5 text-sm text-[#64748B] dark:text-neutral-400" data-puntos-venta>
                                         <Star class="size-3.5 fill-amber-400 text-amber-400" />
@@ -2587,7 +2760,7 @@ const claseInput =
                     <div class="mb-4 flex items-center justify-between">
                         <h3 class="text-lg font-semibold tracking-tight">
                             <template v-if="pedidoEnVenta">Entregar {{ pedidoEnVenta.codigo }}</template>
-                            <template v-else>Cobrar {{ soles(total) }}</template>
+                            <template v-else>Cobrar {{ dinero(total) }}</template>
                         </h3>
                         <button
                             class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
@@ -2601,15 +2774,15 @@ const claseInput =
                     <div v-if="pedidoEnVenta" class="mb-4 rounded-xl bg-emerald-50 p-4 text-sm dark:bg-emerald-950/40" data-pos-pedido-resumen>
                         <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300">
                             <span>Total</span>
-                            <span class="tabular-nums">{{ soles(total) }}</span>
+                            <span class="tabular-nums">{{ dinero(total) }}</span>
                         </div>
                         <div v-if="adelantoAplicado > 0" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-adelanto>
                             <span>Adelanto ya recibido</span>
-                            <span class="tabular-nums">− {{ soles(adelantoAplicado) }}</span>
+                            <span class="tabular-nums">− {{ dinero(adelantoAplicado) }}</span>
                         </div>
                         <div class="mt-2 flex justify-between gap-3 border-t border-emerald-200 pt-2 text-base font-semibold dark:border-emerald-900/60" data-pos-saldo>
                             <span>Saldo a cobrar</span>
-                            <span class="tabular-nums text-emerald-800 dark:text-emerald-300">{{ soles(aCobrar) }}</span>
+                            <span class="tabular-nums text-emerald-800 dark:text-emerald-300">{{ dinero(aCobrar) }}</span>
                         </div>
                         <p v-if="adelantoAplicado > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
                             El adelanto ya entró a caja el día que lo dejaron; hoy solo entra el saldo.
@@ -2714,6 +2887,10 @@ const claseInput =
                             <span class="text-neutral-600 dark:text-neutral-300">Crédito disponible</span>
                             <span class="shrink-0 font-semibold">{{ soles(creditoDisponible) }}</span>
                         </div>
+                        <!-- la línea de crédito está en soles: la deuda en dólares se compara por su equivalente -->
+                        <p v-if="enDolares" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-credito-equivalente>
+                            La deuda de {{ dinero(Math.max(0, saldoCredito)) }} equivale a {{ soles(Math.max(0, saldoCreditoSoles)) }} al tipo de cambio de hoy (S/ {{ Number(tcVenta).toFixed(3) }}).
+                        </p>
 
                         <!-- ¿paga algo ahora? toda la fila es pulsable: en el celular el interruptor solo es chico -->
                         <button
@@ -2736,7 +2913,7 @@ const claseInput =
                         <template v-if="abono.activo">
                             <label class="mt-3 mb-1 block text-sm font-medium" for="abono_monto">Paga ahora</label>
                             <div class="relative">
-                                <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
+                                <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">{{ simbolo }}</span>
                                 <input
                                     id="abono_monto"
                                     ref="inputAbono"
@@ -2747,7 +2924,8 @@ const claseInput =
                                     min="0"
                                     :max="total"
                                     placeholder="0.00"
-                                    class="sin-flechas h-11 w-full rounded-xl border border-stone-300 bg-white pr-3 pl-9 text-right text-base font-semibold focus:border-amber-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                    class="sin-flechas h-11 w-full rounded-xl border border-stone-300 bg-white pr-3 text-right text-base font-semibold focus:border-amber-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                    :class="enDolares ? 'pl-12' : 'pl-9'"
                                     data-abono-monto
                                     @focus="$event.target.select()"
                                     @blur="normalizarMontoAbono"
@@ -2759,30 +2937,30 @@ const claseInput =
                         <div class="mt-3 space-y-1 border-t border-amber-200 pt-3 dark:border-amber-900/60">
                             <div class="flex justify-between text-neutral-600 dark:text-neutral-300">
                                 <span>Total de la venta</span>
-                                <span>{{ soles(total) }}</span>
+                                <span>{{ dinero(total) }}</span>
                             </div>
                             <div v-if="abono.activo" class="flex justify-between text-neutral-600 dark:text-neutral-300" data-abono-acuenta>
                                 <span>A cuenta ({{ medioDe(abono.medio_pago_codigo)?.nombre }})</span>
-                                <span>− {{ soles(montoAbono) }}</span>
+                                <span>− {{ dinero(montoAbono) }}</span>
                             </div>
                             <div class="flex justify-between text-base font-semibold" data-abono-saldo>
                                 <span>Queda como deuda</span>
-                                <span :class="saldoCredito <= creditoDisponible + 0.001 ? 'text-amber-800 dark:text-amber-300' : 'text-red-700 dark:text-red-400'">{{ soles(Math.max(0, saldoCredito)) }}</span>
+                                <span :class="saldoCreditoSoles <= creditoDisponible + 0.001 ? 'text-amber-800 dark:text-amber-300' : 'text-red-700 dark:text-red-400'">{{ dinero(Math.max(0, saldoCredito)) }}</span>
                             </div>
                         </div>
                         <!-- falta el monto: ayuda neutra; lo demás sí es un error -->
                         <p v-if="abonoAyuda" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400" data-abono-ayuda>{{ abonoAyuda }}</p>
                         <p
-                            v-else-if="abonoErrorMensaje || saldoCredito > creditoDisponible + 0.001"
+                            v-else-if="abonoErrorMensaje || saldoCreditoSoles > creditoDisponible + 0.001"
                             class="mt-2 rounded-xl bg-red-100 px-3 py-2 text-xs font-semibold text-red-800 dark:bg-red-500/15 dark:text-red-300"
                             data-abono-error
                         >
-                            {{ abonoErrorMensaje ?? `La deuda de ${soles(saldoCredito)} excede el crédito disponible.` }}
+                            {{ abonoErrorMensaje ?? `La deuda de ${dinero(saldoCredito)} excede el crédito disponible.` }}
                         </p>
 
                         <template v-if="abono.activo">
                             <p class="mt-3 mb-1.5 text-sm font-medium">¿Con qué paga?</p>
-                            <div class="grid grid-cols-3 gap-2 sm:grid-cols-5" data-abono-medios>
+                            <div class="grid grid-cols-3 gap-2" :class="enDolares ? '' : 'sm:grid-cols-5'" data-abono-medios>
                                 <button
                                     v-for="m in mediosOrdenados"
                                     :key="m.codigo"
@@ -2924,7 +3102,7 @@ const claseInput =
                                         v-model="p.medio_pago_codigo"
                                         class="h-10 min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
                                     >
-                                        <option v-for="m in mediosPago" :key="m.codigo" :value="m.codigo">{{ m.nombre }}</option>
+                                        <option v-for="m in mediosVenta" :key="m.codigo" :value="m.codigo">{{ m.nombre }}</option>
                                     </select>
                                     <input
                                         v-model="p.monto"
@@ -2959,7 +3137,7 @@ const claseInput =
                             v-if="modoMixto && Math.abs(restante) >= 0.005"
                             class="mt-2 rounded-xl bg-red-100 px-4 py-2.5 text-sm font-semibold text-red-800 dark:bg-red-500/15 dark:text-red-300"
                         >
-                            {{ restante > 0 ? `Falta asignar ${soles(restante)}` : `Sobran ${soles(-restante)}` }}
+                            {{ restante > 0 ? `Falta asignar ${dinero(restante)}` : `Sobran ${dinero(-restante)}` }}
                         </p>
                         <p
                             v-else-if="modoMixto && pagos.length > 1"
@@ -2971,7 +3149,7 @@ const claseInput =
 
                     <!-- Efectivo simple: recibido y vuelto -->
                     <div v-if="condicion === 'contado' && !sinSaldo && esEfectivoSimple" class="mt-4">
-                        <label class="mb-1 block text-sm font-medium" for="recibido">Monto recibido</label>
+                        <label class="mb-1 block text-sm font-medium" for="recibido">{{ enDolares ? 'Monto recibido (US$)' : 'Monto recibido' }}</label>
                         <input
                             id="recibido"
                             ref="inputRecibido"
@@ -2990,7 +3168,7 @@ const claseInput =
                                 class="rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
                                 @click="recibido = monto.toFixed(2)"
                             >
-                                {{ soles(monto) }}
+                                {{ dinero(monto) }}
                             </button>
                         </div>
                         <p
@@ -3000,7 +3178,7 @@ const claseInput =
                                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
                                 : 'bg-red-100 text-red-800 dark:bg-red-500/15 dark:text-red-300'"
                         >
-                            {{ vuelto === 0 ? 'Monto exacto · sin vuelto' : vuelto > 0 ? `Vuelto: ${soles(vuelto)}` : `Falta: ${soles(Math.abs(vuelto))}` }}
+                            {{ vuelto === 0 ? 'Monto exacto · sin vuelto' : vuelto > 0 ? `${enDolares ? 'Vuelto en dólares' : 'Vuelto'}: ${dinero(vuelto)}` : `Falta: ${dinero(Math.abs(vuelto))}` }}
                         </p>
                     </div>
 
@@ -3016,15 +3194,15 @@ const claseInput =
                                 ? 'Registrando venta...'
                                 : condicion === 'credito'
                                     ? abono.activo && abonoValido
-                                        ? `Fiar ${soles(saldoCredito)} · a cuenta ${soles(montoAbono)}`
-                                        : `Fiar · ${soles(total)}`
+                                        ? `Fiar ${dinero(saldoCredito)} · a cuenta ${dinero(montoAbono)}`
+                                        : `Fiar · ${dinero(total)}`
                                     : sinSaldo
                                         ? 'Entregar · pagado con el adelanto'
                                         : esBilletera
-                                            ? `Ya pagó · Confirmar ${soles(aCobrar)}`
+                                            ? `Ya pagó · Confirmar ${dinero(aCobrar)}`
                                             : pedidoEnVenta
-                                                ? `Entregar y cobrar · ${soles(aCobrar)}`
-                                                : `Confirmar venta · ${soles(aCobrar)}` }}
+                                                ? `Entregar y cobrar · ${dinero(aCobrar)}`
+                                                : `Confirmar venta · ${dinero(aCobrar)}` }}
                         </button>
                     </div>
                 </div>

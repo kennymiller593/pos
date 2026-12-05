@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\Moneda;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -22,6 +23,9 @@ class CuentaPorCobrar extends Model
         'monto_total',
         'monto_pagado',
         'estado',
+        // la cuenta va en la moneda de su comprobante (monto_total y monto_pagado en esa moneda)
+        'moneda',
+        'tipo_cambio',
     ];
 
     protected function casts(): array
@@ -29,7 +33,22 @@ class CuentaPorCobrar extends Model
         return [
             'monto_total' => 'decimal:2',
             'monto_pagado' => 'decimal:2',
+            'tipo_cambio' => 'decimal:4',
         ];
+    }
+
+    /** Saldo pendiente en soles, para sumar deudas de distinta moneda. */
+    public const SQL_SALDO_SOLES = 'ROUND((cuentas_por_cobrar.monto_total - cuentas_por_cobrar.monto_pagado) * cuentas_por_cobrar.tipo_cambio, 2)';
+
+    public function monedaCodigo(): string
+    {
+        return Moneda::normalizar($this->moneda);
+    }
+
+    /** Saldo pendiente en la moneda de la cuenta. */
+    public function saldo(): float
+    {
+        return round((float) $this->monto_total - (float) $this->monto_pagado, 2);
     }
 
     public function empresa(): BelongsTo

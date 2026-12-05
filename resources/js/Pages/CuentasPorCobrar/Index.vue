@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
 import { AlertCircle, Banknote, Eye, HandCoins, Printer, Search, X } from '@lucide/vue'
@@ -8,6 +8,7 @@ import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
 import { useImpresion } from '@/composables/impresion'
 import DetalleProductos from '@/Components/Comprobantes/DetalleProductos.vue'
+import { enSoles, esDolares, formatoMoneda, simboloMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     cuentas: { type: Object, required: true },
@@ -18,6 +19,10 @@ const props = defineProps({
     cajaSucursalId: { type: String, default: null },
     // código de unidad -> nombre, para el detalle de la venta
     unidades: { type: Object, default: () => ({}) },
+    // deudas en dólares: se cobran con medios en dólares, al tipo de cambio de hoy (null = hay que escribirlo)
+    monedaUsd: { type: Boolean, default: false },
+    tipoCambio: { type: Number, default: null },
+    mediosPagoUsd: { type: Array, default: () => [] },
 })
 
 const { puede } = usePermisos()
@@ -27,7 +32,8 @@ const { imprimirTicket } = useImpresion()
 // ---- lo que compró el cliente (la venta de la deuda) ----
 const cuentaVer = ref(null)
 
-const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
+// importe en la moneda de la cuenta (soles si no se indica)
+const soles = (n, moneda) => formatoMoneda(n, moneda)
 const numero = (c) => c.comprobante ? `${c.comprobante.serie}-${String(c.comprobante.correlativo).padStart(6, '0')}` : '—'
 const fecha = (f) => f ? new Date(`${f.slice(0, 10)}T00:00:00`).toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'
 const saldoDe = (c) => Number(c.monto_total) - Number(c.monto_pagado)
@@ -58,23 +64,44 @@ const formCobro = useForm({
     monto: '',
     medio_pago_codigo: 'efectivo',
     referencia: '',
+    tipo_cambio_manual: '',
 })
+// una deuda en dólares se cobra en dólares, con medios en dólares; a caja entra su equivalente en soles de hoy
+const cobroEnDolares = computed(() => esDolares(cuentaCobrar.value?.moneda))
+// en dólares: mismo orden y nombres cortos que el punto de venta (Efectivo, Transferencia, Depósito)
+const ORDEN_USD = ['efectivo_usd', 'transferencia_usd', 'deposito_usd']
+const NOMBRE_CORTO_USD = { transferencia_usd: 'Transf. US$' }
+const mediosCobro = computed(() => (cobroEnDolares.value
+    ? [...props.mediosPagoUsd]
+        .sort((a, b) => (ORDEN_USD.indexOf(a.codigo) + 1 || 99) - (ORDEN_USD.indexOf(b.codigo) + 1 || 99))
+        .map((m) => ({ ...m, nombre: NOMBRE_CORTO_USD[m.codigo] ?? m.nombre }))
+    : props.mediosPago))
+const tcManualValido = computed(() => {
+    const n = Number(String(formCobro.tipo_cambio_manual ?? '').replace(',', '.'))
+    return n >= 1 && n <= 20 ? n : null
+})
+const tcCobro = computed(() => props.tipoCambio ?? tcManualValido.value)
 
 function abrirCobro(cuenta) {
     cuentaCobrar.value = cuenta
     formCobro.clearErrors()
     formCobro.monto = saldoDe(cuenta).toFixed(2)
-    formCobro.medio_pago_codigo = 'efectivo'
+    formCobro.medio_pago_codigo = esDolares(cuenta.moneda) ? 'efectivo_usd' : 'efectivo'
     formCobro.referencia = ''
+    formCobro.tipo_cambio_manual = ''
 }
 
 // cada sucursal cobra sus propias deudas: con caja abierta en otra, el botón se apaga
 const deOtraSucursal = (c) => !!props.cajaSucursalId && !!c.comprobante?.sucursal_id && c.comprobante.sucursal_id !== props.cajaSucursalId
 
 function cobrar() {
-    formCobro.transform((data) => ({
+    formCobro.transform(({ tipo_cambio_manual, ...data }) => ({
         ...data,
         referencia: data.referencia || null,
+        // solo en deudas en dólares y solo si hoy no hay tipo de cambio oficial
+        ...(cobroEnDolares.value && !props.tipoCambio ? { tipo_cambio_manual: tcManualValido.value } : {}),
+        // el tipo de cambio con que esta pantalla mostró el equivalente en soles: si el de hoy ya es otro, el servidor avisa
+        ...(cobroEnDolares.value ? { tipo_cambio_visto: tcCobro.value } : {}),
     })).post(`/cuentas-por-cobrar/${cuentaCobrar.value.id}/cobrar`, {
         preserveScroll: true,
         onSuccess: () => (cuentaCobrar.value = null),
@@ -97,6 +124,9 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                     <HandCoins class="size-4 text-amber-100" />
                 </div>
                 <p class="mt-2 text-2xl font-bold tracking-tight">{{ soles(resumen.por_cobrar) }}</p>
+                <p v-if="resumen.por_cobrar_usd > 0" class="mt-0.5 text-xs text-amber-50" data-por-cobrar-usd>
+                    Incluye {{ soles(resumen.por_cobrar_usd, 'USD') }} en dólares, ya convertidos a soles.
+                </p>
             </div>
             <div class="rounded-2xl border border-stone-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
                 <div class="flex items-center justify-between">
@@ -178,10 +208,10 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <td class="px-4 py-3 font-mono text-xs">{{ numero(c) }}</td>
                             <td class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ fecha(c.comprobante?.fecha_emision) }}</td>
                             <td v-if="multisucursal" class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ c.comprobante?.sucursal?.nombre ?? '—' }}</td>
-                            <td class="px-4 py-3 text-right">{{ soles(c.monto_total) }}</td>
-                            <td class="px-4 py-3 text-right text-neutral-600 dark:text-neutral-300">{{ soles(c.monto_pagado) }}</td>
+                            <td class="px-4 py-3 text-right">{{ soles(c.monto_total, c.moneda) }}</td>
+                            <td class="px-4 py-3 text-right text-neutral-600 dark:text-neutral-300">{{ soles(c.monto_pagado, c.moneda) }}</td>
                             <td class="px-4 py-3 text-right font-semibold" :class="saldoDe(c) > 0 ? 'text-amber-600 dark:text-amber-400' : ''">
-                                {{ soles(saldoDe(c)) }}
+                                {{ soles(saldoDe(c), c.moneda) }}
                             </td>
                             <td class="px-4 py-3 text-center">
                                 <span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold" :class="ESTADOS[c.estado]?.clase">
@@ -285,43 +315,83 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                     <div class="rounded-xl bg-stone-50 p-4 text-sm dark:bg-neutral-950">
                         <div class="flex justify-between">
                             <span class="text-neutral-500 dark:text-neutral-400">Saldo pendiente</span>
-                            <span class="font-semibold text-amber-600 dark:text-amber-400">{{ soles(saldoDe(cuentaCobrar)) }}</span>
+                            <span class="font-semibold text-amber-600 dark:text-amber-400">{{ soles(saldoDe(cuentaCobrar), cuentaCobrar.moneda) }}</span>
+                        </div>
+                        <!-- deuda en dólares: tipo de cambio de hoy (con él entra a caja en soles) -->
+                        <div v-if="cobroEnDolares" class="mt-2 border-t border-stone-200 pt-2 dark:border-neutral-800" data-cobro-tc>
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="text-neutral-500 dark:text-neutral-400">Tipo de cambio de hoy</span>
+                                <span v-if="tipoCambio" class="font-semibold tabular-nums">S/ {{ Number(tipoCambio).toFixed(3) }}</span>
+                                <input
+                                    v-else
+                                    v-model="formCobro.tipo_cambio_manual"
+                                    type="text"
+                                    inputmode="decimal"
+                                    autocomplete="off"
+                                    placeholder="Ej. 3.75"
+                                    aria-label="Tipo de cambio de hoy"
+                                    class="h-10 w-24 rounded-xl border bg-white px-2 text-right text-base tabular-nums placeholder:text-neutral-400 focus:outline-none sm:h-9 sm:text-sm dark:bg-neutral-900"
+                                    :class="tcManualValido
+                                        ? 'border-stone-300 focus:border-emerald-500 dark:border-neutral-700'
+                                        : 'border-amber-400 focus:border-amber-500 dark:border-amber-500'"
+                                    data-cobro-tc-manual
+                                />
+                            </div>
+                            <p v-if="!tcCobro" class="mt-1 text-xs text-amber-700 dark:text-amber-400" data-tipo-cambio-aviso>
+                                Hoy no se pudo traer el tipo de cambio. Escribe cuántos soles vale un dólar (ej. 3.75) para calcular los precios.
+                            </p>
+                            <p v-else-if="!tipoCambio" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-tipo-cambio-escrito>
+                                Tipo de cambio escrito por ti: S/ {{ Number(tcCobro).toFixed(3) }} por dólar.
+                            </p>
+                            <p v-if="formCobro.errors.tipo_cambio_manual" :class="claseError">{{ formCobro.errors.tipo_cambio_manual }}</p>
+                            <p v-if="tcCobro && Number(formCobro.monto) > 0" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-cobro-equivalente>
+                                A caja entra {{ soles(formCobro.monto, 'USD') }} (≈ {{ soles(enSoles(formCobro.monto, tcCobro)) }}).
+                            </p>
                         </div>
                     </div>
 
                     <div class="mt-4 space-y-4">
                         <div>
-                            <label :class="claseLabel" for="cobro_monto">Monto a cobrar (S/) *</label>
-                            <input
-                                id="cobro_monto"
-                                v-model="formCobro.monto"
-                                type="number"
-                                step="0.01"
-                                min="0.01"
-                                :max="saldoDe(cuentaCobrar)"
-                                :class="claseInput"
-                                autofocus
-                            />
+                            <label :class="claseLabel" for="cobro_monto">{{ cobroEnDolares ? 'Monto a cobrar *' : 'Monto a cobrar (S/) *' }}</label>
+                            <!-- en dólares el símbolo va dentro del campo (como en el punto de venta); en soles queda como siempre -->
+                            <div class="relative">
+                                <span v-if="cobroEnDolares" class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400" data-cobro-simbolo>US$</span>
+                                <input
+                                    id="cobro_monto"
+                                    v-model="formCobro.monto"
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    :max="saldoDe(cuentaCobrar)"
+                                    :class="[claseInput, cobroEnDolares ? 'pl-12' : '']"
+                                    autofocus
+                                />
+                            </div>
                             <p v-if="formCobro.errors.monto" :class="claseError">{{ formCobro.errors.monto }}</p>
                         </div>
                         <div>
                             <p :class="claseLabel">Medio de pago *</p>
-                            <div class="flex flex-wrap gap-2">
+                            <p v-if="formCobro.errors.medio_pago_codigo" :class="claseError">{{ formCobro.errors.medio_pago_codigo }}</p>
+                            <div :class="cobroEnDolares ? 'grid grid-cols-3 gap-2' : 'flex flex-wrap gap-2'" data-cobro-medios>
                                 <button
-                                    v-for="m in mediosPago"
+                                    v-for="m in mediosCobro"
                                     :key="m.codigo"
                                     type="button"
-                                    class="rounded-xl border px-3 py-1.5 text-sm font-medium transition-colors"
-                                    :class="formCobro.medio_pago_codigo === m.codigo
-                                        ? 'border-emerald-600 bg-emerald-600 text-white'
-                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :data-cobro-medio="m.codigo"
+                                    class="rounded-xl border py-1.5 font-medium transition-colors"
+                                    :class="[
+                                        cobroEnDolares ? 'h-10 px-1 text-[13px] leading-tight' : 'px-3 text-sm',
+                                        formCobro.medio_pago_codigo === m.codigo
+                                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                                            : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800',
+                                    ]"
                                     @click="formCobro.medio_pago_codigo = m.codigo"
                                 >
                                     {{ m.nombre }}
                                 </button>
                             </div>
                         </div>
-                        <div v-if="mediosPago.find((m) => m.codigo === formCobro.medio_pago_codigo)?.requiere_referencia">
+                        <div v-if="mediosCobro.find((m) => m.codigo === formCobro.medio_pago_codigo)?.requiere_referencia">
                             <label :class="claseLabel" for="cobro_ref">N° de operación / referencia</label>
                             <input id="cobro_ref" v-model="formCobro.referencia" type="text" :class="claseInput" />
                         </div>
@@ -337,7 +407,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </button>
                         <button
                             type="submit"
-                            :disabled="formCobro.processing"
+                            :disabled="formCobro.processing || (cobroEnDolares && !tcCobro)"
                             class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {{ formCobro.processing ? 'Registrando...' : 'Registrar cobro' }}
@@ -353,11 +423,12 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
             :detalles="cuentaVer.comprobante?.detalles ?? []"
             :total="cuentaVer.comprobante?.total ?? cuentaVer.monto_total"
             :unidades="unidades"
+            :moneda="cuentaVer.moneda"
             @cerrar="cuentaVer = null"
         >
             <div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] px-5 py-4 text-sm dark:border-neutral-800">
                 <p class="text-[#475569] dark:text-neutral-300">
-                    Pagado {{ soles(cuentaVer.monto_pagado) }} · <span class="font-semibold text-amber-600 dark:text-amber-400">Saldo {{ soles(saldoDe(cuentaVer)) }}</span>
+                    Pagado {{ soles(cuentaVer.monto_pagado, cuentaVer.moneda) }} · <span class="font-semibold text-amber-600 dark:text-amber-400">Saldo {{ soles(saldoDe(cuentaVer), cuentaVer.moneda) }}</span>
                 </p>
                 <div class="flex flex-wrap gap-2">
                     <button

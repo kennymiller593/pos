@@ -9,6 +9,7 @@ use App\Models\Categoria;
 use App\Models\Cliente;
 use App\Models\Comprobante;
 use App\Models\CuentaPorCobrar;
+use App\Models\Empresa;
 use App\Models\MedioPago;
 use App\Models\MovimientoPuntos;
 use App\Models\Pedido;
@@ -21,10 +22,12 @@ use App\Services\CotizacionService;
 use App\Services\PedidoService;
 use App\Services\PuntosService;
 use App\Services\SerieService;
+use App\Services\TipoCambioService;
 use App\Services\VarianteService;
 use App\Services\VentaService;
 use App\Support\ContextoSucursal;
 use App\Support\DocumentoIdentidad;
+use App\Support\Moneda;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -43,6 +46,7 @@ class PosController extends Controller
         private readonly CotizacionService $cotizaciones,
         private readonly PedidoService $pedidos,
         private readonly PuntosService $puntos,
+        private readonly TipoCambioService $tipoCambio,
     ) {}
 
     public function index(Request $request): Response
@@ -109,6 +113,9 @@ class PosController extends Controller
             ]),
             'categorias' => Categoria::where('empresa_id', $empresaId)->orderBy('nombre')->get(['id', 'nombre']),
             'mediosPago' => MedioPago::elegibles()->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia']),
+            // vender en dólares (solo si la empresa lo activó): el selector de moneda, el tipo de cambio de hoy
+            // (null = no se pudo obtener: la pantalla lo pide a mano) y los medios de pago en dólares
+            ...$this->propsDolares($request->user()->empresa),
             // QR de Yape/Plin para mostrar al cliente: el de la sucursal de la caja o, si no tiene, el de la empresa
             'cobrosQr' => app(CobroQrService::class)->de($request->user()->empresa, $apertura->caja->sucursal),
             'tiposDocumento' => TipoDocumentoIdentidad::orderBy('codigo')->get(['codigo', 'nombre']),
@@ -120,6 +127,25 @@ class PosController extends Controller
             // solo si hay variantes a la venta: [{ id, nombre, atributos: [{ nombre, valores }] }]
             ...($modelos->isNotEmpty() ? ['modelos' => VarianteService::modelosParaPantalla($modelos)] : []),
         ]);
+    }
+
+    /**
+     * Props del POS para vender en dólares. Con la función apagada no se consulta el tipo de cambio
+     * ni se ofrecen los medios en dólares.
+     *
+     * @return array{monedaUsd: bool, tipoCambio: float|null, mediosPagoUsd: mixed}
+     */
+    private function propsDolares(Empresa $empresa): array
+    {
+        $activo = (bool) $empresa->moneda_usd_activo;
+
+        return [
+            'monedaUsd' => $activo,
+            'tipoCambio' => $activo ? $this->tipoCambio->delDia() : null,
+            'mediosPagoUsd' => $activo
+                ? MedioPago::elegiblesEn(Moneda::USD)->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia'])
+                : [],
+        ];
     }
 
     /**
@@ -170,7 +196,7 @@ class PosController extends Controller
                 'email' => $cliente->email,
                 'telefono' => $cliente->telefono,
                 'limite_credito' => (float) $cliente->limite_credito,
-                'deuda' => (float) CuentaPorCobrar::where('cliente_id', $cliente->id)->where('estado', '!=', 'pagado')->sum(DB::raw('monto_total - monto_pagado')),
+                'deuda' => (float) CuentaPorCobrar::where('cliente_id', $cliente->id)->where('estado', '!=', 'pagado')->sum(DB::raw(CuentaPorCobrar::SQL_SALDO_SOLES)),
             ] : null,
             'items' => $pedido->detalles->map(fn ($d) => [
                 'presentacion_id' => $d->presentacion_id,
@@ -200,6 +226,10 @@ class PosController extends Controller
             'id' => $cotizacion->id,
             'codigo' => $cotizacion->codigo(),
             'vigente' => ! $cotizacion->estaVencida(),
+            // moneda de la cotización (sus precios van en esa moneda); el tipo de cambio es solo el referencial
+            // del día en que se cotizó: la venta toma el de hoy
+            'moneda' => $cotizacion->monedaCodigo(),
+            'tipo_cambio' => (float) $cotizacion->tipo_cambio,
             'cliente' => $cliente ? [
                 'id' => $cliente->id,
                 'nombre' => $cliente->nombre,
@@ -208,7 +238,7 @@ class PosController extends Controller
                 'direccion' => $cliente->direccion,
                 'email' => $cliente->email,
                 'limite_credito' => (float) $cliente->limite_credito,
-                'deuda' => (float) CuentaPorCobrar::where('cliente_id', $cliente->id)->where('estado', '!=', 'pagado')->sum(DB::raw('monto_total - monto_pagado')),
+                'deuda' => (float) CuentaPorCobrar::where('cliente_id', $cliente->id)->where('estado', '!=', 'pagado')->sum(DB::raw(CuentaPorCobrar::SQL_SALDO_SOLES)),
             ] : null,
             'items' => $cotizacion->detalles->map(fn ($d) => [
                 'presentacion_id' => $d->presentacion_id,
@@ -236,7 +266,8 @@ class PosController extends Controller
                 ->addSelect([
                     'id', 'nombre', 'tipo_documento_codigo', 'numero_documento', 'direccion', 'email', 'telefono', 'limite_credito', 'puntos',
                     'deuda' => CuentaPorCobrar::query()
-                        ->selectRaw('COALESCE(SUM(monto_total - monto_pagado), 0)')
+                        // en soles: el límite de crédito es en soles y la deuda puede incluir ventas en dólares
+                        ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0)')
                         ->whereColumn('cliente_id', 'clientes.id')
                         ->where('estado', '!=', 'pagado'),
                 ])
@@ -390,8 +421,24 @@ class PosController extends Controller
         // comprueba que pagos + adelanto cuadren con el total
         $entregaPedido = $request->filled('pedido_id');
 
+        // moneda de la venta: los medios de pago aceptados dependen de ella (los de dólares solo en ventas en dólares)
+        $moneda = $request->input('moneda') === Moneda::USD ? Moneda::USD : Moneda::PEN;
+
+        if ($moneda === Moneda::USD) {
+            if (! $empresa->moneda_usd_activo) {
+                return back()->with('error', 'Tu empresa no tiene activada la venta en dólares. Actívala en Empresa o registra la venta en soles.');
+            }
+            if ($entregaPedido) {
+                return back()->with('error', 'Un pedido con adelanto se entrega en soles: no se puede cobrar en dólares.');
+            }
+        }
+
         $datos = $request->validate([
             'tipo_comprobante_codigo' => ['required', $tiposPermitidos],
+            'moneda' => ['nullable', Rule::in(Moneda::TODAS)],
+            // solo se usa si hoy no hay tipo de cambio oficial
+            'tipo_cambio_manual' => ['nullable', 'numeric', 'min:'.TipoCambioService::MINIMO, 'max:'.TipoCambioService::MAXIMO],            // el tipo de cambio con que la pantalla calculó los precios: si el del servidor ya es otro, se rechaza
+            'tipo_cambio_visto' => ['nullable', 'numeric', 'gt:0'],
             'cliente_id' => [$esCredito ? 'required' : 'nullable', 'uuid'],
             'cotizacion_id' => ['nullable', 'uuid'],
             'pedido_id' => ['nullable', 'uuid'],
@@ -406,12 +453,12 @@ class PosController extends Controller
             'items.*.series' => ['nullable', 'array', 'max:'.SerieService::MAX_POR_LINEA_VENTA],
             'items.*.series.*' => ['required', 'uuid'],
             'pagos' => [$esCredito || $entregaPedido ? 'nullable' : 'required', 'array'],
-            'pagos.*.medio_pago_codigo' => ['required', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'pagos.*.medio_pago_codigo' => ['required', MedioPago::reglaElegible($moneda)],
             'pagos.*.monto' => ['required', 'numeric', 'gt:0'],
             'pagos.*.referencia' => ['nullable', 'string', 'max:100'],
             // "paga ahora, a cuenta": abono que el cliente deja al fiar (solo con es_credito)
             'abono' => ['nullable', 'array'],
-            'abono.medio_pago_codigo' => ['required_with:abono', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'abono.medio_pago_codigo' => ['required_with:abono', MedioPago::reglaElegible($moneda)],
             'abono.monto' => ['required_with:abono', 'numeric', 'gt:0'],
             'abono.referencia' => ['nullable', 'string', 'max:100'],
             'clave' => ['nullable', 'uuid'],
@@ -426,12 +473,24 @@ class PosController extends Controller
             'abono.monto.gt' => 'El monto a cuenta debe ser mayor a 0.',
             'abono.medio_pago_codigo.required_with' => 'Elige un medio de pago válido para el abono.',
             'abono.medio_pago_codigo.exists' => 'Elige un medio de pago válido para el abono.',
+            'moneda.in' => 'La moneda debe ser soles o dólares.',
+            'tipo_cambio_manual.numeric' => 'Escribe el tipo de cambio (por ejemplo 3.75).',
+            'tipo_cambio_manual.min' => 'El tipo de cambio escrito no parece correcto.',
+            'tipo_cambio_manual.max' => 'El tipo de cambio escrito no parece correcto.',
+            ...($moneda === Moneda::USD ? [
+                'pagos.*.medio_pago_codigo.exists' => 'Una venta en dólares se paga con un medio de pago en dólares.',
+                'abono.medio_pago_codigo.exists' => 'En una venta en dólares el abono se deja con un medio de pago en dólares.',
+            ] : []),
         ]);
+
+        $datos['moneda'] = $moneda;
 
         // la misma venta enviada dos veces (doble clic, recarga, respuesta que no llegó) se registra una sola vez:
         // el POS manda una clave por carrito y con ella se devuelve la venta ya hecha en vez de repetirla
         $claveCache = filled($datos['clave'] ?? null) ? "pos.venta.{$request->user()->id}.{$datos['clave']}" : null;
-        $firma = md5(json_encode([$datos['tipo_comprobante_codigo'], $datos['cliente_id'] ?? null, $esCredito, $datos['items'], $datos['pagos'] ?? [], $datos['abono'] ?? null, $datos['pedido_id'] ?? null]));
+        $firma = md5(json_encode([$datos['tipo_comprobante_codigo'], $datos['cliente_id'] ?? null, $esCredito, $datos['items'], $datos['pagos'] ?? [], $datos['abono'] ?? null, $datos['pedido_id'] ?? null,
+            // la moneda solo entra en la firma cuando es dólares: en soles la firma es la de siempre
+            ...($moneda === Moneda::USD ? [$moneda] : [])]));
         if ($claveCache && ($previa = Cache::get($claveCache)) && $previa['firma'] === $firma) {
             $registrada = Comprobante::whereKey($previa['id'])->where('empresa_id', $empresa->id)->first();
             if ($registrada) {
@@ -446,6 +505,12 @@ class PosController extends Controller
 
         // venta de una cotizacion vigente o entrega de un pedido: sus precios se respetan aunque el rol no pueda cambiar precios
         $cotizacion = $pedido ? null : $this->cotizaciones->paraVender($empresa->id, $datos['cotizacion_id'] ?? null);
+        // la venta de una cotización va en la moneda de la cotización: un precio cotizado en dólares no vale como
+        // precio en soles (ni al revés), y la cotización no puede quedar "convertida" por una venta en otra moneda
+        if ($cotizacion && $cotizacion->monedaCodigo() !== $moneda) {
+            return back()->with('error', "La cotización {$cotizacion->codigo()} está en ".mb_strtolower(Moneda::nombre($cotizacion->moneda))
+                .' y esta venta va en '.mb_strtolower(Moneda::nombre($moneda)).'. Véndela en la moneda de la cotización o desvincúlala de la venta.');
+        }
         $cotizados = $this->cotizaciones->preciosVigentes($cotizacion) + $this->pedidos->preciosFijados($pedido);
 
         if ($pedido) {
@@ -464,7 +529,24 @@ class PosController extends Controller
         $conPrecioManual = collect($datos['items'])->contains(fn ($i) => filled($i['precio_unitario'] ?? null)
             && abs((float) $i['precio_unitario'] - ($cotizados[$i['presentacion_id']] ?? -1)) >= 0.005);
         if ($conPrecioManual && ! $request->user()->can('pos.precio_manual')) {
-            return back()->with('error', 'Tu rol no puede cambiar el precio de lista. Pide a un administrador o cajero que lo haga.');
+            return back()->with('error', $moneda === Moneda::USD
+                // en dólares todos los precios se escriben a mano (la lista está en soles)
+                ? 'Tu rol no puede fijar precios, y en dólares cada precio se escribe a mano. Vende desde una cotización vigente en dólares o pide a un administrador o cajero que lo haga.'
+                : 'Tu rol no puede cambiar el precio de lista. Pide a un administrador o cajero que lo haga.');
+        }
+
+        // el tipo de cambio se resuelve ANTES de abrir la transacción: puede consultar la API y esperar un lock
+        // (no con la venta a medias), y si se guarda en tipos_cambio no se pierde aunque la venta falle después
+        if ($moneda === Moneda::USD) {
+            try {
+                $datos['tipo_cambio_resuelto'] = $this->tipoCambio->resolverConOrigen(
+                    $empresa,
+                    filled($datos['tipo_cambio_manual'] ?? null) ? (float) $datos['tipo_cambio_manual'] : null,
+                    filled($datos['tipo_cambio_visto'] ?? null) ? (float) $datos['tipo_cambio_visto'] : null,
+                );
+            } catch (ErrorDeNegocio $e) {
+                return back()->with('error', $e->getMessage());
+            }
         }
 
         try {
@@ -512,6 +594,8 @@ class PosController extends Controller
     {
         $numero = "{$comprobante->serie}-".str_pad($comprobante->correlativo, 6, '0', STR_PAD_LEFT);
         $total = number_format((float) $comprobante->total, 2);
+        // S/ o US$ según la moneda del comprobante
+        $s = Moneda::simbolo($comprobante->moneda);
 
         $comprobante->loadMissing(['cliente:id,email,telefono', 'empresa:id,razon_social,nombre_comercial,facturacion_electronica']);
 
@@ -521,15 +605,16 @@ class PosController extends Controller
         if ($esCredito) {
             $comprobante->loadMissing('cuentaPorCobrar.cobros.medioPago');
             $abono = $comprobante->cuentaPorCobrar?->abonoInicial();
-            $saldo = round((float) $comprobante->total - (float) ($abono?->monto ?? 0), 2);
+            // montoDocumento: en dólares, lo dejado a cuenta en dólares (monto es su equivalente en soles)
+            $saldo = round((float) $comprobante->total - (float) ($abono?->montoDocumento() ?? 0), 2);
         }
 
         $mensaje = match (true) {
-            $yaRegistrada => "La venta {$numero} por S/ {$total} ya estaba registrada; no se repitió.",
+            $yaRegistrada => "La venta {$numero} por {$s} {$total} ya estaba registrada; no se repitió.",
             $pedido !== null => "Pedido {$pedido->codigo()} entregado con {$numero} por S/ {$total}: adelanto S/ ".number_format($pedido->totalAdelantos(), 2).', cobrado ahora S/ '.number_format(max(0, (float) $comprobante->total - $pedido->totalAdelantos()), 2).'.',
-            $esCredito && $abono => "Venta {$numero} al crédito por S/ {$total} registrada a \"{$comprobante->cliente_nombre}\": a cuenta S/ ".number_format((float) $abono->monto, 2).', saldo S/ '.number_format($saldo, 2).'.',
-            $esCredito => "Venta {$numero} al crédito por S/ {$total} registrada a \"{$comprobante->cliente_nombre}\".",
-            default => "Venta {$numero} registrada por S/ {$total}.",
+            $esCredito && $abono => "Venta {$numero} al crédito por {$s} {$total} registrada a \"{$comprobante->cliente_nombre}\": a cuenta {$s} ".number_format($abono->montoDocumento(), 2).", saldo {$s} ".number_format($saldo, 2).'.',
+            $esCredito => "Venta {$numero} al crédito por {$s} {$total} registrada a \"{$comprobante->cliente_nombre}\".",
+            default => "Venta {$numero} registrada por {$s} {$total}.",
         };
 
         return back()
@@ -542,13 +627,16 @@ class PosController extends Controller
                 'electronico' => in_array($comprobante->tipo_comprobante_codigo, ['01', '03'], true),
                 'envio_automatico' => (bool) $comprobante->empresa->facturacion_electronica,
                 'total' => (float) $comprobante->total,
+                // total, abono y saldo van en la moneda del comprobante
+                'moneda' => $comprobante->monedaCodigo(),
+                'tipo_cambio' => (float) $comprobante->tipo_cambio,
                 'empresa' => $comprobante->empresa->nombre_comercial ?: $comprobante->empresa->razon_social,
                 'cliente_email' => $comprobante->cliente?->email,
                 'cliente_telefono' => $comprobante->cliente?->telefono,
                 'enlace_publico' => ComprobanteController::enlacePublico($comprobante),
                 'puntos' => $this->puntosDeLaVenta($comprobante),
                 // venta fiada: abono dejado a cuenta (0 si no hubo) y saldo pendiente (null si fue al contado)
-                'abono' => (float) ($abono?->monto ?? 0),
+                'abono' => (float) ($abono?->montoDocumento() ?? 0),
                 'abono_medio' => $abono?->medioPago?->nombre,
                 'saldo' => $saldo,
                 // entrega de un pedido: lo que ya estaba adelantado (el POS limpia el pedido cargado)

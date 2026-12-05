@@ -13,6 +13,7 @@ class Cobro extends Model
     protected $table = 'cobros';
 
     public const CREATED_AT = 'creado_en';
+
     public const UPDATED_AT = null;
 
     protected $fillable = [
@@ -23,6 +24,10 @@ class Cobro extends Model
         'medio_pago_codigo',
         'monto',
         'referencia',
+        // solo en operaciones en dólares: monto va siempre en soles y monto_origen guarda los dólares
+        'moneda',
+        'monto_origen',
+        'tipo_cambio',
         'abono_inicial',
     ];
 
@@ -30,9 +35,17 @@ class Cobro extends Model
     {
         return [
             'monto' => 'decimal:2',
+            'monto_origen' => 'decimal:2',
+            'tipo_cambio' => 'decimal:4',
             'abono_inicial' => 'boolean',
             'creado_en' => 'datetime',
         ];
+    }
+
+    /** Importe en la moneda del documento: los dólares originales si la operación fue en dólares; si no, el monto (soles). */
+    public function montoDocumento(): float
+    {
+        return (float) ($this->monto_origen ?? $this->monto);
     }
 
     public function empresa(): BelongsTo

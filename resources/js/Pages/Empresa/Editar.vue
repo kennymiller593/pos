@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { Building2, ChevronRight, FileKey, FlaskConical, ImageIcon, Plug, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
+import { Building2, ChevronRight, CircleDollarSign, FileKey, FlaskConical, ImageIcon, Plug, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
 
@@ -24,6 +24,7 @@ const form = useForm({
     variantes_activo: !!props.empresa.variantes_activo,
     series_activo: !!props.empresa.series_activo,
     canal_venta_activo: !!props.empresa.canal_venta_activo,
+    moneda_usd_activo: !!props.empresa.moneda_usd_activo,
 })
 
 const inputLogo = ref(null)
@@ -302,6 +303,20 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     <span class="block text-xs text-neutral-500 dark:text-neutral-400">Actívalo para indicar al cobrar si la venta fue en tienda u online, y medirlo en Reportes → Por canal. No sale en el comprobante ni va a SUNAT.</span>
                                 </span>
                                 <input v-model="form.canal_venta_activo" type="checkbox" class="peer sr-only" data-canal-venta-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
+                        </div>
+                        <!-- opción: cotizar y vender también en dólares -->
+                        <div>
+                            <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <CircleDollarSign class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Vender en dólares</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Actívalo si también cotizas o facturas en dólares. En Cotizaciones y en el Punto de venta aparece el selector S/ | US$, con el tipo de cambio del día. Tus precios de lista, la caja y los reportes siguen en soles.</span>
+                                </span>
+                                <input v-model="form.moneda_usd_activo" type="checkbox" class="peer sr-only" data-moneda-usd-activo />
                                 <span :class="[claseInterruptor, 'mt-2']" />
                             </label>
                         </div>

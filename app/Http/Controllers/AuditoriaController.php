@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Auditoria;
 use App\Models\Empresa;
 use App\Models\Usuario;
+use App\Support\Moneda;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -14,6 +15,7 @@ class AuditoriaController extends Controller
     public const ACCIONES = [
         'comprobante.anulado' => 'Venta anulada',
         'venta.precio_modificado' => 'Venta con precio modificado',
+        'venta.tipo_cambio_manual' => 'Venta en dólares con tipo de cambio manual',
         'producto.precio_actualizado' => 'Precio de producto cambiado',
         'usuario.creado' => 'Usuario creado',
         'usuario.actualizado' => 'Usuario actualizado',
@@ -81,23 +83,29 @@ class AuditoriaController extends Controller
     private function describir(Auditoria $registro): string
     {
         $d = $registro->detalle ?? [];
-        $soles = fn ($n) => 'S/ ' . number_format((float) $n, 2);
+        $soles = fn ($n) => 'S/ '.number_format((float) $n, 2);
+        // importes de una venta: en la moneda del comprobante (los registros en soles no guardan 'moneda')
+        $importe = fn ($n) => Moneda::formato($n, $d['moneda'] ?? null);
 
         return match ($registro->accion) {
             'comprobante.anulado' => sprintf(
                 '%s por %s — motivo: %s',
-                $d['comprobante'] ?? '?', $soles($d['total'] ?? 0), $d['motivo'] ?? 'sin motivo'
+                $d['comprobante'] ?? '?', $importe($d['total'] ?? 0), $d['motivo'] ?? 'sin motivo'
             ),
-            'venta.precio_modificado' => ($d['comprobante'] ?? '?') . ': ' . collect($d['lineas'] ?? [])
-                ->map(fn ($l) => sprintf('%s de %s a %s', $l['producto'], $soles($l['precio_lista']), $soles($l['precio_cobrado'])))
+            'venta.precio_modificado' => ($d['comprobante'] ?? '?').': '.collect($d['lineas'] ?? [])
+                ->map(fn ($l) => sprintf('%s de %s a %s', $l['producto'], $importe($l['precio_lista']), $importe($l['precio_cobrado'])))
                 ->implode('; '),
-            'producto.precio_actualizado' => ($d['producto'] ?? '?') . ': ' . collect($d['cambios'] ?? [])
+            'venta.tipo_cambio_manual' => sprintf(
+                '%s por US$ %s con tipo de cambio %s escrito a mano (no había oficial)',
+                $d['comprobante'] ?? '?', number_format((float) ($d['total'] ?? 0), 2), number_format((float) ($d['tipo_cambio'] ?? 0), 3)
+            ),
+            'producto.precio_actualizado' => ($d['producto'] ?? '?').': '.collect($d['cambios'] ?? [])
                 ->map(fn ($c) => sprintf('%s de %s a %s', $c['presentacion'], $soles($c['de']), $soles($c['a'])))
                 ->implode('; '),
             'usuario.creado' => sprintf(
                 '%s (%s) con rol %s', $d['nombre'] ?? '?', $d['email'] ?? '?', $d['rol'] ?? '?'
             ),
-            'usuario.actualizado' => ($d['usuario'] ?? '?') . ': ' . collect($d['cambios'] ?? [])
+            'usuario.actualizado' => ($d['usuario'] ?? '?').': '.collect($d['cambios'] ?? [])
                 ->map(function ($cambio, $campo) {
                     $etiqueta = self::ETIQUETAS_CAMPO[$campo] ?? $campo;
                     if (! is_array($cambio)) {

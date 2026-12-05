@@ -53,6 +53,13 @@
     </style>
 </head>
 <body>
+    {{-- moneda del documento: S/ (por defecto) o US$; en soles todo sale igual que siempre --}}
+    @php
+        $simbolo = $simbolo ?? \App\Support\Moneda::simbolo($comprobante->moneda);
+        $enDolares = \App\Support\Moneda::esDolares($comprobante->moneda);
+        // "Efectivo US$ US$ 100.00" se lee mal: en dólares el nombre del medio va sin su "US$"
+        $nombreMedio = fn ($medio, $codigo) => $enDolares ? trim(str_replace('US$', '', (string) ($medio?->nombre ?? $codigo))) : ($medio?->nombre ?? $codigo);
+    @endphp
     {{-- Encabezado: datos del emisor + cuadro del documento --}}
     <table class="encabezado">
         <tr>
@@ -111,16 +118,30 @@
             <tr>
                 <td class="etiqueta">{{ trim((string) $comprobante->cliente_tipo_doc) === '6' ? 'RUC' : 'Documento' }}</td>
                 <td>{{ $comprobante->cliente_numero_doc ?? '—' }}</td>
-                <td class="etiqueta">Moneda</td>
-                <td>Soles (PEN)</td>
+                @if ($enDolares)
+                    <td class="etiqueta">Tipo de moneda</td>
+                    <td style="white-space: nowrap;">DÓLARES AMERICANOS</td>
+                @else
+                    <td class="etiqueta">Moneda</td>
+                    <td>Soles (PEN)</td>
+                @endif
             </tr>
             <tr>
                 <td class="etiqueta">Dirección</td>
                 <td>{{ $comprobante->cliente_direccion ?? '—' }}</td>
+                @if ($enDolares)
+                    {{-- en dólares la fila lleva el tipo de cambio y la condición baja a una fila propia --}}
+                    <td class="etiqueta">Tipo de cambio</td>
+                    <td>S/ {{ number_format((float) $comprobante->tipo_cambio, 3) }}</td>
+            </tr>
+            <tr>
+                <td class="etiqueta"></td>
+                <td></td>
+                @endif
                 <td class="etiqueta">Condición</td>
                 <td>
                     @if ($comprobante->es_credito)
-                        <strong>CRÉDITO</strong>{{ $comprobante->fecha_vencimiento ? ' — vence ' . $comprobante->fecha_vencimiento->format('d/m/Y') : '' }}{{ !empty($abono) ? ' — a cuenta S/ ' . number_format($abono->monto, 2) . ' · saldo S/ ' . number_format((float) $comprobante->total - (float) $abono->monto, 2) : '' }}
+                        <strong>CRÉDITO</strong>{{ $comprobante->fecha_vencimiento ? ' — vence ' . $comprobante->fecha_vencimiento->format('d/m/Y') : '' }}{{ !empty($abono) ? ' — a cuenta ' . $simbolo . ' ' . number_format($abono->montoDocumento(), 2) . ' · saldo ' . $simbolo . ' ' . number_format((float) $comprobante->total - $abono->montoDocumento(), 2) : '' }}
                     @else
                         CONTADO
                     @endif
@@ -139,7 +160,7 @@
                     <th>Descripción</th>
                     <th style="width: 75px;">P. Unit.</th>
                     <th style="width: 65px;">Dscto.</th>
-                    <th style="width: 85px;">Importe</th>
+                    <th style="width: 85px;">{{ $enDolares ? 'Importe US$' : 'Importe' }}</th>
                 </tr>
             </thead>
             <tbody>
@@ -169,21 +190,21 @@
             <td style="width: 240px; vertical-align: bottom;">
                 <table class="totales">
                     @if ((float) $comprobante->total_gravado > 0)
-                        <tr><td class="etiqueta">Op. gravada</td><td class="num">S/ {{ number_format($comprobante->total_gravado, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Op. gravada</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total_gravado, 2) }}</td></tr>
                     @endif
                     @if ((float) $comprobante->total_exonerado > 0)
-                        <tr><td class="etiqueta">Op. exonerada</td><td class="num">S/ {{ number_format($comprobante->total_exonerado, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Op. exonerada</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total_exonerado, 2) }}</td></tr>
                     @endif
                     @if ((float) $comprobante->total_inafecto > 0)
-                        <tr><td class="etiqueta">Op. inafecta</td><td class="num">S/ {{ number_format($comprobante->total_inafecto, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Op. inafecta</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total_inafecto, 2) }}</td></tr>
                     @endif
                     @if ((float) $comprobante->total_descuentos > 0)
-                        <tr><td class="etiqueta">Descuentos</td><td class="num">-S/ {{ number_format($comprobante->total_descuentos, 2) }}</td></tr>
+                        <tr><td class="etiqueta">Descuentos</td><td class="num">-{{ $simbolo }} {{ number_format($comprobante->total_descuentos, 2) }}</td></tr>
                     @endif
                     @if ((float) $comprobante->total_gravado > 0)
-                        <tr><td class="etiqueta">IGV (18%)</td><td class="num">S/ {{ number_format($comprobante->total_igv, 2) }}</td></tr>
+                        <tr><td class="etiqueta">IGV (18%)</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total_igv, 2) }}</td></tr>
                     @endif
-                    <tr class="fila-total"><td>TOTAL</td><td class="num">S/ {{ number_format($comprobante->total, 2) }}</td></tr>
+                    <tr class="fila-total"><td>TOTAL</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total, 2) }}</td></tr>
                 </table>
             </td>
         </tr>
@@ -193,14 +214,14 @@
     @if (! $comprobante->es_credito && $comprobante->pagos->isNotEmpty())
         <div class="seccion" style="font-size: 10px; color: #57534e;">
             <span class="etiqueta">Forma de pago:</span>
-            {{ $comprobante->pagos->map(fn ($p) => ($p->medioPago?->nombre ?? $p->medio_pago_codigo) . ' S/ ' . number_format($p->monto, 2))->implode(' · ') }}
+            {{ $comprobante->pagos->map(fn ($p) => $nombreMedio($p->medioPago, $p->medio_pago_codigo) . ' ' . $simbolo . ' ' . number_format($p->montoDocumento(), 2))->implode(' · ') }}
         </div>
     @elseif (!empty($abono))
         {{-- venta fiada con abono en el momento --}}
         <div class="seccion" style="font-size: 10px; color: #57534e;">
             <span class="etiqueta">Forma de pago:</span>
-            A cuenta: {{ $abono->medioPago?->nombre ?? $abono->medio_pago_codigo }} S/ {{ number_format($abono->monto, 2) }}
-            · Saldo: S/ {{ number_format((float) $comprobante->total - (float) $abono->monto, 2) }}
+            A cuenta: {{ $nombreMedio($abono->medioPago, $abono->medio_pago_codigo) }} {{ $simbolo }} {{ number_format($abono->montoDocumento(), 2) }}
+            · Saldo: {{ $simbolo }} {{ number_format((float) $comprobante->total - $abono->montoDocumento(), 2) }}
         </div>
     @endif
 

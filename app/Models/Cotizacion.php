@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\Moneda;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -28,6 +29,8 @@ class Cotizacion extends Model
         'usuario_id',
         'numero',
         'fecha_emision',
+        'moneda',
+        'tipo_cambio',
         'valida_hasta',
         'tiempo_entrega',
         'direccion_envio',
@@ -54,6 +57,7 @@ class Cotizacion extends Model
         return [
             'fecha_emision' => 'date',
             'valida_hasta' => 'date',
+            'tipo_cambio' => 'decimal:4',
             'es_credito' => 'boolean',
             'total_gravado' => 'decimal:2',
             'total_exonerado' => 'decimal:2',
@@ -65,6 +69,12 @@ class Cotizacion extends Model
             'actualizado_en' => 'datetime',
             'anulada_en' => 'datetime',
         ];
+    }
+
+    /** PEN o USD (la columna es CHAR(3): se normaliza). */
+    public function monedaCodigo(): string
+    {
+        return Moneda::normalizar($this->moneda);
     }
 
     /** COT-000001 */

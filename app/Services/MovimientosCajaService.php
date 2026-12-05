@@ -14,6 +14,7 @@ use App\Models\Pedido;
 use App\Models\PedidoAdelanto;
 use App\Models\UnidadMedida;
 use App\Models\Usuario;
+use App\Support\Moneda;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -40,6 +41,12 @@ class MovimientosCajaService
         $nombres = MedioPago::pluck('nombre', 'codigo');
         $medio = fn (?string $codigo) => $nombres[$codigo] ?? ucfirst((string) $codigo);
         $turnoDe = fn ($apertura) => $apertura ? ['id' => $apertura->id, 'caja' => $apertura->caja?->nombre, 'cajero' => $apertura->usuario?->nombre_completo] : null;
+        // "monto" va siempre en soles; si la operación fue en dólares se añade lo que se recibió o entregó en dólares
+        $origen = fn (Pago|Cobro|MovimientoCaja $fila) => [
+            'moneda' => Moneda::normalizar($fila->moneda),
+            'monto_origen' => $fila->monto_origen !== null ? (float) $fila->monto_origen : null,
+            'tipo_cambio' => (float) ($fila->tipo_cambio ?? 1),
+        ];
 
         // ---- entradas ----
         $ventas = $enRango(Pago::query(), 'pagos')
@@ -52,7 +59,7 @@ class MovimientosCajaService
                 'titulo' => self::TIPOS_COMPROBANTE[$p->comprobante?->tipo_comprobante_codigo] ?? 'Venta',
                 'detalle' => trim(($p->comprobante ? "{$p->comprobante->serie}-".str_pad((string) $p->comprobante->correlativo, 6, '0', STR_PAD_LEFT) : '').' · '.($p->comprobante?->cliente_nombre ?: 'Público general'), ' ·'),
                 'fecha' => $p->creado_en, 'medio_codigo' => $p->medio_pago_codigo, 'medio' => $medio($p->medio_pago_codigo), 'referencia' => $p->referencia,
-                'monto' => (float) $p->monto, 'usuario' => $p->usuario?->nombre_completo, 'turno' => $turnoDe($p->apertura),
+                'monto' => (float) $p->monto, ...$origen($p), 'usuario' => $p->usuario?->nombre_completo, 'turno' => $turnoDe($p->apertura),
             ]);
 
         $cobros = $enRango(Cobro::query(), 'cobros')
@@ -64,7 +71,7 @@ class MovimientosCajaService
                 'titulo' => $c->abono_inicial ? 'A cuenta en venta al crédito' : 'Cobro de crédito',
                 'detalle' => trim(($c->cuenta?->cliente?->nombre ?? '').($c->cuenta?->comprobante ? " · venta {$c->cuenta->comprobante->serie}-".str_pad((string) $c->cuenta->comprobante->correlativo, 6, '0', STR_PAD_LEFT) : ''), ' ·'),
                 'fecha' => $c->creado_en, 'medio_codigo' => $c->medio_pago_codigo, 'medio' => $medio($c->medio_pago_codigo), 'referencia' => $c->referencia,
-                'monto' => (float) $c->monto, 'usuario' => $c->usuario?->nombre_completo, 'turno' => $turnoDe($c->apertura),
+                'monto' => (float) $c->monto, ...$origen($c), 'usuario' => $c->usuario?->nombre_completo, 'turno' => $turnoDe($c->apertura),
             ]);
 
         $manuales = $enRango(MovimientoCaja::query(), 'movimientos_caja')
@@ -74,7 +81,7 @@ class MovimientosCajaService
         $adelantos = PedidoAdelanto::whereIn('movimiento_caja_id', $manuales->pluck('id'))->with('pedido:id,numero,cliente_nombre')->get()->keyBy('movimiento_caja_id');
         $devolucionesPedido = Pedido::whereIn('devolucion_movimiento_id', $manuales->pluck('id'))->get(['id', 'numero', 'cliente_nombre', 'devolucion_movimiento_id'])->keyBy('devolucion_movimiento_id');
 
-        $filaManual = function (MovimientoCaja $m) use ($adelantos, $devolucionesPedido, $medio, $turnoDe) {
+        $filaManual = function (MovimientoCaja $m) use ($adelantos, $devolucionesPedido, $medio, $turnoDe, $origen) {
             [$tipo, $titulo, $detalle] = match (true) {
                 isset($adelantos[$m->id]) => ['adelanto', 'Adelanto de pedido', $adelantos[$m->id]->pedido?->codigo().' · '.$adelantos[$m->id]->pedido?->cliente_nombre],
                 isset($devolucionesPedido[$m->id]) => ['devolucion', 'Devolución de adelanto', $devolucionesPedido[$m->id]->codigo().' · '.$devolucionesPedido[$m->id]->cliente_nombre],
@@ -87,7 +94,7 @@ class MovimientosCajaService
                 'clave' => "mov-{$m->id}", 'tipo' => $tipo, 'detalle_tipo' => 'movimiento', 'detalle_id' => $m->id,
                 'titulo' => $titulo, 'detalle' => $detalle,
                 'fecha' => $m->creado_en, 'medio_codigo' => $m->medio_pago_codigo, 'medio' => $medio($m->medio_pago_codigo), 'referencia' => $m->referencia,
-                'monto' => (float) $m->monto, 'usuario' => $m->usuario?->nombre_completo, 'turno' => $turnoDe($m->apertura),
+                'monto' => (float) $m->monto, ...$origen($m), 'usuario' => $m->usuario?->nombre_completo, 'turno' => $turnoDe($m->apertura),
             ];
         };
         $ingresos = $manuales->where('tipo', 'ingreso')->map($filaManual);
@@ -107,7 +114,7 @@ class MovimientosCajaService
                     'titulo' => $p->compra_id ? 'Compra' : 'Pago a proveedor',
                     'detalle' => trim(($p->compra?->serie_numero ? "{$p->compra->serie_numero} · " : '').($proveedor ?: ($p->compra_id ? 'sin proveedor' : 'deuda')), ' ·'),
                     'fecha' => $p->creado_en, 'medio_codigo' => $p->medio_pago_codigo, 'medio' => $medio($p->medio_pago_codigo), 'referencia' => $p->referencia,
-                    'monto' => (float) $p->monto, 'usuario' => $p->usuario?->nombre_completo, 'turno' => $turnoDe($p->apertura),
+                    'monto' => (float) $p->monto, 'moneda' => Moneda::PEN, 'monto_origen' => null, 'tipo_cambio' => 1.0, 'usuario' => $p->usuario?->nombre_completo, 'turno' => $turnoDe($p->apertura),
                 ];
             });
 
@@ -115,7 +122,11 @@ class MovimientosCajaService
         $salidas = $egresos->concat($proveedores)->sortByDesc('fecha')->values();
 
         $porMedio = fn (Collection $filas) => $filas->groupBy('medio_codigo')
-            ->map(fn ($g, $codigo) => ['codigo' => $codigo, 'medio' => $medio($codigo), 'monto' => round($g->sum('monto'), 2)])
+            ->map(fn ($g, $codigo) => [
+                'codigo' => $codigo, 'medio' => $medio($codigo), 'monto' => round($g->sum('monto'), 2),
+                // solo en medios en dólares: lo que se movió en dólares
+                ...($g->contains(fn ($f) => $f['monto_origen'] !== null) ? ['moneda' => Moneda::USD, 'monto_origen' => round($g->sum('monto_origen'), 2)] : []),
+            ])
             ->sortBy(fn ($f) => ($f['codigo'] === 'efectivo' ? '0' : '1').$f['medio'])->values()->all();
 
         $totalEntro = round($entradas->sum('monto'), 2);
@@ -151,8 +162,10 @@ class MovimientosCajaService
                     'fecha' => $c->creado_en, 'cliente' => $c->cliente_nombre ?: 'Público general', 'usuario' => $c->usuario?->nombre_completo,
                     'condicion' => $c->es_credito ? 'Crédito' : 'Contado', 'estado' => $c->estado,
                     'items' => $c->detalles->map(fn ($d) => ['descripcion' => $d->descripcion, 'cantidad' => (float) $d->cantidad, 'unidad' => $unidad($d->unidad_codigo), 'precio' => (float) $d->precio_unitario, 'total' => (float) $d->total])->values(),
-                    'pagos' => $c->pagos->map(fn ($p) => ['medio' => $p->medioPago?->nombre ?? $p->medio_pago_codigo, 'monto' => (float) $p->monto, 'referencia' => $p->referencia])->values(),
+                    'pagos' => $c->pagos->map(fn ($p) => ['medio' => $p->medioPago?->nombre ?? $p->medio_pago_codigo, 'monto' => (float) $p->monto, 'monto_origen' => $p->monto_origen !== null ? (float) $p->monto_origen : null, 'referencia' => $p->referencia])->values(),
                     'total' => (float) $c->total,
+                    // items y total van en la moneda del comprobante; los pagos, en soles (con monto_origen si fue en dólares)
+                    'moneda' => $c->monedaCodigo(), 'tipo_cambio' => (float) $c->tipo_cambio,
                     'ticket' => route('comprobantes.ticket', $c),
                 ] : null,
             'compra' => ($co = Compra::where('empresa_id', $empresaId)->whereHas('pagoCaja', fn ($q) => $q->whereIn('apertura_id', $aperturas))
@@ -178,12 +191,15 @@ class MovimientosCajaService
                     'cliente' => $c->cuenta?->cliente?->nombre, 'venta' => $c->cuenta?->comprobante ? $numero($c->cuenta->comprobante) : null, 'usuario' => $c->usuario?->nombre_completo,
                     'monto' => (float) $c->monto, 'medio' => $c->medioPago?->nombre ?? $c->medio_pago_codigo, 'referencia' => $c->referencia,
                     'deuda_total' => (float) ($c->cuenta?->monto_total ?? 0), 'deuda_pagada' => (float) ($c->cuenta?->monto_pagado ?? 0),
+                    // la deuda va en su moneda; el cobro, en soles (con monto_origen si fue en dólares)
+                    'moneda' => Moneda::normalizar($c->cuenta?->moneda), 'monto_origen' => $c->monto_origen !== null ? (float) $c->monto_origen : null, 'tipo_cambio' => (float) ($c->tipo_cambio ?? 1),
                 ] : null,
             'movimiento' => ($m = MovimientoCaja::where('empresa_id', $empresaId)->whereIn('apertura_id', $aperturas)
                 ->with(['medioPago:codigo,nombre', 'usuario:id,nombre_completo', 'apertura.caja:id,nombre'])->find($id)) ? [
                     'tipo' => 'movimiento', 'titulo' => $m->tipo === 'ingreso' ? 'Ingreso de caja' : 'Egreso de caja', 'fecha' => $m->creado_en,
                     'concepto' => $m->concepto, 'usuario' => $m->usuario?->nombre_completo, 'caja' => $m->apertura?->caja?->nombre,
                     'monto' => (float) $m->monto, 'medio' => $m->medioPago?->nombre ?? $m->medio_pago_codigo, 'referencia' => $m->referencia,
+                    'moneda' => Moneda::normalizar($m->moneda), 'monto_origen' => $m->monto_origen !== null ? (float) $m->monto_origen : null,
                     'pedido' => ($a = PedidoAdelanto::where('movimiento_caja_id', $m->id)->with('pedido:id,numero,cliente_nombre')->first())
                         ? ['codigo' => $a->pedido?->codigo(), 'cliente' => $a->pedido?->cliente_nombre]
                         : (($pe = Pedido::where('devolucion_movimiento_id', $m->id)->first(['id', 'numero', 'cliente_nombre'])) ? ['codigo' => $pe->codigo(), 'cliente' => $pe->cliente_nombre] : null),

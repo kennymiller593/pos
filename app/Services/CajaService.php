@@ -6,6 +6,7 @@ use App\Models\AperturaCaja;
 use App\Models\CierreCajaMedio;
 use App\Models\MedioPago;
 use App\Models\Usuario;
+use App\Support\Moneda;
 
 class CajaService
 {
@@ -51,11 +52,18 @@ class CajaService
      * nota de credito y pagos a proveedores) y lo que deberia haber.
      * Solo aparecen los medios con movimiento; el efectivo siempre (incluye el monto inicial).
      *
-     * @return list<array{codigo: string, nombre: string, requiere_referencia: bool, inicial: float, ventas: float, cobros: float, ingresos: float, egresos: float, pagos_proveedor: float, esperado: float}>
+     * Todos los importes van en soles. Los medios en dólares (Efectivo US$, etc.) tienen su propia fila, con
+     * moneda = USD y "origen" = los dólares que deberían haber (entró menos salió, en dólares); en los medios
+     * en soles "origen" es null.
+     *
+     * @return list<array{codigo: string, nombre: string, requiere_referencia: bool, moneda: string, inicial: float, ventas: float, cobros: float, ingresos: float, egresos: float, pagos_proveedor: float, esperado: float, origen: float|null}>
      */
     public function resumenPorMedio(AperturaCaja $apertura): array
     {
         $sumar = fn ($consulta) => $consulta->selectRaw('medio_pago_codigo, COALESCE(SUM(monto), 0) AS total')
+            ->groupBy('medio_pago_codigo')->pluck('total', 'medio_pago_codigo');
+        // lo mismo en la moneda original (solo tienen monto_origen las operaciones en dólares)
+        $sumarOrigen = fn ($consulta) => $consulta->whereNotNull('monto_origen')->selectRaw('medio_pago_codigo, COALESCE(SUM(monto_origen), 0) AS total')
             ->groupBy('medio_pago_codigo')->pluck('total', 'medio_pago_codigo');
 
         $ventas = $sumar($apertura->pagos());
@@ -71,13 +79,24 @@ class CajaService
 
         $medios = MedioPago::whereIn('codigo', $codigos)->get()->keyBy('codigo');
 
+        // dólares por medio: solo se consulta si en el turno se movió algún medio en dólares
+        $origen = collect();
+        if ($medios->contains(fn (MedioPago $m) => Moneda::esDolares($m->moneda))) {
+            $entro = [$sumarOrigen($apertura->pagos()), $sumarOrigen($apertura->cobros()), $sumarOrigen($apertura->movimientos()->where('tipo', 'ingreso'))];
+            $salio = $sumarOrigen($apertura->movimientos()->where('tipo', 'egreso'));
+            $origen = $codigos->mapWithKeys(fn (string $codigo) => [
+                $codigo => round(collect($entro)->sum(fn ($c) => (float) ($c[$codigo] ?? 0)) - (float) ($salio[$codigo] ?? 0), 2),
+            ]);
+        }
+
         return $codigos
-            ->map(function (string $codigo) use ($apertura, $medios, $ventas, $cobros, $ingresos, $egresos, $pagosProveedor) {
+            ->map(function (string $codigo) use ($apertura, $medios, $ventas, $cobros, $ingresos, $egresos, $pagosProveedor, $origen) {
                 $inicial = $codigo === 'efectivo' ? (float) $apertura->monto_inicial : 0.0;
                 $fila = [
                     'codigo' => $codigo,
                     'nombre' => $medios[$codigo]?->nombre ?? ucfirst($codigo),
                     'requiere_referencia' => (bool) ($medios[$codigo]?->requiere_referencia ?? false),
+                    'moneda' => Moneda::normalizar($medios[$codigo]?->moneda),
                     'inicial' => round($inicial, 2),
                     'ventas' => round((float) ($ventas[$codigo] ?? 0), 2),
                     'cobros' => round((float) ($cobros[$codigo] ?? 0), 2),
@@ -86,6 +105,7 @@ class CajaService
                     'pagos_proveedor' => round((float) ($pagosProveedor[$codigo] ?? 0), 2),
                 ];
                 $fila['esperado'] = round($fila['inicial'] + $fila['ventas'] + $fila['cobros'] + $fila['ingresos'] - $fila['egresos'] - $fila['pagos_proveedor'], 2);
+                $fila['origen'] = $fila['moneda'] === Moneda::USD ? (float) ($origen[$codigo] ?? 0) : null;
 
                 return $fila;
             })
@@ -110,7 +130,8 @@ class CajaService
         $cuadre = [];
 
         foreach ($this->resumenPorMedio($apertura) as $medio) {
-            $declarado = array_key_exists($medio['codigo'], $declarados) && $declarados[$medio['codigo']] !== null
+            // los medios en dólares no se declaran (su fila es el equivalente en soles de lo cobrado en dólares)
+            $declarado = $medio['moneda'] !== Moneda::USD && array_key_exists($medio['codigo'], $declarados) && $declarados[$medio['codigo']] !== null
                 ? round((float) $declarados[$medio['codigo']], 2)
                 : null;
             $diferencia = $declarado === null ? 0.0 : round($declarado - $medio['esperado'], 2);

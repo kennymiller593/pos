@@ -1,6 +1,8 @@
 // Datos y reglas compartidos por la lista de comprobantes y su detalle.
+import { formatoMoneda } from '@/utils/moneda'
 
-export const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
+// importe en la moneda del comprobante (soles si no se indica)
+export const soles = (n, moneda) => formatoMoneda(n, moneda)
 export const numero = (c) => `${c.serie}-${String(c.correlativo).padStart(6, '0')}`
 
 export const TIPOS = { '00': 'Nota de venta', '01': 'Factura', '03': 'Boleta', '07': 'Nota de crédito', '08': 'Nota de débito' }

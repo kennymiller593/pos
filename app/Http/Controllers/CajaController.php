@@ -8,13 +8,15 @@ use App\Models\Auditoria;
 use App\Models\Caja;
 use App\Models\MedioPago;
 use App\Models\MovimientoCaja;
+use App\Models\Pedido;
+use App\Models\PedidoAdelanto;
 use App\Services\CajaService;
 use App\Services\MovimientosCajaService;
+use App\Support\Moneda;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -90,7 +92,7 @@ class CajaController extends Controller
         $suma = $this->sumaHistorial((clone $turnos)->select('id'));
 
         $historial = (clone $turnos)
-            ->with(['caja:id,nombre,sucursal_id', 'caja.sucursal:id,nombre', 'usuario:id,nombre_completo', 'cierresMedios.medioPago:codigo,nombre'])
+            ->with(['caja:id,nombre,sucursal_id', 'caja.sucursal:id,nombre', 'usuario:id,nombre_completo', 'cierresMedios.medioPago:codigo,nombre,moneda'])
             ->withSum(['movimientos as ingresos' => fn ($q) => $q->where('tipo', 'ingreso')->where('medio_pago_codigo', 'efectivo')], 'monto')
             ->withSum(['movimientos as egresos' => fn ($q) => $q->where('tipo', 'egreso')->where('medio_pago_codigo', 'efectivo')], 'monto')
             ->withSum(['pagos as ventas_efectivo' => fn ($q) => $q->where('medio_pago_codigo', 'efectivo')], 'monto')
@@ -124,6 +126,8 @@ class CajaController extends Controller
                 'medios' => $turno->cierresMedios->map(fn ($m) => [
                     'codigo' => $m->medio_pago_codigo,
                     'nombre' => $m->medioPago?->nombre ?? $m->medio_pago_codigo,
+                    // USD = medio en dólares: su "esperado" es el equivalente en soles y no se declara
+                    'moneda' => Moneda::normalizar($m->medioPago?->moneda),
                     'esperado' => (float) $m->esperado,
                     'declarado' => $m->declarado !== null ? (float) $m->declarado : null,
                     'diferencia' => (float) $m->diferencia,
@@ -249,7 +253,7 @@ class CajaController extends Controller
             'concepto' => ['required', 'string', 'max:200'],
             'monto' => ['required', 'numeric', 'gt:0'],
             // por dónde entró o salió el dinero; si no lo mandan (versiones viejas de la pantalla) es efectivo
-            'medio_pago_codigo' => ['nullable', 'string', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'medio_pago_codigo' => ['nullable', 'string', MedioPago::reglaElegible()],
             'referencia' => ['nullable', 'string', 'max:100'],
         ], [
             'concepto.required' => 'Describe el motivo del movimiento.',
@@ -285,7 +289,7 @@ class CajaController extends Controller
 
         $medio = $datos['medio_pago_codigo'] === 'efectivo' ? '' : ' por '.(MedioPago::whereKey($datos['medio_pago_codigo'])->value('nombre') ?? $datos['medio_pago_codigo']);
 
-        return back()->with('success', ($datos['tipo'] === 'ingreso' ? 'Ingreso' : 'Egreso')." de S/ ".number_format((float) $datos['monto'], 2)."{$medio} registrado.");
+        return back()->with('success', ($datos['tipo'] === 'ingreso' ? 'Ingreso' : 'Egreso').' de S/ '.number_format((float) $datos['monto'], 2)."{$medio} registrado.");
     }
 
     /**
@@ -307,8 +311,8 @@ class CajaController extends Controller
             return back()->with('error', 'Tu rol no puede eliminar egresos de caja.');
         }
 
-        $vinculado = \App\Models\PedidoAdelanto::where('movimiento_caja_id', $movimiento->id)->exists()
-            || \App\Models\Pedido::where('devolucion_movimiento_id', $movimiento->id)->exists()
+        $vinculado = PedidoAdelanto::where('movimiento_caja_id', $movimiento->id)->exists()
+            || Pedido::where('devolucion_movimiento_id', $movimiento->id)->exists()
             || str_starts_with($movimiento->concepto, 'Devolución por nota de crédito');
         if ($vinculado) {
             return back()->with('error', 'Este movimiento viene de un pedido o de una nota de crédito: se corrige desde esa pantalla.');
@@ -472,7 +476,8 @@ class CajaController extends Controller
             'medios' => $medios,
             'cierres' => $cierres,
             'ventas' => $apertura->comprobantes()->where('estado', 'emitido')->where('tipo_comprobante_codigo', '!=', '07')
-                ->selectRaw('COUNT(*) AS n, COALESCE(SUM(total), 0) AS total')->first(),
+                // en soles: lo vendido en dólares entra a su tipo de cambio
+                ->selectRaw('COUNT(*) AS n, COALESCE(SUM(ROUND(total * tipo_cambio, 2)), 0) AS total')->first(),
             'anuladas' => $apertura->comprobantes()->where('estado', 'anulado')->count(),
             'ancho' => $ancho,
         ])

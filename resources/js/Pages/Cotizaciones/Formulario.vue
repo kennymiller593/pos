@@ -8,6 +8,7 @@ import EscanerCamara from '@/Components/EscanerCamara.vue'
 import { ayudaDocumento, esSinDocumento } from '@/composables/documentoIdentidad'
 import { puedeEscanear } from '@/composables/escaner'
 import { usePermisos } from '@/composables/permisos'
+import { formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     productos: { type: Array, required: true },
@@ -17,10 +18,12 @@ const props = defineProps({
     cotizacion: { type: Object, default: null },
     // contenido con que arranca el formulario (edición o duplicado)
     inicial: { type: Object, default: null },
+    // cotizar en dólares (opción de la empresa): selector de moneda y tipo de cambio de hoy (null = no se pudo obtener)
+    monedaUsd: { type: Boolean, default: false },
+    tipoCambio: { type: Number, default: null },
 })
 
 const { puede } = usePermisos()
-const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
 const redondear = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
 
 // fecha local (no UTC): de noche, toISOString() ya devuelve el día siguiente
@@ -31,6 +34,39 @@ function fechaLocal(masDias = 0) {
 }
 
 const esEdicion = computed(() => !!props.cotizacion)
+
+// ================= moneda =================
+// Solo si la empresa activó "Vender en dólares". Los precios de lista están en soles: en dólares cada línea
+// propone lista ÷ tipo de cambio (editable). El tipo de cambio de la cotización es solo referencial.
+const moneda = ref(props.monedaUsd && props.inicial?.moneda === 'USD' ? 'USD' : 'PEN')
+// la cotización original está en dólares y la empresa ya no cotiza en dólares: sus precios no valen como soles
+const dolaresApagados = !props.monedaUsd && props.inicial?.moneda_original === 'USD'
+const tcManual = ref('')
+const enDolares = computed(() => props.monedaUsd && moneda.value === 'USD')
+const simbolo = computed(() => (enDolares.value ? 'US$' : 'S/'))
+const tcManualValido = computed(() => {
+    const n = Number(String(tcManual.value ?? '').replace(',', '.'))
+    return n >= 1 && n <= 20 ? n : null
+})
+const tcReferencial = computed(() => props.tipoCambio ?? tcManualValido.value)
+const dinero = (n) => formatoMoneda(n, enDolares.value ? 'USD' : 'PEN')
+// un importe de lista (en soles) llevado a la moneda de la cotización
+const deLista = (enSoles) => (enDolares.value
+    ? (tcReferencial.value ? Math.round((Number(enSoles ?? 0) / tcReferencial.value) * 100) / 100 : 0)
+    : Number(enSoles ?? 0))
+// en dólares cada precio se escribe a mano: hace falta el permiso de fijar precios
+const motivoSinDolares = computed(() => (puede('pos.precio_manual') ? null : 'Tu rol no puede fijar precios, y en dólares cada precio se escribe a mano.'))
+
+function cambiarMoneda(nueva) {
+    if (nueva === moneda.value || (nueva === 'USD' && motivoSinDolares.value)) return
+    moneda.value = nueva
+    // precios y descuentos escritos eran de la otra moneda: cada línea vuelve a su precio de lista
+    for (const fila of filas.value) {
+        fila.precio = ''
+        fila.descuento = ''
+        fila.conDescuento = false
+    }
+}
 
 // ================= cabecera =================
 const form = useForm({
@@ -222,7 +258,8 @@ const esMayorista = (fila) => {
     const p = presentacionDe(fila)
     return Number(p.cantidad_mayorista) > 0 && p.precio_mayorista !== null && Number(fila.cantidad || 0) >= Number(p.cantidad_mayorista)
 }
-const precioLista = (fila) => (esMayorista(fila) ? Number(presentacionDe(fila).precio_mayorista) : Number(presentacionDe(fila).precio_venta))
+// (en dólares, la lista en soles entre el tipo de cambio)
+const precioLista = (fila) => deLista(esMayorista(fila) ? Number(presentacionDe(fila).precio_mayorista) : Number(presentacionDe(fila).precio_venta))
 const precioManual = (fila) => {
     if (!puede('pos.precio_manual')) return null
     const valor = Number(fila.precio)
@@ -296,10 +333,11 @@ for (const item of props.inicial?.items ?? []) {
         presentacion_id: item.presentacion_id,
         cantidad: item.cantidad,
         precio: '',
-        descuento: item.descuento > 0 ? item.descuento : '',
-        conDescuento: item.descuento > 0,
+        // (cotizada en dólares con la opción ya apagada: se carga con los precios de lista en soles, sin descuentos)
+        descuento: item.descuento > 0 && !dolaresApagados ? item.descuento : '',
+        conDescuento: item.descuento > 0 && !dolaresApagados,
     }
-    if (Math.abs(item.precio_unitario - precioLista(fila)) >= 0.005) fila.precio = String(item.precio_unitario)
+    if (!dolaresApagados && Math.abs(item.precio_unitario - precioLista(fila)) >= 0.005) fila.precio = String(item.precio_unitario)
     filas.value.push(fila)
 }
 
@@ -313,7 +351,7 @@ function leerCodigoCamara(codigo) {
     const fila = agregarProducto(encontrado.producto, encontrado.presentacion)
     ultimoEscaneado.value = fila.presentacion_id
     nextTick(() => document.getElementById(`escaner-fila-${fila.presentacion_id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
-    return { ok: true, mensaje: `${encontrado.producto.nombre} agregado`, detalle: soles(precioUnitario(fila)) }
+    return { ok: true, mensaje: `${encontrado.producto.nombre} agregado`, detalle: dinero(precioUnitario(fila)) }
 }
 
 // ================= guardar =================
@@ -324,6 +362,10 @@ const motivoNoGuardar = computed(() => {
     if (filas.value.some(descuentoInvalido)) return 'Un descuento iguala o supera el importe de su línea.'
     if (!form.fecha_emision || !form.valida_hasta) return 'Completa las fechas.'
     if (diasValidez.value < 0) return 'La validez no puede ser anterior a la fecha de emisión.'
+    // en dólares ninguna línea puede quedar sin precio (sin tipo de cambio no hay precio sugerido)
+    if (enDolares.value && filas.value.some((f) => !(precioUnitario(f) > 0))) {
+        return tcReferencial.value ? 'Hay productos sin precio en dólares.' : 'Escribe el tipo de cambio de hoy o el precio en dólares de cada producto.'
+    }
     return ''
 })
 
@@ -333,7 +375,8 @@ function guardar() {
     form.items = filas.value.map((f) => ({
         presentacion_id: f.presentacion_id,
         cantidad: Number(f.cantidad),
-        precio_unitario: precioCambiado(f) ? precioManual(f) : null,
+        // en dólares el precio va siempre (la lista está en soles); en soles, solo si se cambió
+        precio_unitario: enDolares.value ? precioUnitario(f) : (precioCambiado(f) ? precioManual(f) : null),
         descuento: descuentoFila(f) > 0 ? descuentoFila(f) : 0,
     }))
 
@@ -342,6 +385,15 @@ function guardar() {
         tiempo_entrega: data.tiempo_entrega.trim() || null,
         direccion_envio: data.direccion_envio.trim() || null,
         observaciones: data.observaciones.trim() || null,
+        // la moneda solo viaja si la empresa cotiza en dólares (o si una cotización en dólares pasa a soles)
+        ...(props.monedaUsd || dolaresApagados
+            ? {
+                moneda: enDolares.value ? 'USD' : 'PEN',
+                tipo_cambio_manual: enDolares.value && !props.tipoCambio ? tcManualValido.value : null,
+                // el tipo de cambio con que esta pantalla propuso los precios: si el de hoy ya es otro, el servidor avisa
+                tipo_cambio_visto: enDolares.value ? tcReferencial.value : null,
+            }
+            : {}),
     }))
 
     if (esEdicion.value) form.put(`/cotizaciones/${props.cotizacion.id}`)
@@ -413,6 +465,20 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                 <Info class="mt-0.5 size-4 shrink-0" />
                 {{ itemsDescartados === 1 ? 'Un producto de la cotización original ya no está' : `${itemsDescartados} productos de la cotización original ya no están` }}
                 en tu catálogo y no se cargó.
+            </p>
+
+            <!-- cotizada en dólares y la empresa ya no cotiza en dólares: no se guardan esos precios como soles -->
+            <p
+                v-if="dolaresApagados"
+                class="mb-4 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300"
+                data-moneda-apagada
+            >
+                <Info class="mt-0.5 size-4 shrink-0" />
+                <span>
+                    Esta cotización se hizo en <strong>dólares</strong> y tu empresa ya no tiene activada la venta en dólares.
+                    Se cargó en soles con los precios de lista de hoy, sin los precios ni descuentos pactados en dólares: revísalos antes de guardar.
+                    Para conservarla en dólares, activa "Vender en dólares" en Empresa.
+                </span>
             </p>
 
             <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
@@ -520,6 +586,61 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                 </div>
                             </div>
 
+                            <!-- Moneda (solo si la empresa cotiza también en dólares) -->
+                            <div v-if="monedaUsd" data-moneda-cotizacion>
+                                <label :class="claseLabel">Moneda</label>
+                                <div class="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1 dark:bg-neutral-800">
+                                    <button
+                                        v-for="m in [{ v: 'PEN', t: 'Soles (S/)' }, { v: 'USD', t: 'Dólares (US$)' }]"
+                                        :key="m.v"
+                                        type="button"
+                                        class="h-8 rounded-lg text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                                        :class="moneda === m.v
+                                            ? 'bg-white text-[#0F172A] shadow-sm dark:bg-neutral-950 dark:text-neutral-100'
+                                            : 'text-[#64748B] hover:text-[#0F172A] dark:text-neutral-400 dark:hover:text-neutral-100'"
+                                        :aria-pressed="moneda === m.v"
+                                        :disabled="m.v === 'USD' && moneda !== 'USD' && !!motivoSinDolares"
+                                        :title="m.v === 'USD' && motivoSinDolares ? motivoSinDolares : ''"
+                                        :data-moneda="m.v"
+                                        @click="cambiarMoneda(m.v)"
+                                    >
+                                        {{ m.t }}
+                                    </button>
+                                </div>
+                                <template v-if="enDolares">
+                                    <p v-if="tipoCambio" class="mt-1.5 text-xs text-[#64748B] dark:text-neutral-400" data-tipo-cambio>
+                                        Tipo de cambio de hoy: <span class="font-semibold tabular-nums text-[#0F172A] dark:text-neutral-100">S/ {{ Number(tipoCambio).toFixed(3) }}</span>.
+                                        Precio en dólares = tu precio en soles ÷ tipo de cambio. Puedes cambiar cada uno. El precio en dólares que cotices se respeta al vender.
+                                    </p>
+                                    <div v-else class="mt-2" data-tipo-cambio>
+                                        <div class="flex items-center gap-2">
+                                            <label class="text-xs font-medium text-[#64748B] dark:text-neutral-400" for="tc_manual">Tipo de cambio</label>
+                                            <input
+                                                id="tc_manual"
+                                                v-model="tcManual"
+                                                type="text"
+                                                inputmode="decimal"
+                                                autocomplete="off"
+                                                placeholder="Ej. 3.75"
+                                                :class="[claseCelda, 'w-24 text-right tabular-nums']"
+                                                data-tipo-cambio-manual
+                                                @focus="$event.target.select()"
+                                            />
+                                        </div>
+                                        <p v-if="!tcManualValido" class="mt-1 text-xs text-amber-700 dark:text-amber-400" data-tipo-cambio-aviso>
+                                            Hoy no se pudo traer el tipo de cambio. Escribe cuántos soles vale un dólar (ej. 3.75) para calcular los precios.
+                                        </p>
+                                        <p v-else class="mt-1 text-xs text-[#64748B] dark:text-neutral-400" data-tipo-cambio-escrito>
+                                            Tipo de cambio escrito por ti: S/ {{ Number(tcManualValido).toFixed(3) }} por dólar.
+                                            Precio en dólares = tu precio en soles ÷ tipo de cambio. Puedes cambiar cada uno. El precio en dólares que cotices se respeta al vender.
+                                        </p>
+                                        <p v-if="form.errors.tipo_cambio_manual" :class="claseError">{{ form.errors.tipo_cambio_manual }}</p>
+                                    </div>
+                                </template>
+                                <p v-else-if="motivoSinDolares" class="mt-1.5 text-xs text-[#64748B] dark:text-neutral-400">{{ motivoSinDolares }}</p>
+                                <p v-if="form.errors.moneda" :class="claseError">{{ form.errors.moneda }}</p>
+                            </div>
+
                             <div>
                                 <label :class="claseLabel" for="tiempo_entrega">Tiempo de entrega</label>
                                 <input id="tiempo_entrega" v-model="form.tiempo_entrega" type="text" maxlength="100" :class="claseInput" placeholder="Ej. 2 días hábiles, inmediata..." />
@@ -587,7 +708,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                     @change="alCambiarPresentacion(fila)"
                                 >
                                     <option v-for="pres in fila.producto.presentaciones" :key="pres.id" :value="pres.id">
-                                        {{ pres.nombre }} · {{ soles(pres.precio_venta) }}
+                                        {{ pres.nombre }} · {{ dinero(deLista(pres.precio_venta)) }}
                                     </option>
                                 </select>
 
@@ -619,7 +740,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                             <button v-if="precioCambiado(fila)" type="button" class="font-medium text-amber-600 dark:text-amber-400" @click="fila.precio = ''">Volver a lista</button>
                                         </span>
                                         <div :class="[claseGrupo, 'h-11 px-3', clasePrecio(fila), !puede('pos.precio_manual') && claseSoloLectura]">
-                                            <span class="text-sm text-[#94A3B8]">S/</span>
+                                            <span class="text-sm text-[#94A3B8]">{{ simbolo }}</span>
                                             <input
                                                 :value="textoPrecio(fila)"
                                                 type="text"
@@ -648,7 +769,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                         Descuento
                                     </button>
                                     <div v-else :class="[claseGrupo, 'h-9 w-32 px-2.5', descuentoInvalido(fila) && '!border-red-400']">
-                                        <span class="text-xs whitespace-nowrap text-amber-600 dark:text-amber-400">− S/</span>
+                                        <span class="text-xs whitespace-nowrap text-amber-600 dark:text-amber-400">− {{ simbolo }}</span>
                                         <input
                                             v-model="fila.descuento"
                                             type="number"
@@ -662,7 +783,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                     </div>
                                     <div class="text-right">
                                         <span v-if="esMayorista(fila) && !precioCambiado(fila)" class="mr-1.5 rounded-full bg-emerald-100 px-2 py-0.5 align-middle text-[11px] font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">Mayorista</span>
-                                        <span class="align-middle text-base font-bold tabular-nums">{{ soles(totalFila(fila)) }}</span>
+                                        <span class="align-middle text-base font-bold tabular-nums">{{ dinero(totalFila(fila)) }}</span>
                                     </div>
                                 </div>
                             </div>
@@ -704,7 +825,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                                         class="mt-1 h-7 max-w-full rounded-lg border border-stone-200 bg-white pr-6 pl-2 text-xs font-medium focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
                                                         @change="alCambiarPresentacion(fila)"
                                                     >
-                                                        <option v-for="pres in fila.producto.presentaciones" :key="pres.id" :value="pres.id">{{ pres.nombre }} · {{ soles(pres.precio_venta) }}</option>
+                                                        <option v-for="pres in fila.producto.presentaciones" :key="pres.id" :value="pres.id">{{ pres.nombre }} · {{ dinero(deLista(pres.precio_venta)) }}</option>
                                                     </select>
                                                 </div>
                                             </div>
@@ -734,7 +855,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                                     v-if="precioCambiado(fila)"
                                                     type="button"
                                                     class="grid size-7 place-items-center rounded-lg text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/40"
-                                                    :title="`Volver al precio de lista (${soles(precioLista(fila))})`"
+                                                    :title="`Volver al precio de lista (${dinero(precioLista(fila))})`"
                                                     aria-label="Volver al precio de lista"
                                                     @click="fila.precio = ''"
                                                 >
@@ -744,7 +865,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                                     :class="[claseGrupo, 'h-10 w-24 px-2.5', clasePrecio(fila), !puede('pos.precio_manual') && claseSoloLectura]"
                                                     :title="puede('pos.precio_manual') ? 'Escribe otro precio para esta cotización' : 'Tu rol cotiza al precio de lista'"
                                                 >
-                                                    <span class="text-xs text-[#94A3B8]">S/</span>
+                                                    <span class="text-xs text-[#94A3B8]">{{ simbolo }}</span>
                                                     <input
                                                         :value="textoPrecio(fila)"
                                                         type="text"
@@ -764,7 +885,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                         </td>
                                         <td class="px-2 py-3">
                                             <div :class="[claseGrupo, 'ml-auto h-10 w-24 px-2.5', descuentoInvalido(fila) && '!border-red-400']">
-                                                <span class="text-xs text-[#94A3B8]">S/</span>
+                                                <span class="text-xs text-[#94A3B8]">{{ simbolo }}</span>
                                                 <input
                                                     v-model="fila.descuento"
                                                     type="number"
@@ -776,7 +897,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                                 />
                                             </div>
                                         </td>
-                                        <td class="px-2 py-3 text-right text-base font-bold whitespace-nowrap tabular-nums">{{ soles(totalFila(fila)) }}</td>
+                                        <td class="px-2 py-3 text-right text-base font-bold whitespace-nowrap tabular-nums">{{ dinero(totalFila(fila)) }}</td>
                                         <td class="py-3 pr-5 text-right sm:pr-6">
                                             <button
                                                 type="button"
@@ -841,7 +962,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                     <span class="min-w-0 flex-1 truncate font-medium">{{ p.nombre }}</span>
                                     <span class="shrink-0 font-mono text-xs text-neutral-500 dark:text-neutral-400">{{ p.codigo_interno }}</span>
                                     <span class="w-20 shrink-0 text-right text-sm font-semibold tabular-nums">
-                                        {{ soles((p.presentaciones.find((x) => x.es_default) ?? p.presentaciones[0]).precio_venta) }}
+                                        {{ dinero(deLista((p.presentaciones.find((x) => x.es_default) ?? p.presentaciones[0]).precio_venta)) }}
                                     </span>
                                 </button>
                             </div>
@@ -875,7 +996,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                 >
                                     <div class="min-w-0 flex-1">
                                         <p class="truncate text-sm font-semibold">{{ fila.producto.nombre }}</p>
-                                        <p class="truncate text-xs text-neutral-500 dark:text-neutral-400">{{ soles(precioUnitario(fila)) }} c/u · {{ presentacionDe(fila)?.nombre }}</p>
+                                        <p class="truncate text-xs text-neutral-500 dark:text-neutral-400">{{ dinero(precioUnitario(fila)) }} c/u · {{ presentacionDe(fila)?.nombre }}</p>
                                         <div class="mt-1 flex items-center gap-1">
                                             <button
                                                 type="button"
@@ -906,7 +1027,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                         >
                                             <Trash2 class="size-4" />
                                         </button>
-                                        <p class="mt-auto text-base font-bold tabular-nums">{{ soles(totalFila(fila)) }}</p>
+                                        <p class="mt-auto text-base font-bold tabular-nums">{{ dinero(totalFila(fila)) }}</p>
                                     </div>
                                 </div>
                             </div>
@@ -915,7 +1036,7 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                 <div class="flex items-center gap-2">
                                     <div class="min-w-0 flex-1 px-1">
                                         <p class="text-xs text-neutral-500 dark:text-neutral-400">Total · {{ unidades }} {{ unidades === 1 ? 'unidad' : 'unidades' }}</p>
-                                        <p class="text-lg leading-tight font-bold tracking-tight">{{ soles(totales.total) }}</p>
+                                        <p class="text-lg leading-tight font-bold tracking-tight">{{ dinero(totales.total) }}</p>
                                     </div>
                                     <button type="button" class="h-11 shrink-0 rounded-xl bg-emerald-600 px-8 text-sm font-semibold text-white" @click="cerrar">
                                         Listo
@@ -948,28 +1069,28 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                             </div>
                             <div v-if="totales.gravado > 0" class="flex justify-between">
                                 <dt class="text-[#64748B] dark:text-neutral-400">Op. gravada</dt>
-                                <dd class="font-medium tabular-nums">{{ soles(totales.gravado) }}</dd>
+                                <dd class="font-medium tabular-nums">{{ dinero(totales.gravado) }}</dd>
                             </div>
                             <div v-if="totales.exonerado > 0" class="flex justify-between">
                                 <dt class="text-[#64748B] dark:text-neutral-400">Op. exonerada</dt>
-                                <dd class="font-medium tabular-nums">{{ soles(totales.exonerado) }}</dd>
+                                <dd class="font-medium tabular-nums">{{ dinero(totales.exonerado) }}</dd>
                             </div>
                             <div v-if="totales.inafecto > 0" class="flex justify-between">
                                 <dt class="text-[#64748B] dark:text-neutral-400">Op. inafecta</dt>
-                                <dd class="font-medium tabular-nums">{{ soles(totales.inafecto) }}</dd>
+                                <dd class="font-medium tabular-nums">{{ dinero(totales.inafecto) }}</dd>
                             </div>
                             <div v-if="totales.gravado > 0" class="flex justify-between">
                                 <dt class="text-[#64748B] dark:text-neutral-400">IGV (18%)</dt>
-                                <dd class="font-medium tabular-nums">{{ soles(totales.igv) }}</dd>
+                                <dd class="font-medium tabular-nums">{{ dinero(totales.igv) }}</dd>
                             </div>
                             <div v-if="totales.descuentos > 0" class="flex justify-between text-amber-700 dark:text-amber-400">
                                 <dt>Descuentos incluidos</dt>
-                                <dd class="font-medium tabular-nums">−{{ soles(totales.descuentos) }}</dd>
+                                <dd class="font-medium tabular-nums">−{{ dinero(totales.descuentos) }}</dd>
                             </div>
                         </dl>
                         <div class="mt-4 flex items-baseline justify-between border-t border-[#E2E8F0] pt-4 dark:border-neutral-800">
                             <span class="text-base font-semibold">Total</span>
-                            <span class="text-2xl font-bold tracking-tight tabular-nums">{{ soles(totales.total) }}</span>
+                            <span class="text-2xl font-bold tracking-tight tabular-nums">{{ dinero(totales.total) }}</span>
                         </div>
 
                         <div class="mt-4 space-y-2 rounded-xl bg-slate-50 p-3 text-xs text-[#475569] dark:bg-neutral-950/60 dark:text-neutral-300">

@@ -12,6 +12,22 @@ class ComprobanteDetalle extends Model
 {
     use HasUuids;
 
+    /**
+     * Total de la línea en soles, para consultas con join a comprobantes (SUM por producto, categoría, vendedor...).
+     *
+     * Regla única de conversión: cada COMPROBANTE vale ROUND(total * tipo_cambio, 2) (Comprobante::SQL_TOTAL_SOLES).
+     * Para que la suma de las líneas de un comprobante dé exactamente ese importe, cada línea se convierte y se
+     * redondea al céntimo, y la última línea del comprobante (la de mayor id) absorbe el céntimo de diferencia.
+     * Así un reporte por producto suma lo mismo que el Dashboard o el "Detalle de ventas".
+     *
+     * En soles (tipo de cambio 1) es comprobante_detalles.total tal cual, sin subconsultas.
+     */
+    public const SQL_TOTAL_SOLES = '(CASE WHEN comprobantes.tipo_cambio = 1 THEN comprobante_detalles.total ELSE'
+        .' ROUND(comprobante_detalles.total * comprobantes.tipo_cambio, 2)'
+        .' + (CASE WHEN NOT EXISTS (SELECT 1 FROM comprobante_detalles dx WHERE dx.comprobante_id = comprobante_detalles.comprobante_id AND dx.id > comprobante_detalles.id)'
+        .' THEN (SELECT ROUND(SUM(dx.total) * comprobantes.tipo_cambio, 2) - SUM(ROUND(dx.total * comprobantes.tipo_cambio, 2)) FROM comprobante_detalles dx WHERE dx.comprobante_id = comprobante_detalles.comprobante_id)'
+        .' ELSE 0 END) END)';
+
     protected $table = 'comprobante_detalles';
 
     public $timestamps = false;

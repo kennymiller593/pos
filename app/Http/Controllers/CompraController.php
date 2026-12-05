@@ -251,7 +251,7 @@ class CompraController extends Controller
             'fecha_vencimiento' => ['nullable', 'date', 'after_or_equal:fecha'],
             // al contado: si se pagó con dinero de la caja abierta, con qué medio
             'pagar_desde_caja' => ['sometimes', 'boolean'],
-            'medio_pago_codigo' => [Rule::requiredIf(fn () => ! $request->boolean('es_credito') && $request->boolean('pagar_desde_caja')), 'nullable', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'medio_pago_codigo' => [Rule::requiredIf(fn () => ! $request->boolean('es_credito') && $request->boolean('pagar_desde_caja')), 'nullable', MedioPago::reglaElegible()],
             'referencia_pago' => ['nullable', 'string', 'max:100'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.presentacion_id' => ['required', 'uuid'],

@@ -100,6 +100,7 @@ class SunatService
         $totalInafecto = (float) $comprobante->total_inafecto;
         $totalIgv = (float) $comprobante->total_igv;
         $total = (float) $comprobante->total;
+        $moneda = $comprobante->monedaCodigo();
 
         $invoice = (new Invoice)
             ->setUblVersion('2.1')
@@ -108,7 +109,7 @@ class SunatService
             ->setSerie($comprobante->serie)
             ->setCorrelativo((string) $comprobante->correlativo)
             ->setFechaEmision($emision)
-            ->setTipoMoneda(trim((string) $comprobante->moneda) ?: 'PEN')
+            ->setTipoMoneda($comprobante->monedaCodigo())
             ->setCompany($this->companyDe($comprobante))
             ->setClient($this->clienteDe($comprobante))
             ->setMtoOperGravadas($totalGravado)
@@ -125,11 +126,12 @@ class SunatService
 
             // lo pagado a cuenta en la propia venta no va en la cuota: SUNAT solo espera el saldo fiado
             $comprobante->loadMissing('cuentaPorCobrar.cobros');
-            $pendiente = round($total - (float) ($comprobante->cuentaPorCobrar?->abonoInicial()?->monto ?? 0), 2);
+            // (montoDocumento: en dólares el abono se descuenta en dólares, no por su equivalente en soles)
+            $pendiente = round($total - (float) ($comprobante->cuentaPorCobrar?->abonoInicial()?->montoDocumento() ?? 0), 2);
 
             $invoice->setFormaPago(new FormaPagoCredito($pendiente))
                 ->setCuotas([(new Cuota)
-                    ->setMoneda('PEN')
+                    ->setMoneda($moneda)
                     ->setMonto($pendiente)
                     ->setFechaPago(Carbon::parse($vencimiento->format('Y-m-d'), 'America/Lima'))]);
         } else {
@@ -138,7 +140,7 @@ class SunatService
 
         return $invoice
             ->setDetails($this->detallesUbl($comprobante))
-            ->setLegends([(new Legend)->setCode('1000')->setValue('SON '.NumeroALetras::enSoles($total))]);
+            ->setLegends([(new Legend)->setCode('1000')->setValue('SON '.NumeroALetras::enMoneda($total, $comprobante->monedaCodigo()))]);
     }
 
     /** Arma la nota de crédito UBL (tipo 07) que modifica una boleta o factura. */
@@ -164,7 +166,7 @@ class SunatService
             ->setSerie($comprobante->serie)
             ->setCorrelativo((string) $comprobante->correlativo)
             ->setFechaEmision($emision)
-            ->setTipoMoneda(trim((string) $comprobante->moneda) ?: 'PEN')
+            ->setTipoMoneda($comprobante->monedaCodigo())
             ->setTipDocAfectado($referencia->tipo_comprobante_codigo)
             ->setNumDocfectado("{$referencia->serie}-{$referencia->correlativo}")
             ->setCodMotivo(trim((string) $comprobante->motivo_nota))
@@ -180,7 +182,7 @@ class SunatService
             ->setSubTotal($total)
             ->setMtoImpVenta($total)
             ->setDetails($this->detallesUbl($comprobante))
-            ->setLegends([(new Legend)->setCode('1000')->setValue('SON '.NumeroALetras::enSoles($total))]);
+            ->setLegends([(new Legend)->setCode('1000')->setValue('SON '.NumeroALetras::enMoneda($total, $comprobante->monedaCodigo()))]);
     }
 
     /** @return SaleDetail[] */
@@ -396,7 +398,7 @@ class SunatService
             ->setCorrelativo(str_pad((string) $correlativo, 3, '0', STR_PAD_LEFT))
             ->setFecGeneracion(Carbon::parse($comprobante->fecha_emision->format('Y-m-d'), 'America/Lima'))
             ->setFecResumen(now())
-            ->setMoneda('PEN')
+            ->setMoneda($comprobante->monedaCodigo())
             ->setCompany($this->companyDe($comprobante))
             ->setDetails([(new SummaryDetail)
                 ->setTipoDoc($comprobante->tipo_comprobante_codigo)

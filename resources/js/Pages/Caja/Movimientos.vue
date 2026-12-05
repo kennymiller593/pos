@@ -4,6 +4,7 @@ import { Link, router } from '@inertiajs/vue3'
 import { ArrowLeft, Lock, Wallet } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import ListaMovimientos from '@/Components/Caja/ListaMovimientos.vue'
+import { esDolares, formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     entradas: { type: Array, default: () => [] },
@@ -189,10 +190,24 @@ const claseBotonSec =
                             </thead>
                             <tbody class="divide-y divide-stone-100 dark:divide-neutral-800">
                                 <tr v-for="m in turno.medios" :key="m.codigo">
-                                    <td class="py-1.5 pr-2 font-medium">{{ m.nombre }}</td>
-                                    <td class="px-2 py-1.5 text-right whitespace-nowrap tabular-nums" :class="entroMedio(m) ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-300 dark:text-neutral-600'">{{ entroMedio(m) ? soles(entroMedio(m)) : '—' }}</td>
-                                    <td class="px-2 py-1.5 text-right whitespace-nowrap tabular-nums" :class="salioMedio(m) ? 'text-red-600 dark:text-red-400' : 'text-neutral-300 dark:text-neutral-600'">{{ salioMedio(m) ? soles(salioMedio(m)) : '—' }}</td>
-                                    <td class="py-1.5 pl-2 text-right font-semibold whitespace-nowrap tabular-nums">{{ soles(m.esperado) }}</td>
+                                    <td class="py-1.5 pr-2 font-medium">
+                                        {{ m.nombre }}
+                                        <!-- medio en dólares: lo que hay en dólares, bajo el nombre -->
+                                        <span v-if="esDolares(m.moneda) && m.origen != null" class="block text-xs font-normal text-neutral-500 dark:text-neutral-400" :data-medio-usd-linea="m.codigo">
+                                            {{ formatoMoneda(m.origen, 'USD', { miles: true }) }} en dólares
+                                        </span>
+                                    </td>
+                                    <!-- en un medio en dólares, lo que entró y salió son equivalentes en soles: van con ≈ y en gris -->
+                                    <td class="px-2 py-1.5 text-right whitespace-nowrap tabular-nums" :class="!entroMedio(m) ? 'text-neutral-300 dark:text-neutral-600' : esDolares(m.moneda) ? 'text-neutral-500 dark:text-neutral-400' : 'text-emerald-600 dark:text-emerald-400'">{{ entroMedio(m) ? `${esDolares(m.moneda) ? '≈ ' : ''}${soles(entroMedio(m))}` : '—' }}</td>
+                                    <td class="px-2 py-1.5 text-right whitespace-nowrap tabular-nums" :class="!salioMedio(m) ? 'text-neutral-300 dark:text-neutral-600' : esDolares(m.moneda) ? 'text-neutral-500 dark:text-neutral-400' : 'text-red-600 dark:text-red-400'">{{ salioMedio(m) ? `${esDolares(m.moneda) ? '≈ ' : ''}${soles(salioMedio(m))}` : '—' }}</td>
+                                    <td class="py-1.5 pl-2 text-right font-semibold whitespace-nowrap tabular-nums">
+                                        <!-- medio en dólares: su fila es el equivalente en soles de lo cobrado en dólares -->
+                                        <template v-if="esDolares(m.moneda)">
+                                            <span v-if="m.origen != null" :data-medio-usd="m.codigo">{{ formatoMoneda(m.origen, 'USD', { miles: true }) }} <span class="text-xs font-normal text-neutral-500 dark:text-neutral-400">(≈ {{ soles(m.esperado) }})</span></span>
+                                            <span v-else :data-medio-usd="m.codigo">≈ {{ soles(m.esperado) }}</span>
+                                        </template>
+                                        <template v-else>{{ soles(m.esperado) }}</template>
+                                    </td>
                                 </tr>
                             </tbody>
                         </table>

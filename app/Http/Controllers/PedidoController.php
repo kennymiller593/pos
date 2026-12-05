@@ -133,7 +133,7 @@ class PedidoController extends Controller
 
         $datos = $request->validate([
             'monto' => ['required', 'numeric', 'gt:0'],
-            'medio_pago_codigo' => ['required', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'medio_pago_codigo' => ['required', MedioPago::reglaElegible()],
             'referencia' => ['nullable', 'string', 'max:100'],
         ], [
             'monto.required' => 'Ingresa el monto del adelanto.',
@@ -173,7 +173,7 @@ class PedidoController extends Controller
         $datos = $request->validate([
             'motivo' => ['required', 'string', 'max:250'],
             'devolver_adelanto' => ['required', 'boolean'],
-            'medio_devolucion' => ['nullable', Rule::exists('medios_pago', 'codigo')->whereNotIn('codigo', MedioPago::INTERNOS)],
+            'medio_devolucion' => ['nullable', MedioPago::reglaElegible()],
         ], [
             'motivo.required' => 'Indica por qué se anula el pedido.',
         ]);

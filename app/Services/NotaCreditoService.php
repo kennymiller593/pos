@@ -11,6 +11,7 @@ use App\Models\MedioPago;
 use App\Models\MovimientoCaja;
 use App\Models\SerieCorrelativo;
 use App\Models\Usuario;
+use App\Support\Moneda;
 use Illuminate\Support\Facades\DB;
 
 class NotaCreditoService
@@ -62,9 +63,14 @@ class NotaCreditoService
             ? $this->lineasParciales($original, $datos['items'] ?? [])
             : $this->lineasTotales($original);
 
-
         $totales = $this->totalizar($lineas);
         $montoNota = $totales['total'];
+
+        // la nota va en la moneda y con el tipo de cambio del comprobante que modifica
+        $moneda = $original->monedaCodigo();
+        $enDolares = $moneda === Moneda::USD;
+        $tipoCambio = $enDolares ? (float) $original->tipo_cambio : 1.0;
+        $simbolo = Moneda::simbolo($moneda);
 
         // lo acreditado (esta nota + las anteriores) no puede superar el total original
         $yaAcreditado = (float) Comprobante::query()
@@ -75,7 +81,7 @@ class NotaCreditoService
         if ($yaAcreditado + $montoNota > (float) $original->total + 0.01) {
             $disponible = number_format((float) $original->total - $yaAcreditado, 2);
 
-            throw new ErrorDeNegocio("Con esta nota se acreditaría más que el comprobante original (disponible: S/ {$disponible}).");
+            throw new ErrorDeNegocio("Con esta nota se acreditaría más que el comprobante original (disponible: {$simbolo} {$disponible}).");
         }
 
         // el dinero: primero se descuenta de la deuda pendiente; lo demas sale de caja
@@ -93,12 +99,19 @@ class NotaCreditoService
         $apertura = null;
 
         if ($aDevolver > 0) {
+            // lo cobrado en dólares se devuelve en dólares (y lo cobrado en soles, en soles)
+            if (Moneda::normalizar(MedioPago::whereKey($medio)->value('moneda')) !== $moneda) {
+                throw new ErrorDeNegocio($enDolares
+                    ? 'Este comprobante es en dólares: la devolución sale por un medio de pago en dólares.'
+                    : 'Este comprobante es en soles: la devolución sale por un medio de pago en soles.');
+            }
+
             $apertura = $this->caja->aperturaDe($usuario);
 
             if (! $apertura) {
                 $monto = number_format($aDevolver, 2);
 
-                throw new ErrorDeNegocio("Para devolver S/ {$monto} al cliente necesitas tener una caja abierta.");
+                throw new ErrorDeNegocio("Para devolver {$simbolo} {$monto} al cliente necesitas tener una caja abierta.");
             }
 
             if ($medio === 'efectivo') {
@@ -112,9 +125,24 @@ class NotaCreditoService
                     ));
                 }
             }
+
+            // los dólares en efectivo se guardan aparte de los soles: solo se devuelve lo que hay en dólares
+            // (lo que entró menos lo que salió por ese medio en el turno), no su equivalente del cajón en soles
+            if ($medio === 'efectivo_usd') {
+                $fila = collect($this->caja->resumenPorMedio($apertura))->firstWhere('codigo', 'efectivo_usd');
+                $disponible = max(0, (float) ($fila['origen'] ?? 0));
+
+                if ($aDevolver > $disponible + 0.001) {
+                    throw new ErrorDeNegocio(sprintf(
+                        'No hay suficientes dólares en efectivo en caja para devolver US$ %s (disponible: US$ %s). Devuelve por otro medio de pago en dólares.',
+                        number_format($aDevolver, 2),
+                        number_format($disponible, 2),
+                    ));
+                }
+            }
         }
 
-        return DB::transaction(function () use ($original, $usuario, $motivo, $lineas, $totales, $montoNota, $cuenta, $reduccionDeuda, $aDevolver, $apertura, $medio, $referencia) {
+        return DB::transaction(function () use ($original, $usuario, $motivo, $lineas, $totales, $montoNota, $cuenta, $reduccionDeuda, $aDevolver, $apertura, $medio, $referencia, $moneda, $enDolares, $tipoCambio) {
             // con el original bloqueado se recalcula el tope: dos notas simultaneas no pueden acreditar de mas
             $bloqueado = Comprobante::lockForUpdate()->find($original->id);
             $acreditadoAhora = (float) Comprobante::query()
@@ -140,8 +168,8 @@ class NotaCreditoService
                 'correlativo' => $serie->correlativo,
                 'fecha_emision' => now()->toDateString(),
                 'hora_emision' => now()->toTimeString(),
-                'moneda' => 'PEN',
-                'tipo_cambio' => 1,
+                'moneda' => $moneda,
+                'tipo_cambio' => $tipoCambio,
                 'cliente_tipo_doc' => $original->cliente_tipo_doc,
                 'cliente_numero_doc' => $original->cliente_numero_doc,
                 'cliente_nombre' => $original->cliente_nombre,
@@ -198,7 +226,11 @@ class NotaCreditoService
                     'usuario_id' => $usuario->id,
                     'tipo' => 'egreso',
                     'concepto' => "Devolución por nota de crédito {$numeroNota} ({$numeroOriginal})",
-                    'monto' => $aDevolver,
+                    // a caja siempre en soles; en dólares se guarda además lo devuelto en dólares, al tipo de cambio
+                    // del comprobante (la nota revierte la venta al mismo cambio con que entró)
+                    ...($enDolares
+                        ? ['monto' => Moneda::enSoles($aDevolver, $tipoCambio), 'moneda' => $moneda, 'monto_origen' => $aDevolver, 'tipo_cambio' => $tipoCambio]
+                        : ['monto' => $aDevolver]),
                     'medio_pago_codigo' => $medio,
                     'referencia' => $referencia,
                 ]);
@@ -215,6 +247,7 @@ class NotaCreditoService
                 'devuelto' => $aDevolver,
                 'medio' => $aDevolver > 0 ? $medio : null,
                 'reduccion_deuda' => $reduccionDeuda,
+                ...($enDolares ? ['moneda' => $moneda, 'tipo_cambio' => $tipoCambio] : []),
             ]);
 
             return $nota;
@@ -223,7 +256,7 @@ class NotaCreditoService
 
     // ---------------------------------------------------------------
 
-    /** Medio con el que se cobro la venta (el de mayor importe si hubo varios); efectivo si fue al credito. */
+    /** Medio con el que se cobro la venta (el de mayor importe si hubo varios); efectivo (de su moneda) si fue al credito. */
     private function medioDeLaVenta(Comprobante $original): string
     {
         // una devolución no se "paga" con el adelanto de un pedido: ese medio es interno
@@ -232,7 +265,7 @@ class NotaCreditoService
             ->selectRaw('medio_pago_codigo, SUM(monto) as total')
             ->groupBy('medio_pago_codigo')
             ->orderByDesc('total')
-            ->value('medio_pago_codigo') ?? 'efectivo');
+            ->value('medio_pago_codigo') ?? ($original->esDolares() ? 'efectivo_usd' : 'efectivo'));
     }
 
     /** Nota total: replica todas las líneas del comprobante original. */

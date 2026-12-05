@@ -8,10 +8,12 @@ use App\Models\Cliente;
 use App\Models\Comprobante;
 use App\Models\Cotizacion;
 use App\Models\Usuario;
+use App\Support\Moneda;
 use App\Support\NumeroALetras;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Barryvdh\Snappy\PdfWrapper;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
  * Cotizaciones: se calculan con las mismas reglas de la venta (precio de lista o mayorista,
@@ -19,13 +21,19 @@ use Illuminate\Support\Facades\DB;
  */
 class CotizacionService
 {
-    public function __construct(private readonly VentaService $ventas) {}
+    public function __construct(
+        private readonly VentaService $ventas,
+        private readonly TipoCambioService $tipoCambio,
+    ) {}
 
     /**
      * Crea una cotización o reemplaza el contenido de una pendiente.
      *
      * $datos ya validados: cliente_id?, fecha_emision, valida_hasta, tiempo_entrega?, direccion_envio?,
-     * es_credito, observaciones?, items[{presentacion_id, cantidad, precio_unitario?, descuento?}]
+     * es_credito, observaciones?, items[{presentacion_id, cantidad, precio_unitario?, descuento?}],
+     * moneda? (PEN por defecto; USD solo si la empresa lo activó: cada item trae su precio en dólares) y
+     * tipo_cambio_manual? (referencial, solo si hoy no hay tipo de cambio oficial) y tipo_cambio_visto? (el que
+     * mostró la pantalla: si el oficial de hoy es otro, se rechaza para que se revisen los precios).
      *
      * @throws ErrorDeNegocio
      */
@@ -45,11 +53,38 @@ class CotizacionService
             }
         }
 
-        [$lineas, $totales] = $this->ventas->calcularLineas($empresaId, $datos['items'], $usuario->empresa->esRus());
+        // moneda: soles salvo que la empresa cotice en dólares. El tipo de cambio de la cotización es solo
+        // referencial (el del día en que se guardó): al vender se toma de nuevo el del día de la venta
+        // (si al editar no llega la moneda, se conserva la que ya tenía: sus precios están en esa moneda)
+        $moneda = Moneda::normalizar($datos['moneda'] ?? $cotizacion?->moneda);
+        $tipoCambio = 1.0;
 
-        return DB::transaction(function () use ($usuario, $empresaId, $sucursalId, $datos, $cotizacion, $cliente, $lineas, $totales) {
+        if ($moneda === Moneda::USD) {
+            if (! $usuario->empresa->moneda_usd_activo) {
+                throw new ErrorDeNegocio('Tu empresa no tiene activada la venta en dólares. Actívala en Empresa o cotiza en soles.');
+            }
+
+            $manual = filled($datos['tipo_cambio_manual'] ?? null) ? (float) $datos['tipo_cambio_manual'] : null;
+            $visto = filled($datos['tipo_cambio_visto'] ?? null) ? (float) $datos['tipo_cambio_visto'] : null;
+            // (se consulta aquí, antes de la transacción que guarda la cotización)
+            $oficial = $this->tipoCambio->delDia();
+            // los precios en dólares se calcularon con el tipo de cambio que mostró la pantalla: si el de hoy ya es otro, se avisa
+            if ($oficial !== null) {
+                $this->tipoCambio->exigirElVisto($oficial, $visto);
+            }
+            $tipoCambio = $oficial
+                ?? ($manual !== null && $manual >= TipoCambioService::MINIMO && $manual <= TipoCambioService::MAXIMO ? round($manual, 4) : null)
+                // sin oficial ni manual se conserva el que ya tenía; 1 = sin tipo de cambio referencial
+                ?? ($cotizacion && $cotizacion->monedaCodigo() === Moneda::USD ? (float) $cotizacion->tipo_cambio : 1.0);
+        }
+
+        [$lineas, $totales] = $this->ventas->calcularLineas($empresaId, $datos['items'], $usuario->empresa->esRus(), $moneda, $tipoCambio);
+
+        return DB::transaction(function () use ($usuario, $empresaId, $sucursalId, $datos, $cotizacion, $cliente, $lineas, $totales, $moneda, $tipoCambio) {
             $cabecera = [
                 'cliente_id' => $cliente?->id,
+                'moneda' => $moneda,
+                'tipo_cambio' => $tipoCambio,
                 'fecha_emision' => $datos['fecha_emision'],
                 'valida_hasta' => $datos['valida_hasta'],
                 'tiempo_entrega' => $datos['tiempo_entrega'] ?? null,
@@ -131,7 +166,7 @@ class CotizacionService
      */
     public function paraVender(string $empresaId, ?string $id): ?Cotizacion
     {
-        if (! $id || ! \Illuminate\Support\Str::isUuid($id)) {
+        if (! $id || ! Str::isUuid($id)) {
             return null;
         }
 
@@ -171,7 +206,11 @@ class CotizacionService
             'cotizacion' => $cotizacion,
             'empresa' => $cotizacion->empresa,
             'logo' => $cotizacion->empresa->logoParaPdf(),
-            'letras' => NumeroALetras::enSoles((float) $cotizacion->total),
+            'letras' => NumeroALetras::enMoneda((float) $cotizacion->total, $cotizacion->monedaCodigo()),
+            // moneda del documento para la plantilla: código, símbolo (S/ o US$) y tipo de cambio referencial
+            'moneda' => $cotizacion->monedaCodigo(),
+            'simbolo' => Moneda::simbolo($cotizacion->moneda),
+            'tipoCambio' => (float) $cotizacion->tipo_cambio,
         ])
             ->setOption('page-size', 'A4')
             ->setOption('margin-top', '12')

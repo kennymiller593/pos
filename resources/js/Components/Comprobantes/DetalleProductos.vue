@@ -2,6 +2,7 @@
 // Ventana con los productos de una venta (lo que se compró). La usan Comprobantes y Cuentas por cobrar.
 // El slot por defecto es el pie (pagos, SUNAT, acciones...).
 import { X } from '@lucide/vue'
+import { formatoMoneda } from '@/utils/moneda'
 
 const props = defineProps({
     titulo: { type: String, required: true },
@@ -11,10 +12,12 @@ const props = defineProps({
     // código de unidad -> nombre (NIU -> Unidad)
     unidades: { type: Object, default: () => ({}) },
     cargando: { type: Boolean, default: false },
+    // moneda del comprobante: precios y total van en ella (S/ o US$)
+    moneda: { type: String, default: 'PEN' },
 })
 const emit = defineEmits(['cerrar'])
 
-const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
+const soles = (n) => formatoMoneda(n, props.moneda)
 const nombreUnidad = (codigo) => props.unidades[(codigo ?? '').trim()] ?? (codigo ?? '').trim()
 const cantidadTexto = (n) => Number(n ?? 0).toLocaleString('es-PE', { maximumFractionDigits: 3 })
 </script>

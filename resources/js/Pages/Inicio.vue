@@ -27,6 +27,7 @@ import {
     Wallet,
 } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import { formatoMoneda } from '@/utils/moneda'
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend)
 
@@ -491,7 +492,7 @@ const valorComparado = (fila, valor) => (fila.formato === 'soles' ? soles(valor)
                             </p>
                         </div>
                         <p class="shrink-0 font-semibold" :class="v.estado === 'anulado' ? 'text-[#64748B] line-through dark:text-neutral-500' : ''">
-                            {{ soles(v.total) }}
+                            {{ formatoMoneda(v.total, v.moneda, { miles: true }) }}
                         </p>
                     </div>
                 </div>

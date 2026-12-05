@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\CompraDetalle;
 use App\Models\ComprobanteDetalle;
 use App\Models\Producto;
+use App\Support\Moneda;
 
 /**
  * Las últimas compras y ventas de un producto, para consultarlas rápido desde Productos o el POS.
@@ -86,6 +87,7 @@ class HistorialProductoService
                 'comprobantes.correlativo',
                 'comprobantes.cliente_nombre',
                 'comprobantes.estado',
+                'comprobantes.moneda',
                 'sucursales.nombre as sucursal',
                 'producto_presentaciones.nombre as presentacion',
             ])
@@ -102,6 +104,8 @@ class HistorialProductoService
                 'cantidad' => (float) $fila->cantidad,
                 'precio_unitario' => (float) $fila->precio_unitario,
                 'total' => (float) $fila->total,
+                // precio y total van en la moneda del comprobante (PEN o USD)
+                'moneda' => Moneda::normalizar($fila->moneda),
             ])
             ->values()
             ->all();

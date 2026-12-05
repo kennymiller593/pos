@@ -37,6 +37,8 @@ class EmpresaController extends Controller
                 'variantes_activo' => (bool) $empresa->variantes_activo,
                 'series_activo' => (bool) $empresa->series_activo,
                 'canal_venta_activo' => (bool) $empresa->canal_venta_activo,
+                // opción: cotizar y vender también en dólares
+                'moneda_usd_activo' => (bool) $empresa->moneda_usd_activo,
                 // para el acceso a la facturación electrónica (se configura en su propia pantalla)
                 'facturacion_electronica' => (bool) $empresa->facturacion_electronica,
                 'entorno_sunat' => $empresa->entorno_sunat,
@@ -146,6 +148,7 @@ class EmpresaController extends Controller
             'variantes_activo' => ['nullable', 'boolean'],
             'series_activo' => ['nullable', 'boolean'],
             'canal_venta_activo' => ['nullable', 'boolean'],
+            'moneda_usd_activo' => ['nullable', 'boolean'],
         ], [
             'pie_cotizacion.max' => 'El texto al pie de la cotización no debe pasar de 1000 caracteres.',
             'razon_social.required' => 'Ingresa la razón social.',
@@ -171,6 +174,12 @@ class EmpresaController extends Controller
         $datos['variantes_activo'] = $request->boolean('variantes_activo');
         $datos['series_activo'] = $request->boolean('series_activo');
         $datos['canal_venta_activo'] = $request->boolean('canal_venta_activo');
+        // solo cambia si el formulario lo envía: una pantalla que aún no conoce la opción no la apaga
+        if ($request->has('moneda_usd_activo')) {
+            $datos['moneda_usd_activo'] = $request->boolean('moneda_usd_activo');
+        } else {
+            unset($datos['moneda_usd_activo']);
+        }
 
         $empresa->update($datos);
 

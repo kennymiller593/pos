@@ -56,6 +56,13 @@
     @endif
 </head>
 <body>
+    {{-- moneda del documento: S/ (por defecto) o US$; en soles todo sale igual que siempre --}}
+    @php
+        $simbolo = $simbolo ?? \App\Support\Moneda::simbolo($comprobante->moneda);
+        $enDolares = \App\Support\Moneda::esDolares($comprobante->moneda);
+        // "Efectivo US$ US$ 100.00" se lee mal: en dólares el nombre del medio va sin su "US$"
+        $nombreMedio = fn ($medio, $codigo) => $enDolares ? trim(str_replace('US$', '', (string) ($medio?->nombre ?? $codigo))) : ($medio?->nombre ?? $codigo);
+    @endphp
     {{-- Encabezado --}}
     <div class="centro">
         @if ($logo)
@@ -135,22 +142,28 @@
     {{-- Totales --}}
     <div class="totales">
         @if ((float) $comprobante->total_descuentos > 0)
-            <div class="fila"><span class="izq">DESCUENTOS</span><span class="der">-S/ {{ number_format($comprobante->total_descuentos, 2) }}</span></div>
+            <div class="fila"><span class="izq">DESCUENTOS</span><span class="der">-{{ $simbolo }} {{ number_format($comprobante->total_descuentos, 2) }}</span></div>
         @endif
         @if ((float) $comprobante->total_gravado > 0)
-            <div class="fila"><span class="izq">OP. GRAVADA</span><span class="der">S/ {{ number_format($comprobante->total_gravado, 2) }}</span></div>
-            <div class="fila"><span class="izq">IGV (18%)</span><span class="der">S/ {{ number_format($comprobante->total_igv, 2) }}</span></div>
+            <div class="fila"><span class="izq">OP. GRAVADA</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total_gravado, 2) }}</span></div>
+            <div class="fila"><span class="izq">IGV (18%)</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total_igv, 2) }}</span></div>
         @endif
         @if ((float) $comprobante->total_exonerado > 0)
-            <div class="fila"><span class="izq">OP. EXONERADA</span><span class="der">S/ {{ number_format($comprobante->total_exonerado, 2) }}</span></div>
+            <div class="fila"><span class="izq">OP. EXONERADA</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total_exonerado, 2) }}</span></div>
         @endif
         @if ((float) $comprobante->total_inafecto > 0)
-            <div class="fila"><span class="izq">OP. INAFECTA</span><span class="der">S/ {{ number_format($comprobante->total_inafecto, 2) }}</span></div>
+            <div class="fila"><span class="izq">OP. INAFECTA</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total_inafecto, 2) }}</span></div>
         @endif
-        <div class="fila total-final"><span class="izq">TOTAL</span><span class="der">S/ {{ number_format($comprobante->total, 2) }}</span></div>
+        <div class="fila total-final"><span class="izq">TOTAL</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total, 2) }}</span></div>
         <div style="margin-top: 4px; font-size: 9px; font-weight: bold; line-height: 1.3;">
-            SON: {{ \App\Support\NumeroALetras::enSoles((float) $comprobante->total) }}
+            SON: {{ \App\Support\NumeroALetras::enMoneda((float) $comprobante->total, $enDolares ? 'USD' : 'PEN') }}
         </div>
+        @if ($enDolares)
+            <div style="margin-top: 3px; font-size: 9px; line-height: 1.3;">
+                TIPO DE MONEDA: DÓLARES AMERICANOS<br>
+                TIPO DE CAMBIO: S/ {{ number_format((float) $comprobante->tipo_cambio, 3) }}
+            </div>
+        @endif
     </div>
 
     {{-- Pagos --}}
@@ -163,12 +176,12 @@
             @if (!empty($abono))
                 {{-- lo que el cliente dejo a cuenta en el momento y lo que le queda por pagar --}}
                 <div class="fila" style="margin-top: 3px;">
-                    <span class="izq">A CUENTA ({{ $abono->medioPago?->nombre ?? $abono->medio_pago_codigo }})</span>
-                    <span class="der">S/ {{ number_format($abono->monto, 2) }}</span>
+                    <span class="izq">A CUENTA ({{ $nombreMedio($abono->medioPago, $abono->medio_pago_codigo) }})</span>
+                    <span class="der">{{ $simbolo }} {{ number_format($abono->montoDocumento(), 2) }}</span>
                 </div>
                 <div class="fila negrita">
                     <span class="izq">SALDO</span>
-                    <span class="der">S/ {{ number_format((float) $comprobante->total - (float) $abono->monto, 2) }}</span>
+                    <span class="der">{{ $simbolo }} {{ number_format((float) $comprobante->total - $abono->montoDocumento(), 2) }}</span>
                 </div>
             @endif
         </div>
@@ -176,8 +189,8 @@
         <div class="separador"></div>
         @foreach ($comprobante->pagos as $pago)
             <div class="fila">
-                <span class="izq">{{ $pago->medioPago?->nombre ?? $pago->medio_pago_codigo }}</span>
-                <span class="der">S/ {{ number_format($pago->monto, 2) }}</span>
+                <span class="izq">{{ $nombreMedio($pago->medioPago, $pago->medio_pago_codigo) }}</span>
+                <span class="der">{{ $simbolo }} {{ number_format($pago->montoDocumento(), 2) }}</span>
             </div>
         @endforeach
     @endif

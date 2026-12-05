@@ -38,7 +38,7 @@
                                 </tr>
                                 <tr>
                                     <td style="color:#737373; padding:4px 0; font-weight:700;">Total</td>
-                                    <td align="right" style="padding:4px 0; font-weight:700;">S/ {{ number_format((float) $cotizacion->total, 2) }}</td>
+                                    <td align="right" style="padding:4px 0; font-weight:700;">{{ \App\Support\Moneda::simbolo($cotizacion->moneda) }} {{ number_format((float) $cotizacion->total, 2) }}</td>
                                 </tr>
                             </table>
                         </td>

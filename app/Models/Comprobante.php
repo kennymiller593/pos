@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\Moneda;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -12,12 +13,27 @@ class Comprobante extends Model
 {
     use HasUuids;
 
-    /** Expresión SQL del total con signo: las notas de crédito restan. */
-    public const SQL_TOTAL_NETO = "CASE WHEN tipo_comprobante_codigo = '07' THEN -total ELSE total END";
+    /**
+     * Expresión SQL del total con signo y EN SOLES: las notas de crédito restan y lo emitido en dólares
+     * se convierte con el tipo de cambio del comprobante (en soles es 1: da lo mismo que antes).
+     * Solo para consultas sobre comprobantes sin join (las columnas van sin tabla); con join, multiplicar por SQL_TC.
+     */
+    public const SQL_TOTAL_NETO = "ROUND((CASE WHEN tipo_comprobante_codigo = '07' THEN -total ELSE total END) * tipo_cambio, 2)";
+
+    /** Tipo de cambio del comprobante, calificado: multiplica importes de comprobantes o de sus detalles para pasarlos a soles. */
+    public const SQL_TC = 'comprobantes.tipo_cambio';
+
+    /**
+     * Total del comprobante en soles, sin signo, para consultas con join (columnas con tabla). Es la regla única de
+     * conversión: se convierte y redondea al céntimo CADA comprobante y después se suma (nunca al revés), igual que
+     * SQL_TOTAL_NETO, Moneda::enSoles() y totalEnSoles(). Las líneas: ComprobanteDetalle::SQL_TOTAL_SOLES.
+     */
+    public const SQL_TOTAL_SOLES = 'ROUND(comprobantes.total * comprobantes.tipo_cambio, 2)';
 
     protected $table = 'comprobantes';
 
     public const CREATED_AT = 'creado_en';
+
     public const UPDATED_AT = null;
 
     protected $fillable = [
@@ -75,6 +91,23 @@ class Comprobante extends Model
             'creado_en' => 'datetime',
             'sunat_respuesta' => 'array',
         ];
+    }
+
+    /** PEN o USD (la columna es CHAR(3): se normaliza). */
+    public function monedaCodigo(): string
+    {
+        return Moneda::normalizar($this->moneda);
+    }
+
+    public function esDolares(): bool
+    {
+        return $this->monedaCodigo() === Moneda::USD;
+    }
+
+    /** Total del comprobante en soles (con el tipo de cambio con que se emitió). */
+    public function totalEnSoles(): float
+    {
+        return Moneda::enSoles($this->total, $this->tipo_cambio);
     }
 
     public function empresa(): BelongsTo
