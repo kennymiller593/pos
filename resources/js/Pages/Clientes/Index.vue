@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { Link, router, useForm } from '@inertiajs/vue3'
+import { Link, router, useForm, usePage } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
 import { Eye, LoaderCircle, Pencil, Plus, Search, Star, Trash2, UserRound, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
@@ -19,6 +19,10 @@ const props = defineProps({
 const { confirmar } = useConfirmar()
 const { puede } = usePermisos()
 const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
+
+// opción de la empresa: retenciones del IGV. Solo entonces se muestra y se envía "Es agente de retención"
+const page = usePage()
+const retencionActiva = computed(() => !!page.props.auth?.user?.empresa?.retencion_activo)
 
 // ---- filtros ----
 const buscar = ref(props.filtros.buscar ?? '')
@@ -39,6 +43,7 @@ const form = useForm({
     telefono: '',
     email: '',
     limite_credito: 0,
+    agente_retencion: false,
 })
 
 function abrir(cliente = null) {
@@ -51,6 +56,7 @@ function abrir(cliente = null) {
     form.telefono = cliente?.telefono ?? ''
     form.email = cliente?.email ?? ''
     form.limite_credito = Number(cliente?.limite_credito ?? 0)
+    form.agente_retencion = !!cliente?.agente_retencion
     modalAbierto.value = true
 }
 
@@ -59,12 +65,14 @@ function guardar() {
         preserveScroll: true,
         onSuccess: () => (modalAbierto.value = false),
     }
-    const transformar = (data) => ({
+    const transformar = ({ agente_retencion, ...data }) => ({
         ...data,
         numero_documento: data.numero_documento || null,
         direccion: data.direccion || null,
         telefono: data.telefono || null,
         email: data.email || null,
+        // solo viaja con la opción de retenciones; un agente de retención siempre tiene RUC
+        ...(retencionActiva.value ? { agente_retencion: data.tipo_documento_codigo === '6' && agente_retencion } : {}),
     })
 
     if (clienteEditar.value) {
@@ -228,6 +236,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     <div>
                                         <Link :href="`/clientes/${c.id}`" class="font-medium hover:text-emerald-700 hover:underline dark:hover:text-emerald-400">{{ c.nombre }}</Link>
                                         <p v-if="c.email" class="text-xs text-neutral-500 dark:text-neutral-400">{{ c.email }}</p>
+                                        <p v-if="retencionActiva && c.agente_retencion" class="text-xs font-medium text-emerald-700 dark:text-emerald-400" data-agente-retencion-marca>Agente de retención</p>
                                     </div>
                                 </div>
                             </td>
@@ -494,6 +503,17 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <template v-else>Solo un administrador puede cambiar el límite de crédito.</template>
                             </p>
                         </div>
+                        <!-- solo con la opción de retenciones y en clientes con RUC -->
+                        <label
+                            v-if="retencionActiva && form.tipo_documento_codigo === '6'"
+                            class="flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 sm:col-span-2 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20"
+                        >
+                            <input v-model="form.agente_retencion" type="checkbox" class="mt-0.5 size-4 shrink-0 rounded accent-emerald-600" data-agente-retencion />
+                            <span class="min-w-0">
+                                <span class="block text-sm font-medium">Es agente de retención</span>
+                                <span class="block text-xs text-neutral-500 dark:text-neutral-400">Márcalo solo si SUNAT lo nombró agente de retención (suelen ser empresas grandes; te lo dice tu contador o el cliente). En facturas de más de S/ 700 te paga el 97 % y el 3 % lo paga a SUNAT a tu nombre.</span>
+                            </span>
+                        </label>
                     </div>
 
                     <div class="mt-5 flex justify-end gap-2">

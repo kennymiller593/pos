@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Link, router, useForm, usePage } from '@inertiajs/vue3'
 import { StorageSerializers, useIntersectionObserver, useMediaQuery, useResizeObserver, useStorage, watchDebounced } from '@vueuse/core'
 import {
+    BadgePercent,
     Banknote,
     CheckCircle2,
     ClipboardList,
@@ -52,6 +53,7 @@ import { useImpresion } from '@/composables/impresion'
 import { useSonido } from '@/composables/sonido'
 import { ayudaDocumento, esSinDocumento } from '@/composables/documentoIdentidad'
 import { enSoles, formatoMoneda } from '@/utils/moneda'
+import { etiquetaDetraccion, gruposDetraccion } from '@/utils/detraccion'
 
 const props = defineProps({
     apertura: { type: Object, default: null },
@@ -75,6 +77,13 @@ const props = defineProps({
     monedaUsd: { type: Boolean, default: false },
     tipoCambio: { type: Number, default: null },
     mediosPagoUsd: { type: Array, default: () => [] },
+    // detracciones en facturas (opción de la empresa): { activo: false } o { activo, cuenta, catalogo, puedeAjustar }
+    detraccion: { type: Object, default: () => ({ activo: false }) },
+    // retenciones del IGV en facturas a agentes de retención (opción de la empresa): { activo: false } o
+    // { activo, porcentaje, minimo, puedeAjustar }
+    retencion: { type: Object, default: () => ({ activo: false }) },
+    // n.º de orden de compra del cliente (opción de la empresa): muestra el campo al cobrar
+    ordenCliente: { type: Boolean, default: false },
 })
 
 const page = usePage()
@@ -258,9 +267,21 @@ const pedidoEnVenta = useStorage(`pos-pedido-${empresaId}`, null, localStorage, 
 // el servidor devuelve la venta ya hecha en vez de repetirla. Cambia cada vez que el carrito queda vacío.
 const nuevaClave = () => crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16))
 const claveVenta = useStorage(`pos-clave-${empresaId}`, nuevaClave())
+// n.º de orden de compra del cliente (opción de la empresa): es de la venta en curso, como el carrito. Sin la
+// opción no se guarda nada en el navegador ni viaja nada al cobrar
+const ordenCompraCliente = props.ordenCliente ? useStorage(`pos-orden-cliente-${empresaId}`, '') : ref('')
+// sin la opción, un número que quedó guardado de cuando estaba activa no debe reaparecer si se vuelve a activar
+if (!props.ordenCliente) {
+    try { localStorage.removeItem(`pos-orden-cliente-${empresaId}`) } catch {}
+}
+// mismo formato que valida el servidor: hasta 20 caracteres, empezando por letra o número
+const ordenClienteLimpia = computed(() => (props.ordenCliente ? String(ordenCompraCliente.value ?? '').trim() : ''))
+const ordenClienteInvalida = computed(() => ordenClienteLimpia.value !== '' && !/^[A-Za-z0-9][A-Za-z0-9 ._/-]{1,19}$/.test(ordenClienteLimpia.value))
 watch(() => carrito.value.length, (n) => {
     if (n !== 0) return
     claveVenta.value = nuevaClave()
+    // el n.º de orden era de la venta que se cobró (o del carrito que se vació): la siguiente empieza sin él
+    if (ordenCompraCliente.value !== '') ordenCompraCliente.value = ''
     // un carrito nuevo empieza en soles: vaciarlo (o quitar su último producto) no deja marcada la venta siguiente en dólares
     moneda.value = 'PEN'
 })
@@ -881,6 +902,8 @@ if (props.cotizacion && props.productos.length) {
     }
 
     clienteSeleccionado.value = cot.cliente
+    // el n.º de orden de compra del cliente llega con la cotización (y se puede cambiar al cobrar)
+    if (props.ordenCliente) ordenCompraCliente.value = cot.orden_compra_cliente ?? ''
     cotizacionEnVenta.value = { id: cot.id, codigo: cot.codigo, vigente: cot.vigente, moneda: moneda.value, ...(cotizadaEnOtraMoneda ? { otraMoneda: true } : {}) }
     if (faltantes.length) {
         avisoCotizacion.value = `No se cargó: ${faltantes.join(', ')} (ya no está activo en tu catálogo).`
@@ -889,6 +912,9 @@ if (props.cotizacion && props.productos.length) {
     // la dirección vuelve a /pos: recargar la página no debe pisar los cambios hechos al carrito
     if (typeof window !== 'undefined') window.history.replaceState(window.history.state, '', '/pos')
 }
+
+// un n.º de orden guardado sin carrito (quedó de otra sesión) no es de ninguna venta: se descarta
+if (props.productos.length && !carrito.value.length && ordenCompraCliente.value !== '') ordenCompraCliente.value = ''
 
 function soltarCotizacion() {
     cotizacionEnVenta.value = null
@@ -909,6 +935,8 @@ if (props.pedido && props.productos.length) {
     const faltantes = []
     carrito.value = []
     cotizacionEnVenta.value = null
+    // el n.º de orden que hubiera quedado de otro carrito no es de este pedido
+    ordenCompraCliente.value = ''
     // un pedido con adelanto se entrega en soles
     moneda.value = 'PEN'
 
@@ -965,6 +993,7 @@ function abrirModalCliente() {
         nombre: '',
         telefono: '',
         limite_credito: '',
+        agente_retencion: false,
     }
     erroresCliente.value = {}
     resultadosCliente.value = []
@@ -1016,6 +1045,8 @@ async function guardarCliente() {
                 nombre: nuevoCliente.value.nombre,
                 telefono: nuevoCliente.value.telefono || null,
                 limite_credito: nuevoCliente.value.limite_credito === '' ? 0 : Number(nuevoCliente.value.limite_credito),
+                // solo con la opción de retenciones; un agente de retención siempre tiene RUC
+                ...(retencionActiva.value ? { agente_retencion: nuevoCliente.value.tipo_documento_codigo === '6' && !!nuevoCliente.value.agente_retencion } : {}),
             }),
         })
         const datos = await r.json()
@@ -1063,9 +1094,185 @@ const mediosOrdenados = computed(() =>
 
 // entrega de un pedido: el adelanto ya recibido se descuenta y hoy solo se cobra el saldo
 const adelantoAplicado = computed(() => (pedidoEnVenta.value ? Math.min(Number(pedidoEnVenta.value.adelanto ?? 0), total.value) : 0))
-const aCobrar = computed(() => Math.round((total.value - adelantoAplicado.value) * 100) / 100)
+// lo que se cobra según el carrito, antes de elegir comprobante (la detracción se decide en el cobro)
+const aCobrarCarrito = computed(() => Math.round((total.value - adelantoAplicado.value) * 100) / 100)
+
+// ---- detracción (opción de la empresa; solo en facturas) ----
+// En una factura sujeta a detracción el cliente deposita una parte en el Banco de la Nación (siempre en soles y
+// sin céntimos) y al negocio le paga el resto: pagos, vuelto, abono y deuda trabajan con ese neto.
+// Aquí solo se calcula la vista previa, con la misma regla que el servidor, que es quien decide los importes.
+const detraccionActiva = computed(() => !!props.detraccion?.activo)
+const puedeAjustarDetraccion = computed(() => detraccionActiva.value && !!props.detraccion?.puedeAjustar)
+const catalogoDetraccion = computed(() => (detraccionActiva.value ? props.detraccion.catalogo ?? [] : []))
+const tipoDetraccion = (codigo) => catalogoDetraccion.value.find((d) => d.codigo === codigo)
+const nombreDetraccion = (codigo) => `${codigo} ${tipoDetraccion(codigo)?.nombre ?? ''}`.trim()
+const minimoDetraccion = (codigo) => Number(tipoDetraccion(codigo)?.minimo ?? 700)
+const porcentajeTexto = (n) => `${Number(Number(n).toFixed(2))} %`
+// redondeos como los del servidor: se limpia el ruido del punto flotante para que un .5 exacto suba
+const redondeoEntero = (n) => Math.round(Number(Number(n).toFixed(6)))
+const redondeoCentimos = (n) => Math.round(Number(`${Number(n).toFixed(6)}e2`)) / 100
+
+// el código y el porcentaje salen del catálogo recién cargado (el carrito guardado puede ser de antes)
+const detraccionPorProducto = computed(() => {
+    const mapa = new Map()
+    if (!detraccionActiva.value) return mapa
+    for (const p of props.productos) {
+        if (p.detraccion_codigo) mapa.set(p.id, { codigo: p.detraccion_codigo, porcentaje: Number(p.detraccion_porcentaje) })
+    }
+    return mapa
+})
+// tipos de detracción presentes en el carrito, cada uno con su porcentaje más alto
+const codigosDetraccion = computed(() => {
+    const porCodigo = new Map()
+    if (!detraccionPorProducto.value.size) return []
+    for (const item of carrito.value) {
+        const d = detraccionPorProducto.value.get(item.producto.id)
+        if (d) porCodigo.set(d.codigo, Math.max(porCodigo.get(d.codigo) ?? 0, d.porcentaje))
+    }
+    return [...porCodigo].map(([codigo, porcentaje]) => ({ codigo, porcentaje })).sort((a, b) => a.codigo.localeCompare(b.codigo))
+})
+const esFacturaConDetraccion = computed(() => detraccionActiva.value && tipoComprobante.value === '01' && !faltaTipoCambio.value)
+const totalEnSoles = computed(() => aSoles(total.value))
+// lo que el cajero decidió en este cobro: null = lo que salga solo · { aplicar: false } · { aplicar: true, codigo, porcentaje }
+const ajusteDetraccion = ref(null)
+// solo cuentan los tipos cuyo mínimo supera esta factura: por debajo no hay detracción ni nada que elegir
+const codigosSobreMinimo = computed(() => codigosDetraccion.value.filter((c) => totalEnSoles.value > minimoDetraccion(c.codigo)))
+// dos tipos en la misma factura: SUNAT admite uno solo, hay que elegir (o separar la venta)
+const mezclaDetraccion = computed(() => (esFacturaConDetraccion.value && codigosSobreMinimo.value.length > 1 ? codigosSobreMinimo.value : null))
+const mezclaPendiente = computed(() => !!mezclaDetraccion.value && ajusteDetraccion.value === null)
+const detraccionAutomatica = computed(() => {
+    if (!esFacturaConDetraccion.value || codigosSobreMinimo.value.length !== 1) return null
+    return codigosSobreMinimo.value[0]
+})
+// importes de una detracción con la regla del servidor: lo que se deposita (en soles y sin céntimos), lo que se
+// descuenta del cobro en la moneda de la venta (en soles es el mismo entero) y lo que el cliente paga al negocio
+function importesDetraccion(porcentaje) {
+    const monto = redondeoEntero((totalEnSoles.value * porcentaje) / 100)
+    const montoMoneda = enDolares.value ? redondeoCentimos((total.value * porcentaje) / 100) : monto
+    return { monto, montoMoneda, neto: Math.round((total.value - montoMoneda) * 100) / 100 }
+}
+// la detracción de esta venta, con sus importes; null si no lleva
+const detraccionVenta = computed(() => {
+    if (!esFacturaConDetraccion.value) return null
+    const ajuste = ajusteDetraccion.value
+    const elegida = ajuste ? (ajuste.aplicar ? ajuste : null) : detraccionAutomatica.value
+    if (!elegida || !(totalEnSoles.value > minimoDetraccion(elegida.codigo))) return null
+    const porcentaje = Number(elegida.porcentaje)
+    return {
+        codigo: elegida.codigo,
+        nombre: nombreDetraccion(elegida.codigo),
+        porcentaje,
+        ...importesDetraccion(porcentaje),
+    }
+})
+// se puede agregar a mano si es factura, supera el mínimo y no lleva ninguna
+const superaMinimoDetraccion = computed(() => totalEnSoles.value > Math.min(...catalogoDetraccion.value.map((d) => Number(d.minimo)), 700))
+const detraccionQuitada = computed(() => esFacturaConDetraccion.value && ajusteDetraccion.value?.aplicar === false && (!!detraccionAutomatica.value || !!mezclaDetraccion.value))
+const puedeAgregarDetraccion = computed(() =>
+    esFacturaConDetraccion.value && puedeAjustarDetraccion.value && !detraccionVenta.value && !mezclaDetraccion.value && !detraccionQuitada.value && superaMinimoDetraccion.value)
+// falta la cuenta del Banco de la Nación: el servidor no emite la factura con detracción
+const detraccionSinCuenta = computed(() => !!detraccionVenta.value && !props.detraccion?.cuenta)
+
+// formulario pequeño para elegir tipo y porcentaje (Cambiar / Agregar / elegir entre dos tipos)
+const editorDetraccion = ref(null) // { codigo, porcentaje } mientras está abierto
+function abrirEditorDetraccion() {
+    const actual = detraccionVenta.value ?? mezclaDetraccion.value?.[0] ?? null
+    editorDetraccion.value = { codigo: actual?.codigo ?? '', porcentaje: actual ? Number(actual.porcentaje) : '' }
+}
+// al elegir el tipo se propone su porcentaje: el del producto del carrito o el habitual
+function alElegirTipoDetraccion() {
+    const e = editorDetraccion.value
+    const delCarrito = codigosDetraccion.value.find((c) => c.codigo === e.codigo)
+    e.porcentaje = delCarrito?.porcentaje ?? tipoDetraccion(e.codigo)?.porcentaje ?? ''
+}
+// el editor está a la vista (al pasar a Boleta o Nota de venta se esconde aunque no se haya cerrado)
+const editorDetraccionAbierto = computed(() => !!editorDetraccion.value && esFacturaConDetraccion.value && puedeAjustarDetraccion.value && !mezclaPendiente.value)
+const gruposCatalogoDetraccion = computed(() => gruposDetraccion(catalogoDetraccion.value))
+// vista previa de lo que se está eligiendo en el editor: cuánto paga el cliente y cuánto deposita
+const vistaEditorDetraccion = computed(() => {
+    const e = editorDetraccion.value
+    if (!e || !tipoDetraccion(e.codigo) || !(Number(e.porcentaje) >= 0.01 && Number(e.porcentaje) <= 100)) return null
+    return importesDetraccion(Number(e.porcentaje))
+})
+// un porcentaje tan alto que no deja nada por cobrar no se acepta (el servidor también lo rechaza)
+const editorDetraccionValido = computed(() => !!vistaEditorDetraccion.value && vistaEditorDetraccion.value.neto > 0)
+function aplicarEditorDetraccion() {
+    if (!editorDetraccionValido.value) return
+    const e = editorDetraccion.value
+    ajusteDetraccion.value = { aplicar: true, codigo: e.codigo, porcentaje: Math.round(Number(e.porcentaje) * 100) / 100 }
+    editorDetraccion.value = null
+}
+function elegirDetraccionDeMezcla(opcion) {
+    ajusteDetraccion.value = { aplicar: true, codigo: opcion.codigo, porcentaje: opcion.porcentaje }
+    editorDetraccion.value = null
+}
+function quitarDetraccion() {
+    ajusteDetraccion.value = { aplicar: false }
+    editorDetraccion.value = null
+}
+function restablecerDetraccion() {
+    ajusteDetraccion.value = null
+    editorDetraccion.value = null
+}
+// lo que viaja al servidor: solo si el cajero ajustó algo en una factura (si no, el servidor la aplica sola)
+const detraccionParaEnviar = computed(() => {
+    const ajuste = ajusteDetraccion.value
+    if (!esFacturaConDetraccion.value || !ajuste) return null
+    return ajuste.aplicar ? { aplicar: true, codigo: ajuste.codigo, porcentaje: ajuste.porcentaje } : { aplicar: false }
+})
+
+// ---- retención del IGV (opción de la empresa; solo en facturas a un cliente que es agente de retención) ----
+// El cliente se queda con el 3 % del importe gravado para pagarlo a SUNAT a nombre del negocio, y al negocio le paga
+// el resto: pagos, vuelto, abono y deuda trabajan con ese neto. Nunca va junto con la detracción (que se mira primero).
+// Aquí solo se calcula la vista previa, con la misma regla que el servidor, que es quien decide los importes.
+const retencionActiva = computed(() => !!props.retencion?.activo)
+const puedeAjustarRetencion = computed(() => retencionActiva.value && !!props.retencion?.puedeAjustar)
+const clienteEsAgente = computed(() => retencionActiva.value && !!clienteSeleccionado.value?.agente_retencion)
+// lo que el cajero decidió en este cobro: null = lo que salga sola · { aplicar: false } = no aplicarla
+const ajusteRetencion = ref(null)
+// si el producto está gravado sale del catálogo recién cargado (el carrito guardado puede ser de antes)
+const productosGravados = computed(() => new Set(retencionActiva.value ? props.productos.filter((p) => p.gravado).map((p) => p.id) : []))
+// base de la retención: el importe (con IGV) de las líneas gravadas; lo exonerado o inafecto no entra
+const baseRetencion = computed(() => carrito.value.reduce(
+    (suma, i) => suma + (productosGravados.value.has(i.producto.id) ? Math.round(subtotalItem(i) * 100) : 0), 0) / 100)
+// la retención que sale sola, con sus importes en la moneda de la venta; null si esta venta no la lleva
+const retencionAutomatica = computed(() => {
+    if (!clienteEsAgente.value || tipoComprobante.value !== '01' || faltaTipoCambio.value) return null
+    // con detracción (o mientras se elige entre dos tipos) no hay retención
+    if (detraccionVenta.value || mezclaPendiente.value || editorDetraccionAbierto.value) return null
+    if (!(baseRetencion.value > 0) || !(totalEnSoles.value > Number(props.retencion.minimo ?? 700))) return null
+    const porcentaje = Number(props.retencion.porcentaje ?? 3)
+    const monto = redondeoCentimos((baseRetencion.value * porcentaje) / 100)
+    return { porcentaje, base: baseRetencion.value, monto, neto: Math.round((total.value - monto) * 100) / 100 }
+})
+const retencionQuitada = computed(() => !!retencionAutomatica.value && ajusteRetencion.value?.aplicar === false)
+const retencionVenta = computed(() => (retencionQuitada.value ? null : retencionAutomatica.value))
+function quitarRetencion() {
+    ajusteRetencion.value = { aplicar: false }
+}
+function restablecerRetencion() {
+    ajusteRetencion.value = null
+}
+// lo que viaja al servidor: solo si el cajero decidió no aplicarla (si no, el servidor la aplica sola)
+const retencionParaEnviar = computed(() => (retencionQuitada.value ? { aplicar: false } : null))
+
+// total que el cliente paga al negocio: el de la venta menos lo que deposita por detracción (sin ella, el total)
+// (o menos lo que retiene, si la factura lleva retención del IGV)
+const totalNeto = computed(() => Math.round((total.value - (detraccionVenta.value?.montoMoneda ?? 0) - (retencionVenta.value?.monto ?? 0)) * 100) / 100)
+const aCobrar = computed(() => Math.round((totalNeto.value - adelantoAplicado.value) * 100) / 100)
+// pedido cuyo adelanto cabe en el total pero no en lo que el cliente paga con la detracción: el negocio ya recibió
+// de más y así no se puede entregar (hay que emitir boleta o no aplicar la detracción). Sin detracción nunca ocurre
+// (con retención del IGV pasa lo mismo, con su propio aviso)
+const adelantoExcedeNeto = computed(() => (!!detraccionVenta.value || !!retencionVenta.value) && adelantoAplicado.value > totalNeto.value + 0.005)
+const avisoAdelantoExcedeNeto = computed(() => (adelantoExcedeNeto.value
+    ? (retencionVenta.value
+        ? `El adelanto de este pedido (${dinero(adelantoAplicado.value)}) es mayor que lo que el cliente te paga con la retención (${dinero(totalNeto.value)}). Para entregarlo, emite una boleta o no apliques la retención en esta factura.`
+        : `El adelanto de este pedido (${dinero(adelantoAplicado.value)}) es mayor que lo que el cliente te paga con la detracción (${dinero(totalNeto.value)}). Para entregarlo, emite una boleta o quita la detracción de esta factura.`)
+    : null))
 // el adelanto cubre todo: se entrega sin pedir ningún pago
-const sinSaldo = computed(() => !!pedidoEnVenta.value && carrito.value.length > 0 && aCobrar.value <= 0.005)
+const sinSaldo = computed(() => !!pedidoEnVenta.value && carrito.value.length > 0 && aCobrar.value <= 0.005 && !adelantoExcedeNeto.value)
+// no hay pago que pedir: o el adelanto lo cubre todo, o el pedido no se puede entregar así
+const sinPagos = computed(() => sinSaldo.value || adelantoExcedeNeto.value)
 
 // pago mixto: varias líneas ("20 en efectivo y 15 por Yape"); si no, un solo medio por el total
 const modoMixto = ref(false)
@@ -1150,10 +1357,10 @@ const ABONO_VACIO = () => ({ activo: false, monto: '', medio_pago_codigo: medioE
 const abono = ref(ABONO_VACIO())
 const inputAbono = ref(null)
 const montoAbono = computed(() => (abono.value.activo ? Math.round(Number(abono.value.monto || 0) * 100) / 100 : 0))
-const saldoCredito = computed(() => Math.round((total.value - montoAbono.value) * 100) / 100)
+const saldoCredito = computed(() => Math.round((totalNeto.value - montoAbono.value) * 100) / 100)
 // la línea de crédito del cliente está en soles: una deuda en dólares se compara por su equivalente
 const saldoCreditoSoles = computed(() => aSoles(saldoCredito.value))
-const abonoCubreTotal = computed(() => abono.value.activo && montoAbono.value >= total.value - 0.005)
+const abonoCubreTotal = computed(() => abono.value.activo && montoAbono.value >= totalNeto.value - 0.005)
 const abonoEsBilletera = computed(() => abono.value.activo && BILLETERAS.includes(abono.value.medio_pago_codigo))
 const abonoValido = computed(() => {
     if (!abono.value.activo) return true
@@ -1195,7 +1402,15 @@ const facturaSinRuc = computed(() =>
 const puedeCobrar = computed(() => {
     if (procesando.value || !carrito.value.length || hayDescuentosInvalidos.value || hayFaltaSeries.value) return false
     if (facturaSinRuc.value) return false
+    // n.º de orden de compra del cliente mal escrito (solo con la opción): primero se corrige o se borra
+    if (ordenClienteInvalida.value) return false
     if (faltaTipoCambio.value || hayPreciosEnCero.value) return false
+    // detracción: con dos tipos hay que elegir uno, y sin la cuenta del banco la factura no se emite
+    if (mezclaPendiente.value || detraccionSinCuenta.value) return false
+    // con el editor de detracción abierto todavía no se sabe qué se va a aplicar: primero Aplicar o Cancelar
+    if (editorDetraccionAbierto.value) return false
+    // pedido con más adelanto que lo que el cliente paga con la detracción: no se entrega así
+    if (adelantoExcedeNeto.value) return false
     if (condicion.value === 'credito') {
         // un pedido con adelanto se entrega al contado (el servidor también lo rechaza)
         if (adelantoAplicado.value > 0) return false
@@ -1232,8 +1447,13 @@ function abrirCobro() {
     // cada cobro vuelve a Tienda: una venta online no deja marcada la siguiente
     canalVenta.value = 'tienda'
     modoMixto.value = false
-    pagos.value = sinSaldo.value ? [] : [{ medio_pago_codigo: medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: '' }]
+    pagos.value = sinPagos.value ? [] : [{ medio_pago_codigo: medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: '' }]
     abono.value = ABONO_VACIO()
+    // cada cobro empieza con la detracción que salga sola
+    ajusteDetraccion.value = null
+    editorDetraccion.value = null
+    // y con la retención que salga sola
+    ajusteRetencion.value = null
     modalCobro.value = true
     // en el celular no se enfoca: abriria el teclado y taparia el boton de confirmar
     if (!sinSaldo.value && window.matchMedia('(pointer: fine)').matches) {
@@ -1243,6 +1463,29 @@ function abrirCobro() {
         })
     }
 }
+
+// al aparecer, cambiar o quitarse la detracción (o pasar de Factura a Boleta) cambia lo que se cobra:
+// el pago vuelve a un solo medio por el importe nuevo. Sin detracciones este valor es siempre 0 y no pasa nada.
+watch(() => detraccionVenta.value?.montoMoneda ?? 0, () => {
+    if (!modalCobro.value) return
+    recibido.value = aCobrar.value.toFixed(2)
+    modoMixto.value = false
+    const anterior = pagos.value[0]
+    pagos.value = sinPagos.value
+        ? []
+        : [{ medio_pago_codigo: anterior?.medio_pago_codigo ?? medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: anterior?.referencia ?? '' }]
+})
+
+// lo mismo al aparecer o quitarse la retención del IGV. Sin retenciones este valor es siempre 0 y no pasa nada.
+watch(() => retencionVenta.value?.monto ?? 0, () => {
+    if (!modalCobro.value) return
+    recibido.value = aCobrar.value.toFixed(2)
+    modoMixto.value = false
+    const anterior = pagos.value[0]
+    pagos.value = sinPagos.value
+        ? []
+        : [{ medio_pago_codigo: anterior?.medio_pago_codigo ?? medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: anterior?.referencia ?? '' }]
+})
 
 const ventaExitosa = ref(null) // { mensaje, ticket, venta }
 // los navegadores de celular no muestran un PDF dentro de la página (solo un botón "Abrir"):
@@ -1431,6 +1674,12 @@ function cobrar() {
                 referencia: abono.value.referencia.trim() || null,
             }
             : null,
+        // detracción: solo viaja si el cajero la cambió, la quitó o la agregó en una factura
+        ...(detraccionParaEnviar.value ? { detraccion: detraccionParaEnviar.value } : {}),
+        // retención del IGV: solo viaja si el cajero decidió no aplicarla
+        ...(retencionParaEnviar.value ? { retencion: retencionParaEnviar.value } : {}),
+        // n.º de orden de compra del cliente: solo viaja si la empresa tiene la opción y se escribió
+        ...(ordenClienteLimpia.value ? { orden_compra_cliente: ordenClienteLimpia.value } : {}),
         items: carrito.value.map((i) => ({
             presentacion_id: i.presentacion.id,
             cantidad: Number(i.cantidad),
@@ -1461,6 +1710,8 @@ function cobrar() {
                 clienteSeleccionado.value = null
                 cotizacionEnVenta.value = null
                 pedidoEnVenta.value = null
+                // el n.º de orden de compra del cliente era de esta venta: la siguiente empieza sin él
+                ordenCompraCliente.value = ''
                 avisoPedido.value = ''
                 // cada venta empieza en soles: una venta en dólares no deja marcada la siguiente
                 moneda.value = 'PEN'
@@ -1870,7 +2121,11 @@ const claseInput =
                             </div>
                             <div class="min-w-0">
                                 <p class="truncate text-sm font-medium">{{ clienteSeleccionado.nombre }}</p>
-                                <p class="text-xs text-neutral-500 dark:text-neutral-400">{{ clienteSeleccionado.numero_documento ?? 'Sin documento' }}</p>
+                                <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                                    {{ clienteSeleccionado.numero_documento ?? 'Sin documento' }}
+                                    <!-- solo con la opción de retenciones: una marca discreta junto al documento -->
+                                    <span v-if="clienteEsAgente" class="font-medium text-emerald-700 dark:text-emerald-400" data-agente-retencion-marca>· Agente de retención</span>
+                                </p>
                             </div>
                         </div>
                         <button
@@ -2050,7 +2305,7 @@ const claseInput =
                     <div class="min-w-0 flex-1">
                         <p class="font-semibold">Entregando el pedido {{ pedidoEnVenta.codigo }}</p>
                         <p>
-                            <template v-if="adelantoAplicado > 0">Adelanto <span class="font-semibold">{{ dinero(adelantoAplicado) }}</span> · saldo <span class="font-semibold">{{ dinero(aCobrar) }}</span>. </template>
+                            <template v-if="adelantoAplicado > 0">Adelanto <span class="font-semibold">{{ dinero(adelantoAplicado) }}</span> · saldo <span class="font-semibold">{{ dinero(aCobrarCarrito) }}</span>. </template>
                             Se respetan los precios del pedido; al cobrar quedará como entregado.
                         </p>
                         <p v-if="avisoPedido" class="mt-0.5 font-medium text-amber-700 dark:text-amber-300">{{ avisoPedido }}</p>
@@ -2259,7 +2514,7 @@ const claseInput =
                     <!-- pedido con adelanto: lo que de verdad entra hoy -->
                     <div v-if="adelantoAplicado > 0" class="mt-1 flex items-baseline justify-between text-sm" data-pos-carrito-saldo>
                         <span class="text-neutral-500 dark:text-neutral-400">Adelanto del pedido −{{ dinero(adelantoAplicado) }} · a cobrar</span>
-                        <span class="font-semibold text-emerald-700 dark:text-emerald-400">{{ dinero(aCobrar) }}</span>
+                        <span class="font-semibold text-emerald-700 dark:text-emerald-400">{{ dinero(aCobrarCarrito) }}</span>
                     </div>
                     <button
                         class="mt-3 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-base font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
@@ -2269,7 +2524,7 @@ const claseInput =
                     >
                         <Banknote class="size-5" />
                         <!-- en dólares el botón dice cuánto y en qué moneda se va a cobrar; en soles, como siempre -->
-                        {{ enDolares && carrito.length && !faltaTipoCambio ? `Cobrar ${dinero(aCobrar)}` : 'Cobrar' }}
+                        {{ enDolares && carrito.length && !faltaTipoCambio ? `Cobrar ${dinero(aCobrarCarrito)}` : 'Cobrar' }}
                     </button>
 
                     <!-- Modo de impresión del ticket -->
@@ -2444,9 +2699,31 @@ const claseInput =
                                         <span class="whitespace-nowrap">Pedido <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ datosVenta.pedido.codigo }}</span> entregado</span>
                                         <template v-if="datosVenta.pedido.adelanto > 0">
                                             · <span class="whitespace-nowrap">adelanto <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ dineroVenta(datosVenta.pedido.adelanto) }}</span></span>
-                                            · <span class="whitespace-nowrap">cobrado hoy <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ dineroVenta(Math.max(0, datosVenta.total - datosVenta.pedido.adelanto)) }}</span></span>
+                                            · <span class="whitespace-nowrap">cobrado hoy <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ dineroVenta(Math.max(0, (datosVenta.a_cobrar ?? datosVenta.total) - datosVenta.pedido.adelanto)) }}</span></span>
                                         </template>
                                     </p>
+                                    <!-- factura con detracción: lo que deposita el cliente en el banco y lo que paga al negocio -->
+                                    <div v-if="datosVenta?.detraccion" class="mt-1 text-sm" data-venta-detraccion>
+                                        <!-- con abono o pedido, sus líneas ya dicen lo cobrado y el saldo -->
+                                        <p v-if="!(datosVenta.abono > 0) && !datosVenta.pedido" class="font-semibold text-[#0F172A] dark:text-neutral-100">
+                                            {{ datosVenta.saldo !== null && datosVenta.saldo !== undefined ? 'Queda por cobrar' : 'El cliente te paga' }}
+                                            <span class="whitespace-nowrap" data-venta-neto>{{ dineroVenta(datosVenta.saldo ?? datosVenta.a_cobrar) }}</span>
+                                        </p>
+                                        <p class="text-[#64748B] dark:text-neutral-400" data-venta-detraccion-deposito>
+                                            Detracción <span class="whitespace-nowrap">{{ soles(datosVenta.detraccion.monto) }}</span>: la deposita el cliente en tu cuenta del Banco de la Nación
+                                        </p>
+                                    </div>
+                                    <!-- factura con retención del IGV: lo que retiene el cliente y lo que paga al negocio -->
+                                    <div v-if="datosVenta?.retencion" class="mt-1 text-sm" data-venta-retencion>
+                                        <!-- con abono o pedido, sus líneas ya dicen lo cobrado y el saldo -->
+                                        <p v-if="!(datosVenta.abono > 0) && !datosVenta.pedido" class="font-semibold text-[#0F172A] dark:text-neutral-100">
+                                            {{ datosVenta.saldo !== null && datosVenta.saldo !== undefined ? 'Queda por cobrar' : 'El cliente te paga' }}
+                                            <span class="whitespace-nowrap" data-venta-neto>{{ dineroVenta(datosVenta.saldo ?? datosVenta.a_cobrar) }}</span>
+                                        </p>
+                                        <p class="text-[#64748B] dark:text-neutral-400" data-venta-retencion-monto>
+                                            Retención <span class="whitespace-nowrap">{{ dineroVenta(datosVenta.retencion.monto) }}</span>: tu cliente la paga a SUNAT a tu nombre
+                                        </p>
+                                    </div>
                                     <p v-if="datosVenta?.abono > 0" class="mt-1 text-sm text-[#64748B] dark:text-neutral-400" data-venta-abono>
                                         <span class="whitespace-nowrap">A cuenta <span class="font-semibold text-[#0F172A] dark:text-neutral-100">{{ dineroVenta(datosVenta.abono) }}</span><template v-if="datosVenta.abono_medio"> ({{ datosVenta.abono_medio }})</template></span>
                                         · <span class="whitespace-nowrap">Saldo fiado <span class="font-semibold text-amber-700 dark:text-amber-300">{{ dineroVenta(datosVenta.saldo) }}</span></span>
@@ -2460,7 +2737,7 @@ const claseInput =
                                         <span class="font-semibold text-[#0F172A] dark:text-neutral-100">Tiene {{ datosVenta.puntos.saldo }} puntos</span>
                                     </p>
                                     <!-- con abono o pedido la línea de arriba ya lo dice todo: no se repite el mensaje -->
-                                    <p v-else-if="!(datosVenta?.abono > 0) && !datosVenta?.pedido" class="mt-0.5 text-sm text-[#64748B] dark:text-neutral-400">{{ ventaExitosa.mensaje }}</p>
+                                    <p v-else-if="!(datosVenta?.abono > 0) && !datosVenta?.pedido && !datosVenta?.detraccion && !datosVenta?.retencion" class="mt-0.5 text-sm text-[#64748B] dark:text-neutral-400">{{ ventaExitosa.mensaje }}</p>
                                 </div>
                             </div>
                             <div v-if="datosVenta" class="space-y-1.5 text-sm md:justify-self-end md:text-right">
@@ -2730,6 +3007,17 @@ const claseInput =
                                 <input id="nc_limite" v-model="nuevoCliente.limite_credito" type="number" step="0.01" min="0" :class="claseInput" placeholder="0" />
                             </div>
                         </div>
+                        <!-- solo con la opción de retenciones y en clientes con RUC -->
+                        <label
+                            v-if="retencionActiva && nuevoCliente.tipo_documento_codigo === '6'"
+                            class="flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20"
+                        >
+                            <input v-model="nuevoCliente.agente_retencion" type="checkbox" class="mt-0.5 size-4 shrink-0 rounded accent-emerald-600" data-agente-retencion />
+                            <span class="min-w-0">
+                                <span class="block text-sm font-medium">Es agente de retención</span>
+                                <span class="block text-xs text-neutral-500 dark:text-neutral-400">Márcalo solo si SUNAT lo nombró agente de retención (suelen ser empresas grandes; te lo dice tu contador o el cliente). En facturas de más de S/ 700 te paga el 97 % y el 3 % lo paga a SUNAT a tu nombre.</span>
+                            </span>
+                        </label>
                     </div>
 
                     <div class="mt-5 flex justify-end gap-2">
@@ -2757,12 +3045,27 @@ const claseInput =
             <div v-if="modalCobro" class="fixed inset-0 z-50 grid place-items-center p-3 sm:p-4">
                 <div class="fixed inset-0 bg-neutral-950/60" @click="modalCobro = false" />
                 <div class="scroll-fino relative max-h-[94vh] w-full max-w-md min-w-0 overflow-y-auto rounded-2xl border border-stone-200 bg-white p-5 supports-[height:100dvh]:max-h-[94dvh] sm:p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100">
-                    <div class="mb-4 flex items-center justify-between">
-                        <h3 class="text-lg font-semibold tracking-tight">
+                    <div class="mb-4 flex items-center justify-between" :class="(detraccionVenta || retencionVenta) && !pedidoEnVenta ? 'gap-3' : ''">
+                        <!-- con detracción se cobra el neto: la cabecera lo dice y explica de dónde sale -->
+                        <div v-if="detraccionVenta && !pedidoEnVenta" class="min-w-0" data-cobro-cabecera-detraccion>
+                            <h3 class="text-lg font-semibold tracking-tight">Cobrar {{ dinero(detraccionVenta.neto) }}</h3>
+                            <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                Factura por {{ dinero(total) }} · {{ soles(detraccionVenta.monto) }} los deposita el cliente en el banco
+                            </p>
+                        </div>
+                        <!-- con retención del IGV también se cobra el neto -->
+                        <div v-else-if="retencionVenta && !pedidoEnVenta" class="min-w-0" data-cobro-cabecera-retencion>
+                            <h3 class="text-lg font-semibold tracking-tight">Cobrar {{ dinero(retencionVenta.neto) }}</h3>
+                            <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                Factura por {{ dinero(total) }} · {{ dinero(retencionVenta.monto) }} los paga el cliente a SUNAT
+                            </p>
+                        </div>
+                        <h3 v-else class="text-lg font-semibold tracking-tight">
                             <template v-if="pedidoEnVenta">Entregar {{ pedidoEnVenta.codigo }}</template>
                             <template v-else>Cobrar {{ dinero(total) }}</template>
                         </h3>
                         <button
+                            :class="(detraccionVenta || retencionVenta) && !pedidoEnVenta ? 'shrink-0 self-start' : ''"
                             class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
                             @click="modalCobro = false"
                         >
@@ -2780,11 +3083,28 @@ const claseInput =
                             <span>Adelanto ya recibido</span>
                             <span class="tabular-nums">− {{ dinero(adelantoAplicado) }}</span>
                         </div>
-                        <div class="mt-2 flex justify-between gap-3 border-t border-emerald-200 pt-2 text-base font-semibold dark:border-emerald-900/60" data-pos-saldo>
-                            <span>Saldo a cobrar</span>
-                            <span class="tabular-nums text-emerald-800 dark:text-emerald-300">{{ dinero(aCobrar) }}</span>
+                        <div v-if="detraccionVenta" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-pedido-detraccion>
+                            <span>Detracción (la deposita el cliente)</span>
+                            <span class="tabular-nums">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
                         </div>
-                        <p v-if="adelantoAplicado > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
+                        <div v-if="retencionVenta" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-pedido-retencion>
+                            <span>Retención (tu cliente la paga a SUNAT)</span>
+                            <span class="tabular-nums">− {{ dinero(retencionVenta.monto) }}</span>
+                        </div>
+                        <div v-if="!adelantoExcedeNeto" class="mt-2 flex justify-between gap-3 border-t border-emerald-200 pt-2 text-base font-semibold dark:border-emerald-900/60" data-pos-saldo>
+                            <span>Saldo a cobrar</span>
+                            <!-- nunca un saldo negativo: con más adelanto que neto el aviso de abajo explica qué hacer -->
+                            <span class="tabular-nums text-emerald-800 dark:text-emerald-300">{{ dinero(Math.max(0, aCobrar)) }}</span>
+                        </div>
+                        <!-- más adelanto que lo que el cliente paga con la detracción: así no se puede entregar -->
+                        <p
+                            v-if="avisoAdelantoExcedeNeto"
+                            class="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-medium text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+                            data-pos-adelanto-excede
+                        >
+                            {{ avisoAdelantoExcedeNeto }}
+                        </p>
+                        <p v-else-if="adelantoAplicado > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
                             El adelanto ya entró a caja el día que lo dejaron; hoy solo entra el saldo.
                         </p>
                     </div>
@@ -2847,6 +3167,302 @@ const claseInput =
                         class="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
                     >
                         La factura necesita un cliente con RUC. Búscalo o créalo antes de cobrar.
+                    </p>
+
+                    <!-- N.º de orden de compra del cliente (opción de la empresa): sale impreso y, en factura y boleta, va a SUNAT -->
+                    <div v-if="ordenCliente" class="mt-3" data-pos-orden-cliente-campo>
+                        <label class="mb-1 block text-sm font-medium" for="pos_orden_compra_cliente">
+                            N.º de orden de compra del cliente
+                            <span class="font-normal text-neutral-400">(opcional)</span>
+                        </label>
+                        <input
+                            id="pos_orden_compra_cliente"
+                            v-model="ordenCompraCliente"
+                            type="text"
+                            maxlength="20"
+                            autocomplete="off"
+                            :class="[claseInput, ordenClienteInvalida ? 'border-red-400 focus:border-red-500 focus:ring-red-400/30 dark:border-red-500/60' : '']"
+                            placeholder="Ej. 5100000889"
+                            :aria-invalid="ordenClienteInvalida"
+                            data-pos-orden-cliente
+                        />
+                        <p v-if="ordenClienteInvalida" class="mt-1 text-xs text-red-600 dark:text-red-400" data-pos-orden-cliente-error>
+                            Usa solo letras, números, espacio, punto, guion, guion bajo o barra, y empieza por una letra o un número.
+                        </p>
+                    </div>
+
+                    <!-- Detracción (opción de la empresa; solo en facturas): cuánto deposita el cliente en el banco y cuánto paga al negocio -->
+                    <template v-if="esFacturaConDetraccion">
+                        <!-- dos tipos en la misma factura: hay que elegir uno -->
+                        <div
+                            v-if="mezclaPendiente"
+                            class="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+                            data-detraccion-mezcla
+                        >
+                            <!-- quien no puede ajustar no tiene nada que elegir: se le dice qué hacer -->
+                            <p v-if="!puedeAjustarDetraccion" class="font-medium">
+                                Esta factura mezcla dos tipos de detracción. Haz dos facturas, o pide a un administrador que elija cuál aplicar.
+                            </p>
+                            <template v-else>
+                                <p class="font-semibold">Esta factura mezcla dos tipos de detracción</p>
+                                <p class="mt-0.5 text-xs">SUNAT acepta solo uno por factura. Toca el que corresponde, o cierra y haz dos facturas.</p>
+                                <div class="mt-2 grid gap-2">
+                                    <button
+                                        v-for="opcion in mezclaDetraccion"
+                                        :key="opcion.codigo"
+                                        type="button"
+                                        class="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left text-sm font-medium text-neutral-800 hover:border-emerald-500 dark:border-amber-900/60 dark:bg-neutral-900 dark:text-neutral-100"
+                                        :data-detraccion-elegir="opcion.codigo"
+                                        @click="elegirDetraccionDeMezcla(opcion)"
+                                    >
+                                        <span class="min-w-0">{{ nombreDetraccion(opcion.codigo) }}</span>
+                                        <span class="flex shrink-0 items-center gap-1 tabular-nums">
+                                            {{ porcentajeTexto(opcion.porcentaje) }}
+                                            <ChevronRight class="size-4 text-neutral-400" />
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="inline-flex min-h-10 items-center justify-self-start rounded-xl px-2 text-sm font-semibold text-amber-800 underline hover:text-amber-950 dark:text-amber-300 dark:hover:text-amber-100"
+                                        data-detraccion-quitar
+                                        @click="quitarDetraccion"
+                                    >
+                                        Cobrar sin detracción
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+
+                        <!-- la venta lleva detracción -->
+                        <div
+                            v-else-if="detraccionVenta"
+                            class="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-neutral-700 dark:bg-neutral-950/60"
+                            data-detraccion-resumen
+                        >
+                            <div class="flex min-h-10 items-center justify-between gap-2">
+                                <p class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
+                                    <Landmark class="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
+                                    Detracción
+                                </p>
+                                <div v-if="puedeAjustarDetraccion && !editorDetraccion" class="flex shrink-0 gap-2">
+                                    <button
+                                        type="button"
+                                        class="inline-flex min-h-10 items-center rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                        data-detraccion-cambiar
+                                        @click="abrirEditorDetraccion"
+                                    >
+                                        Cambiar
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="inline-flex min-h-10 items-center rounded-xl px-3 text-sm font-semibold text-neutral-600 hover:bg-stone-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        data-detraccion-quitar
+                                        @click="quitarDetraccion"
+                                    >
+                                        No aplicar
+                                    </button>
+                                </div>
+                            </div>
+                            <p class="truncate font-medium" :title="detraccionVenta.nombre" data-detraccion-tipo>{{ detraccionVenta.nombre }}</p>
+                            <!-- la cuenta, como una resta: total − lo que deposita el cliente = lo que paga al negocio -->
+                            <div class="mt-2 space-y-1.5 border-t border-stone-200 pt-2 dark:border-neutral-700">
+                                <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-detraccion-total>
+                                    <span>Total de la factura</span>
+                                    <span class="shrink-0 tabular-nums">{{ dinero(total) }}</span>
+                                </div>
+                                <div class="text-neutral-600 dark:text-neutral-300" data-detraccion-deposito>
+                                    <div class="flex justify-between gap-3">
+                                        <span class="min-w-0">Detracción {{ porcentajeTexto(detraccionVenta.porcentaje) }} · la deposita el cliente en tu cuenta del Banco de la Nación</span>
+                                        <span class="shrink-0 tabular-nums">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
+                                    </div>
+                                    <!-- en dólares: el depósito se hace siempre en soles -->
+                                    <p v-if="enDolares" class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-deposito-soles>
+                                        El cliente deposita {{ soles(detraccionVenta.monto) }} en soles (cambio S/ {{ Number(tcVenta).toFixed(3) }})
+                                    </p>
+                                </div>
+                                <div class="flex items-baseline justify-between gap-3 border-t border-stone-200 pt-1.5 dark:border-neutral-700" data-detraccion-neto>
+                                    <span class="font-semibold">{{ condicion === 'credito' ? 'El cliente te queda debiendo' : 'El cliente te paga a ti' }}</span>
+                                    <span class="shrink-0 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{{ dinero(detraccionVenta.neto) }}</span>
+                                </div>
+                            </div>
+                            <p class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-nota>
+                                No es un descuento: esos {{ soles(detraccionVenta.monto) }} también son tuyos, llegan a tu cuenta del Banco de la Nación.
+                            </p>
+                            <p
+                                v-if="detraccionSinCuenta"
+                                class="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
+                                data-detraccion-sin-cuenta
+                            >
+                                Falta tu cuenta de detracciones del Banco de la Nación: sin ella no se puede emitir esta factura.
+                                <Link v-if="puede('empresa.gestionar')" href="/empresa" class="font-semibold underline">Regístrala en Configuración → Empresa</Link>
+                                <template v-else>Pide al administrador que la registre en Configuración → Empresa.</template>
+                            </p>
+                        </div>
+
+                        <!-- el cajero la quitó -->
+                        <p
+                            v-else-if="detraccionQuitada"
+                            class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-stone-200 py-1 pr-1 pl-3 text-sm text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
+                            data-detraccion-quitada
+                        >
+                            <!-- (si al quitarla la factura queda con retención del IGV, ya no se cobra el total: lo explica su bloque) -->
+                            <span>{{ retencionVenta ? 'Sin detracción: ahora aplica la retención.' : 'Sin detracción: se cobra el total.' }}</span>
+                            <button
+                                type="button"
+                                class="inline-flex min-h-10 items-center rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                data-detraccion-restablecer
+                                @click="restablecerDetraccion"
+                            >
+                                Volver a aplicarla
+                            </button>
+                        </p>
+
+                        <!-- ningún producto la lleva: se puede agregar a mano (con retención, el enlace va dentro de su bloque) -->
+                        <button
+                            v-else-if="puedeAgregarDetraccion && !editorDetraccion && !retencionVenta"
+                            type="button"
+                            class="mt-2 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                            data-detraccion-agregar
+                            @click="abrirEditorDetraccion"
+                        >
+                            <Plus class="size-4" />
+                            Agregar detracción a esta factura
+                        </button>
+
+                        <!-- elegir tipo y porcentaje -->
+                        <div
+                            v-if="editorDetraccionAbierto"
+                            class="mt-2 rounded-xl border border-stone-200 p-3 dark:border-neutral-700"
+                            data-detraccion-editor
+                        >
+                            <label class="mb-1 block text-sm font-medium" for="detraccion_tipo">Tipo de detracción</label>
+                            <select
+                                id="detraccion_tipo"
+                                v-model="editorDetraccion.codigo"
+                                :class="claseInput"
+                                data-detraccion-editor-codigo
+                                @change="alElegirTipoDetraccion"
+                            >
+                                <option value="" disabled>Elige el tipo</option>
+                                <optgroup v-for="g in gruposCatalogoDetraccion" :key="g.nombre" :label="g.nombre">
+                                    <option v-for="d in g.opciones" :key="d.codigo" :value="d.codigo">{{ etiquetaDetraccion(d) }}</option>
+                                </optgroup>
+                            </select>
+                            <div class="mt-2 flex items-end gap-2">
+                                <div class="w-28 shrink-0">
+                                    <label class="mb-1 block text-sm font-medium" for="detraccion_pct">Porcentaje</label>
+                                    <div class="relative">
+                                        <input
+                                            id="detraccion_pct"
+                                            v-model="editorDetraccion.porcentaje"
+                                            type="number"
+                                            inputmode="decimal"
+                                            step="0.01"
+                                            min="0.01"
+                                            max="100"
+                                            :class="[claseInput, 'sin-flechas pr-8 text-right']"
+                                            data-detraccion-editor-porcentaje
+                                        />
+                                        <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-neutral-400">%</span>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="h-10 min-w-0 flex-1 rounded-xl border border-emerald-600 bg-white px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-transparent dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                    :disabled="!editorDetraccionValido"
+                                    data-detraccion-editor-aplicar
+                                    @click="aplicarEditorDetraccion"
+                                >
+                                    Aplicar
+                                </button>
+                                <button
+                                    type="button"
+                                    class="h-10 shrink-0 rounded-xl border border-stone-300 px-3 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                                    data-detraccion-editor-cancelar
+                                    @click="editorDetraccion = null"
+                                >
+                                    Cancelar
+                                </button>
+                            </div>
+                            <!-- lo que resultaría con lo elegido, antes de aplicarlo -->
+                            <p v-if="vistaEditorDetraccion && vistaEditorDetraccion.neto > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-editor-vista>
+                                Con este tipo el cliente te paga {{ dinero(vistaEditorDetraccion.neto) }} y deposita {{ soles(vistaEditorDetraccion.monto) }}
+                            </p>
+                            <p v-else-if="vistaEditorDetraccion" class="mt-2 text-xs text-red-600 dark:text-red-400" data-detraccion-editor-vista>
+                                Con ese porcentaje la detracción iguala o supera el total de la factura.
+                            </p>
+                        </div>
+                    </template>
+
+                    <!-- Retención del IGV (opción de la empresa; solo en facturas a un agente de retención y nunca junto a la
+                         detracción): cuánto retiene el cliente y cuánto paga al negocio -->
+                    <div
+                        v-if="retencionVenta"
+                        class="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-neutral-700 dark:bg-neutral-950/60"
+                        data-retencion-resumen
+                    >
+                        <div class="flex min-h-10 items-center justify-between gap-2">
+                            <p class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
+                                <BadgePercent class="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
+                                Retención
+                            </p>
+                            <button
+                                v-if="puedeAjustarRetencion"
+                                type="button"
+                                class="inline-flex min-h-10 shrink-0 items-center rounded-xl px-3 text-sm font-semibold text-neutral-600 hover:bg-stone-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                data-retencion-quitar
+                                @click="quitarRetencion"
+                            >
+                                No aplicar
+                            </button>
+                        </div>
+                        <p class="truncate font-medium" data-retencion-tipo>Tu cliente es agente de retención</p>
+                        <!-- la cuenta, como una resta: total − lo que retiene el cliente = lo que paga al negocio -->
+                        <div class="mt-2 space-y-1.5 border-t border-stone-200 pt-2 dark:border-neutral-700">
+                            <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-retencion-total>
+                                <span>Total de la factura</span>
+                                <span class="shrink-0 tabular-nums">{{ dinero(total) }}</span>
+                            </div>
+                            <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-retencion-monto>
+                                <span class="min-w-0">Retención {{ porcentajeTexto(retencionVenta.porcentaje) }} · tu cliente la paga a SUNAT a tu nombre</span>
+                                <span class="shrink-0 tabular-nums">− {{ dinero(retencionVenta.monto) }}</span>
+                            </div>
+                            <div class="flex items-baseline justify-between gap-3 border-t border-stone-200 pt-1.5 dark:border-neutral-700" data-retencion-neto>
+                                <span class="font-semibold">{{ condicion === 'credito' ? 'El cliente te queda debiendo' : 'El cliente te paga a ti' }}</span>
+                                <span class="shrink-0 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{{ dinero(retencionVenta.neto) }}</span>
+                            </div>
+                        </div>
+                        <p class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400" data-retencion-nota>
+                            No es un descuento: esos {{ dinero(retencionVenta.monto) }} se restan del IGV que pagas a SUNAT. Tu cliente te dará un comprobante de retención.
+                        </p>
+                        <!-- la factura lleva detracción y ningún producto la trae: se cambia la retención por la detracción -->
+                        <button
+                            v-if="puedeAgregarDetraccion && !editorDetraccion"
+                            type="button"
+                            class="mt-2 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                            data-detraccion-agregar
+                            @click="abrirEditorDetraccion"
+                        >
+                            <Plus class="size-4" />
+                            ¿Lleva detracción? Cambiar por detracción
+                        </button>
+                    </div>
+
+                    <!-- el cajero decidió no aplicarla -->
+                    <p
+                        v-else-if="retencionQuitada"
+                        class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-stone-200 py-1 pr-1 pl-3 text-sm text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
+                        data-retencion-quitada
+                    >
+                        <span>Sin retención: se cobra el total.</span>
+                        <button
+                            type="button"
+                            class="inline-flex min-h-10 items-center rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                            data-retencion-restablecer
+                            @click="restablecerRetencion"
+                        >
+                            Volver a aplicarla
+                        </button>
                     </p>
 
                     <!-- Condición -->
@@ -2922,7 +3538,7 @@ const claseInput =
                                     inputmode="decimal"
                                     step="0.01"
                                     min="0"
-                                    :max="total"
+                                    :max="totalNeto"
                                     placeholder="0.00"
                                     class="sin-flechas h-11 w-full rounded-xl border border-stone-300 bg-white pr-3 text-right text-base font-semibold focus:border-amber-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
                                     :class="enDolares ? 'pl-12' : 'pl-9'"
@@ -2936,8 +3552,16 @@ const claseInput =
                         <!-- resumen: cuánto paga y cuánto queda fiado, pegado al monto para verlo sin hacer scroll -->
                         <div class="mt-3 space-y-1 border-t border-amber-200 pt-3 dark:border-amber-900/60">
                             <div class="flex justify-between text-neutral-600 dark:text-neutral-300">
-                                <span>Total de la venta</span>
+                                <span>{{ detraccionVenta || retencionVenta ? 'Total de la factura' : 'Total de la venta' }}</span>
                                 <span>{{ dinero(total) }}</span>
+                            </div>
+                            <div v-if="detraccionVenta" class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-credito-detraccion>
+                                <span class="min-w-0">Detracción · la deposita el cliente en el banco</span>
+                                <span class="shrink-0">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
+                            </div>
+                            <div v-if="retencionVenta" class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-credito-retencion>
+                                <span class="min-w-0">Retención · tu cliente la paga a SUNAT</span>
+                                <span class="shrink-0">− {{ dinero(retencionVenta.monto) }}</span>
                             </div>
                             <div v-if="abono.activo" class="flex justify-between text-neutral-600 dark:text-neutral-300" data-abono-acuenta>
                                 <span>A cuenta ({{ medioDe(abono.medio_pago_codigo)?.nombre }})</span>
@@ -3011,7 +3635,7 @@ const claseInput =
                     </p>
 
                     <!-- Pagos (solo contado) -->
-                    <template v-if="condicion === 'contado' && !sinSaldo">
+                    <template v-if="condicion === 'contado' && !sinPagos">
                         <p class="mt-4 mb-1.5 text-sm font-medium">Método de pago</p>
                         <div class="grid grid-cols-3 gap-2" data-medios-pago>
                             <button
@@ -3148,7 +3772,7 @@ const claseInput =
                     </template>
 
                     <!-- Efectivo simple: recibido y vuelto -->
-                    <div v-if="condicion === 'contado' && !sinSaldo && esEfectivoSimple" class="mt-4">
+                    <div v-if="condicion === 'contado' && !sinPagos && esEfectivoSimple" class="mt-4">
                         <label class="mb-1 block text-sm font-medium" for="recibido">{{ enDolares ? 'Monto recibido (US$)' : 'Monto recibido' }}</label>
                         <input
                             id="recibido"
@@ -3183,6 +3807,13 @@ const claseInput =
                     </div>
 
                     <div class="sticky -bottom-5 z-10 -mx-5 mt-2 -mb-5 bg-white px-5 pt-3 pb-5 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6 dark:bg-neutral-900">
+                        <!-- detracción a medio decidir: por qué el botón está apagado -->
+                        <p v-if="editorDetraccionAbierto" class="mb-1.5 text-center text-xs text-amber-700 dark:text-amber-400" data-detraccion-pendiente="editor">
+                            Toca Aplicar o Cancelar en la detracción para continuar
+                        </p>
+                        <p v-else-if="mezclaPendiente && puedeAjustarDetraccion" class="mb-1.5 text-center text-xs text-amber-700 dark:text-amber-400" data-detraccion-pendiente="mezcla">
+                            Elige el tipo de detracción para continuar
+                        </p>
                         <button
                             class="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-base font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                             :class="condicion === 'credito' ? 'bg-amber-500 hover:bg-amber-600' : 'bg-emerald-600 hover:bg-emerald-700'"
@@ -3195,13 +3826,15 @@ const claseInput =
                                 : condicion === 'credito'
                                     ? abono.activo && abonoValido
                                         ? `Fiar ${dinero(saldoCredito)} · a cuenta ${dinero(montoAbono)}`
-                                        : `Fiar · ${dinero(total)}`
+                                        : `Fiar · ${dinero(totalNeto)}`
                                     : sinSaldo
                                         ? 'Entregar · pagado con el adelanto'
                                         : esBilletera
                                             ? `Ya pagó · Confirmar ${dinero(aCobrar)}`
-                                            : pedidoEnVenta
-                                                ? `Entregar y cobrar · ${dinero(aCobrar)}`
+                                            : adelantoExcedeNeto
+                                                ? 'Entregar pedido'
+                                                : pedidoEnVenta
+                                                    ? `Entregar y cobrar · ${dinero(aCobrar)}`
                                                 : `Confirmar venta · ${dinero(aCobrar)}` }}
                         </button>
                     </div>

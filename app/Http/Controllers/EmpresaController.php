@@ -12,6 +12,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -39,6 +40,20 @@ class EmpresaController extends Controller
                 'canal_venta_activo' => (bool) $empresa->canal_venta_activo,
                 // opción: cotizar y vender también en dólares
                 'moneda_usd_activo' => (bool) $empresa->moneda_usd_activo,
+                // opción: detracciones (SPOT) en facturas, y la cuenta de detracciones del Banco de la Nación
+                'detraccion_activo' => (bool) $empresa->detraccion_activo,
+                'detraccion_cuenta_bn' => $empresa->detraccion_cuenta_bn,
+                // opción: retenciones del IGV en facturas a clientes que son agentes de retención
+                'retencion_activo' => (bool) $empresa->retencion_activo,
+                // opción: datos para el contador (base, IGV y no gravado) al registrar una compra
+                'compras_contable_activo' => (bool) $empresa->compras_contable_activo,
+                // opción: n.º de orden de compra del cliente al cotizar y al vender
+                'orden_cliente_activo' => (bool) $empresa->orden_cliente_activo,
+                // opción: órdenes de compra y de servicio a proveedores, y quién las firma
+                'ordenes_compra_activo' => (bool) $empresa->ordenes_compra_activo,
+                'orden_firma_nombre' => $empresa->orden_firma_nombre,
+                'orden_firma_cargo' => $empresa->orden_firma_cargo,
+                'orden_firma_url' => $empresa->orden_firma_url,
                 // para el acceso a la facturación electrónica (se configura en su propia pantalla)
                 'facturacion_electronica' => (bool) $empresa->facturacion_electronica,
                 'entorno_sunat' => $empresa->entorno_sunat,
@@ -149,7 +164,26 @@ class EmpresaController extends Controller
             'series_activo' => ['nullable', 'boolean'],
             'canal_venta_activo' => ['nullable', 'boolean'],
             'moneda_usd_activo' => ['nullable', 'boolean'],
+            'detraccion_activo' => ['nullable', 'boolean'],
+            // cuenta de detracciones del Banco de la Nación: solo dígitos y guiones
+            'detraccion_cuenta_bn' => ['nullable', 'string', 'regex:/^[0-9-]{8,20}$/'],
+            'retencion_activo' => ['nullable', 'boolean'],
+            'compras_contable_activo' => ['nullable', 'boolean'],
+            'orden_cliente_activo' => ['nullable', 'boolean'],
+            'ordenes_compra_activo' => ['nullable', 'boolean'],
+            'orden_firma_nombre' => ['nullable', 'string', 'max:120'],
+            'orden_firma_cargo' => ['nullable', 'string', 'max:80'],
+            'orden_firma' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:1024'],
+            'orden_firma_eliminar' => ['nullable', 'boolean'],
         ], [
+            'orden_firma_nombre.max' => 'El nombre de quien firma no debe pasar de 120 caracteres.',
+            'orden_firma_cargo.max' => 'El cargo no debe pasar de 80 caracteres.',
+            'orden_firma.image' => 'La firma debe ser una imagen.',
+            'orden_firma.mimes' => 'Formatos permitidos para la firma: JPG, PNG o WEBP.',
+            'orden_firma.max' => 'La imagen de la firma no debe pesar más de 1 MB.',
+            'orden_firma.uploaded' => 'No se pudo subir la firma. Prueba con una imagen que pese menos de 1 MB.',
+            'detraccion_cuenta_bn.regex' => 'La cuenta de detracciones lleva solo números y guiones (de 8 a 20 caracteres).',
+            'detraccion_cuenta_bn.string' => 'La cuenta de detracciones lleva solo números y guiones (de 8 a 20 caracteres).',
             'pie_cotizacion.max' => 'El texto al pie de la cotización no debe pasar de 1000 caracteres.',
             'razon_social.required' => 'Ingresa la razón social.',
             'rubro_codigo.required' => 'Elige el rubro.',
@@ -159,6 +193,30 @@ class EmpresaController extends Controller
         ]);
 
         $empresa = $request->user()->empresa;
+
+        // detracciones: cada campo solo cambia si el formulario lo envía (una pantalla que aún no conoce la opción
+        // no la apaga). Para tenerla encendida hace falta la cuenta del Banco de la Nación: va impresa y en el XML
+        // de cada factura con detracción. Se comprueba antes de tocar el logo: si se rechaza, no cambia nada
+        if ($request->has('detraccion_activo')) {
+            $datos['detraccion_activo'] = $request->boolean('detraccion_activo');
+        } else {
+            unset($datos['detraccion_activo']);
+        }
+        if ($request->has('detraccion_cuenta_bn')) {
+            $datos['detraccion_cuenta_bn'] = filled($datos['detraccion_cuenta_bn'] ?? null) ? trim((string) $datos['detraccion_cuenta_bn']) : null;
+        } else {
+            unset($datos['detraccion_cuenta_bn']);
+        }
+        if (array_key_exists('detraccion_activo', $datos) || array_key_exists('detraccion_cuenta_bn', $datos)) {
+            $quedaActiva = $datos['detraccion_activo'] ?? (bool) $empresa->detraccion_activo;
+            $quedaCuenta = array_key_exists('detraccion_cuenta_bn', $datos) ? $datos['detraccion_cuenta_bn'] : $empresa->detraccion_cuenta_bn;
+
+            if ($quedaActiva && blank($quedaCuenta)) {
+                throw ValidationException::withMessages([
+                    'detraccion_cuenta_bn' => 'Para usar detracciones escribe tu cuenta de detracciones del Banco de la Nación.',
+                ]);
+            }
+        }
 
         if ($request->hasFile('logo')) {
             $ruta = $request->file('logo')->store('logos', 'public');
@@ -180,6 +238,50 @@ class EmpresaController extends Controller
         } else {
             unset($datos['moneda_usd_activo']);
         }
+        // retenciones del IGV: igual, solo cambia si el formulario lo envía, y solo se escribe cuando el valor
+        // enviado difiere del guardado (guardar la empresa sin tocar el interruptor no toca esa columna)
+        if ($request->has('retencion_activo') && $request->boolean('retencion_activo') !== (bool) $empresa->retencion_activo) {
+            $datos['retencion_activo'] = $request->boolean('retencion_activo');
+        } else {
+            unset($datos['retencion_activo']);
+        }
+        // datos para el contador en compras: igual que las retenciones (solo si se envía y solo si cambia)
+        if ($request->has('compras_contable_activo') && $request->boolean('compras_contable_activo') !== (bool) $empresa->compras_contable_activo) {
+            $datos['compras_contable_activo'] = $request->boolean('compras_contable_activo');
+        } else {
+            unset($datos['compras_contable_activo']);
+        }
+        // n.º de orden de compra del cliente: igual (solo si se envía y solo si cambia)
+        if ($request->has('orden_cliente_activo') && $request->boolean('orden_cliente_activo') !== (bool) $empresa->orden_cliente_activo) {
+            $datos['orden_cliente_activo'] = $request->boolean('orden_cliente_activo');
+        } else {
+            unset($datos['orden_cliente_activo']);
+        }
+        // órdenes de compra: el interruptor y el nombre y cargo de quien firma, igual (solo si se envían y solo si
+        // cambian). Guardar la empresa sin tocarlos no escribe esas columnas
+        if ($request->has('ordenes_compra_activo') && $request->boolean('ordenes_compra_activo') !== (bool) $empresa->ordenes_compra_activo) {
+            $datos['ordenes_compra_activo'] = $request->boolean('ordenes_compra_activo');
+        } else {
+            unset($datos['ordenes_compra_activo']);
+        }
+        foreach (['orden_firma_nombre', 'orden_firma_cargo'] as $campo) {
+            $valor = filled($datos[$campo] ?? null) ? trim((string) $datos[$campo]) : null;
+            if ($request->has($campo) && $valor !== $empresa->{$campo}) {
+                $datos[$campo] = $valor;
+            } else {
+                unset($datos[$campo]);
+            }
+        }
+        // imagen de la firma (opcional): se sube y se borra como el logo
+        if ($request->hasFile('orden_firma')) {
+            $ruta = $request->file('orden_firma')->store('firmas', 'public');
+            $this->eliminarFirmaLocal($empresa->orden_firma_url);
+            $datos['orden_firma_url'] = Storage::url($ruta);
+        } elseif ($request->boolean('orden_firma_eliminar') && $empresa->orden_firma_url) {
+            $this->eliminarFirmaLocal($empresa->orden_firma_url);
+            $datos['orden_firma_url'] = null;
+        }
+        unset($datos['orden_firma'], $datos['orden_firma_eliminar']);
 
         $empresa->update($datos);
 
@@ -279,6 +381,14 @@ class EmpresaController extends Controller
     private function autorizarAdmin(Request $request): void
     {
         abort_unless($request->user()->can('empresa.gestionar'), 403);
+    }
+
+    /** Borra la imagen de la firma de las órdenes solo si fue subida a nuestro almacenamiento. */
+    private function eliminarFirmaLocal(?string $url): void
+    {
+        if ($url && str_starts_with($url, '/storage/')) {
+            Storage::disk('public')->delete(substr($url, strlen('/storage/')));
+        }
     }
 
     /** Borra el archivo del logo solo si fue subido a nuestro almacenamiento. */

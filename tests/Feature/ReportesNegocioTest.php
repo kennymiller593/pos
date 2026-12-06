@@ -70,7 +70,7 @@ class ReportesNegocioTest extends TestCase
         $this->reporte('tipo=inventado')->assertInertia(fn (Assert $pagina) => $pagina
             ->component('Reportes/Index')
             ->where('filtros.tipo', 'ventas')
-            ->has('catalogo', 6)
+            ->has('catalogo', 7)
             ->where('catalogo.0.grupo', 'Ventas')
             // detalle, con sus productos, por producto, categoría, vendedor, hora y día (sin canal: la empresa no lo usa)
             ->has('catalogo.0.reportes', 7)

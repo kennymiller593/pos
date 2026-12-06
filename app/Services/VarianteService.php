@@ -166,6 +166,11 @@ class VarianteService
         $filas = collect($datos['variantes'] ?? [])->keyBy(fn ($f) => self::clave($f['valores'] ?? []));
         $precioBase = (float) $datos['precio_base'];
         $serie = isset($datos['controla_serie']) ? (bool) $datos['controla_serie'] : null;
+        // detracción del modelo (solo empresas con la opción): código y porcentaje para todas sus variantes; null = no se toca
+        $detraccion = $usuario->empresa->detraccion_activo && is_array($datos['detraccion'] ?? null)
+            ? ['detraccion_codigo' => $datos['detraccion']['detraccion_codigo'] ?? null, 'detraccion_porcentaje' => $datos['detraccion']['detraccion_porcentaje'] ?? null]
+            : null;
+        $heredaDetraccion = (bool) $usuario->empresa->detraccion_activo;
         $costo = round((float) ($datos['costo'] ?? 0), 6);
         $puedePrecios = $usuario->can('productos.precios');
         $puedeStock = $usuario->can('stock.ajustar') && $sucursalId !== null;
@@ -185,10 +190,10 @@ class VarianteService
         // mismo candado que el alta y la importación de productos: los códigos internos (P0001...) no se repiten.
         // 60 s de vida como en la importación: un modelo de 200 variantes no debe soltarlo a medias.
         $grupo = Cache::lock("producto-codigo:{$empresaId}", 60)->block(10, function () use (
-            $usuario, $datos, $grupo, $sucursalId, $empresaId, $atributos, $filas, $precioBase, $costo, $puedePrecios, $puedeStock, $afectacion, $omitidasAntes, $serie, &$cambiosPrecio,
+            $usuario, $datos, $grupo, $sucursalId, $empresaId, $atributos, $filas, $precioBase, $costo, $puedePrecios, $puedeStock, $afectacion, $omitidasAntes, $serie, $detraccion, $heredaDetraccion, &$cambiosPrecio,
         ) {
             return DB::transaction(function () use (
-                $usuario, $datos, $grupo, $sucursalId, $empresaId, $atributos, $filas, $precioBase, $costo, $puedePrecios, $puedeStock, $afectacion, $omitidasAntes, $serie, &$cambiosPrecio,
+                $usuario, $datos, $grupo, $sucursalId, $empresaId, $atributos, $filas, $precioBase, $costo, $puedePrecios, $puedeStock, $afectacion, $omitidasAntes, $serie, $detraccion, $heredaDetraccion, &$cambiosPrecio,
             ) {
                 // el siguiente código se calcula una vez bajo el candado y se va sumando en memoria
                 $siguienteCodigo = (int) substr(Producto::siguienteCodigo($empresaId), 1);
@@ -208,9 +213,17 @@ class VarianteService
                     Producto::where('grupo_id', $grupo->id)->where('controla_serie', ! $serie)->update(['controla_serie' => $serie]);
                 }
 
+                // detracción a nivel de modelo: todas sus variantes (también las inactivas) quedan igual
+                if ($detraccion !== null && $grupo->exists) {
+                    Producto::where('grupo_id', $grupo->id)->update($detraccion);
+                }
+
                 $existentes = $grupo->variantes()->with('presentaciones')->get();
                 // las variantes que se creen ahora: lo pedido o, si no se dijo nada, como las que ya hay
                 $serieNuevas = $serie ?? $grupo->controlaSerie($existentes);
+                $detraccionNuevas = $detraccion ?? ($heredaDetraccion && ($modeloDe = $existentes->first(fn (Producto $p) => filled($p->detraccion_codigo)))
+                    ? ['detraccion_codigo' => $modeloDe->detraccion_codigo, 'detraccion_porcentaje' => $modeloDe->detraccion_porcentaje]
+                    : []);
                 $porClave = $existentes->keyBy(fn (Producto $p) => self::clave(self::valoresDe($p, $atributos)));
 
                 // la unidad se fija al crear el modelo: las variantes nuevas siguen la de las que ya existen
@@ -289,6 +302,7 @@ class VarianteService
                         'controla_serie' => $serieNuevas,
                         'stock_minimo' => 0,
                         'activo' => true,
+                        ...$detraccionNuevas,
                         ...$comunes,
                     ]);
                     $variante->codigo_interno = 'P'.str_pad((string) $siguienteCodigo++, 4, '0', STR_PAD_LEFT);

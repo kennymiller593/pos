@@ -15,19 +15,25 @@ use App\Models\MovimientoPuntos;
 use App\Models\Pedido;
 use App\Models\Producto;
 use App\Models\ProductoSerie;
+use App\Models\TipoAfectacionIgv;
 use App\Models\TipoDocumentoIdentidad;
 use App\Services\CajaService;
 use App\Services\CobroQrService;
 use App\Services\CotizacionService;
+use App\Services\DetraccionService;
 use App\Services\PedidoService;
 use App\Services\PuntosService;
+use App\Services\RetencionService;
 use App\Services\SerieService;
 use App\Services\TipoCambioService;
 use App\Services\VarianteService;
 use App\Services\VentaService;
 use App\Support\ContextoSucursal;
+use App\Support\Detracciones;
 use App\Support\DocumentoIdentidad;
 use App\Support\Moneda;
+use App\Support\OrdenCliente;
+use App\Support\Retenciones;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -59,6 +65,12 @@ class PosController extends Controller
 
         $sucursalId = $apertura->caja->sucursal_id;
         $empresaId = $request->user()->empresa_id;
+        // detracciones (opción por empresa): solo entonces cada producto trae su código y porcentaje
+        $conDetraccion = (bool) $request->user()->empresa->detraccion_activo;
+        // retenciones del IGV (opción por empresa): solo entonces cada producto dice si está gravado con IGV,
+        // para que la pantalla calcule la base de la retención como el servidor
+        $conRetencion = (bool) $request->user()->empresa->retencion_activo;
+        $afectacionesGravadas = $conRetencion ? TipoAfectacionIgv::where('afecto', true)->pluck('codigo')->map(fn ($c) => trim((string) $c))->all() : [];
 
         $productos = Producto::query()
             ->where('empresa_id', $empresaId)
@@ -66,7 +78,7 @@ class PosController extends Controller
             ->with(['presentaciones' => fn ($q) => $q->where('activo', true)->orderByDesc('es_default')->orderBy('nombre')])
             ->withSum(['stock as stock' => fn ($q) => $q->where('sucursal_id', $sucursalId)], 'cantidad')
             ->orderBy('nombre')
-            ->get(['id', 'nombre', 'codigo_interno', 'categoria_id', 'controla_stock', 'controla_serie', 'permite_fraccion', 'imagen_url', 'grupo_id', 'atributos', 'variante_orden'])
+            ->get(['id', 'nombre', 'codigo_interno', 'categoria_id', 'controla_stock', 'controla_serie', 'permite_fraccion', 'imagen_url', 'grupo_id', 'atributos', 'variante_orden', ...($conDetraccion ? ['detraccion_codigo', 'detraccion_porcentaje'] : []), ...($conRetencion ? ['tipo_afectacion_codigo'] : [])])
             ->filter(fn ($p) => $p->presentaciones->isNotEmpty())
             ->values();
 
@@ -100,6 +112,10 @@ class PosController extends Controller
                 'stock' => $p->controla_serie ? (float) min((float) ($p->stock ?? 0), (int) ($vendibles[$p->id] ?? 0)) : (float) ($p->stock ?? 0),
                 // solo en variantes de un modelo: grupo_id, grupo, atributos y variante_orden
                 ...VarianteService::camposDeVariante($p, $modelos),
+                // solo con la opción de detracciones: null si el producto no está sujeto (o su código ya no se ofrece)
+                ...($conDetraccion ? $this->detraccionDeProducto($p) : []),
+                // solo con la opción de retenciones: si el producto está gravado con IGV (entra en la base de la retención)
+                ...($conRetencion ? ['gravado' => in_array(trim((string) $p->tipo_afectacion_codigo), $afectacionesGravadas, true)] : []),
                 'presentaciones' => $p->presentaciones->map(fn ($pres) => [
                     'id' => $pres->id,
                     'nombre' => $pres->nombre,
@@ -116,6 +132,12 @@ class PosController extends Controller
             // vender en dólares (solo si la empresa lo activó): el selector de moneda, el tipo de cambio de hoy
             // (null = no se pudo obtener: la pantalla lo pide a mano) y los medios de pago en dólares
             ...$this->propsDolares($request->user()->empresa),
+            // detracciones en facturas: { activo: false } o { activo, cuenta, catalogo, puedeAjustar }
+            'detraccion' => $this->propDetraccion($request),
+            // retenciones del IGV en facturas a agentes de retención: { activo: false } o { activo, porcentaje, minimo, puedeAjustar }
+            'retencion' => $this->propRetencion($request),
+            // solo con la opción: el cobro muestra el campo "N.º de orden de compra del cliente"
+            ...($request->user()->empresa->orden_cliente_activo ? ['ordenCliente' => true] : []),
             // QR de Yape/Plin para mostrar al cliente: el de la sucursal de la caja o, si no tiene, el de la empresa
             'cobrosQr' => app(CobroQrService::class)->de($request->user()->empresa, $apertura->caja->sucursal),
             'tiposDocumento' => TipoDocumentoIdentidad::orderBy('codigo')->get(['codigo', 'nombre']),
@@ -145,6 +167,71 @@ class PosController extends Controller
             'mediosPagoUsd' => $activo
                 ? MedioPago::elegiblesEn(Moneda::USD)->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia'])
                 : [],
+        ];
+    }
+
+    /**
+     * Prop "detraccion" del POS. Con la opción apagada solo dice que no está activa; encendida trae la cuenta del
+     * Banco de la Nación (null = falta configurarla: la venta con detracción se rechazará), el catálogo para el
+     * ajuste al cobrar y si este usuario puede cambiarla o quitarla.
+     *
+     * @return array{activo: bool, cuenta?: ?string, catalogo?: list<array<string, mixed>>, puedeAjustar?: bool}
+     */
+    private function propDetraccion(Request $request): array
+    {
+        $empresa = $request->user()->empresa;
+
+        if (! $empresa->detraccion_activo) {
+            return ['activo' => false];
+        }
+
+        return [
+            'activo' => true,
+            'cuenta' => filled($empresa->detraccion_cuenta_bn) ? (string) $empresa->detraccion_cuenta_bn : null,
+            'catalogo' => Detracciones::disponibles(),
+            'puedeAjustar' => $request->user()->can(DetraccionService::PERMISO_AJUSTE),
+        ];
+    }
+
+    /**
+     * Prop "retencion" del POS. Con la opción apagada solo dice que no está activa; encendida trae el porcentaje,
+     * el mínimo (en soles) que la factura debe superar y si este usuario puede no aplicarla.
+     *
+     * @return array{activo: bool, porcentaje?: float, minimo?: float, puedeAjustar?: bool}
+     */
+    private function propRetencion(Request $request): array
+    {
+        if (! $request->user()->empresa->retencion_activo) {
+            return ['activo' => false];
+        }
+
+        return [
+            'activo' => true,
+            'porcentaje' => Retenciones::PORCENTAJE,
+            'minimo' => Retenciones::MINIMO,
+            'puedeAjustar' => $request->user()->can(RetencionService::PERMISO_AJUSTE),
+        ];
+    }
+
+    /**
+     * Código y porcentaje de detracción del producto, como los usará la venta: un código que ya no se ofrece
+     * cuenta como "sin detracción" y sin porcentaje propio va el sugerido del catálogo.
+     *
+     * @return array{detraccion_codigo: ?string, detraccion_porcentaje: ?float}
+     */
+    private function detraccionDeProducto(Producto $producto): array
+    {
+        $codigo = trim((string) $producto->detraccion_codigo);
+
+        if (! Detracciones::valido($codigo)) {
+            return ['detraccion_codigo' => null, 'detraccion_porcentaje' => null];
+        }
+
+        $porcentaje = (float) $producto->detraccion_porcentaje;
+
+        return [
+            'detraccion_codigo' => $codigo,
+            'detraccion_porcentaje' => $porcentaje > 0 ? $porcentaje : Detracciones::sugerido($codigo),
         ];
     }
 
@@ -197,6 +284,7 @@ class PosController extends Controller
                 'telefono' => $cliente->telefono,
                 'limite_credito' => (float) $cliente->limite_credito,
                 'deuda' => (float) CuentaPorCobrar::where('cliente_id', $cliente->id)->where('estado', '!=', 'pagado')->sum(DB::raw(CuentaPorCobrar::SQL_SALDO_SOLES)),
+                ...$this->agenteRetencionDe($request, $cliente),
             ] : null,
             'items' => $pedido->detalles->map(fn ($d) => [
                 'presentacion_id' => $d->presentacion_id,
@@ -230,6 +318,11 @@ class PosController extends Controller
             // del día en que se cotizó: la venta toma el de hoy
             'moneda' => $cotizacion->monedaCodigo(),
             'tipo_cambio' => (float) $cotizacion->tipo_cambio,
+            // solo con la opción y si la cotización lo trae: el n.º de orden de compra del cliente llega
+            // precargado al cobro (y se puede cambiar)
+            ...($request->user()->empresa->orden_cliente_activo && filled($cotizacion->orden_compra_cliente)
+                ? ['orden_compra_cliente' => $cotizacion->orden_compra_cliente]
+                : []),
             'cliente' => $cliente ? [
                 'id' => $cliente->id,
                 'nombre' => $cliente->nombre,
@@ -239,6 +332,7 @@ class PosController extends Controller
                 'email' => $cliente->email,
                 'limite_credito' => (float) $cliente->limite_credito,
                 'deuda' => (float) CuentaPorCobrar::where('cliente_id', $cliente->id)->where('estado', '!=', 'pagado')->sum(DB::raw(CuentaPorCobrar::SQL_SALDO_SOLES)),
+                ...$this->agenteRetencionDe($request, $cliente),
             ] : null,
             'items' => $cotizacion->detalles->map(fn ($d) => [
                 'presentacion_id' => $d->presentacion_id,
@@ -248,6 +342,19 @@ class PosController extends Controller
                 'descuento' => (float) $d->descuento,
             ]),
         ];
+    }
+
+    /**
+     * Solo con la opción de retenciones: si el cliente es agente de retención, para los datos de cliente del POS.
+     * Sin la opción no añade nada.
+     *
+     * @return array{agente_retencion?: bool}
+     */
+    private function agenteRetencionDe(Request $request, Cliente $cliente): array
+    {
+        return $request->user()->empresa->retencion_activo
+            ? ['agente_retencion' => (bool) $cliente->agente_retencion]
+            : [];
     }
 
     public function clientes(Request $request): JsonResponse
@@ -265,6 +372,8 @@ class PosController extends Controller
                 ->where('empresa_id', $request->user()->empresa_id)
                 ->addSelect([
                     'id', 'nombre', 'tipo_documento_codigo', 'numero_documento', 'direccion', 'email', 'telefono', 'limite_credito', 'puntos',
+                    // solo con la opción de retenciones: si el cliente es agente de retención
+                    ...($request->user()->empresa->retencion_activo ? ['agente_retencion'] : []),
                     'deuda' => CuentaPorCobrar::query()
                         // en soles: el límite de crédito es en soles y la deuda puede incluir ventas en dólares
                         ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0)')
@@ -363,15 +472,22 @@ class PosController extends Controller
             'nombre' => ['required', 'string', 'max:200'],
             'telefono' => ['nullable', 'string', 'max:20'],
             'limite_credito' => ['nullable', 'numeric', 'min:0'],
+            'agente_retencion' => ['nullable', 'boolean'],
         ], [
             'nombre.required' => 'Ingresa el nombre.',
             'numero_documento.unique' => 'Ya tienes un cliente con este documento.',
         ]);
 
+        // agente de retención: solo se guarda en empresas con la opción y en clientes con RUC
+        $conRetencion = (bool) $request->user()->empresa->retencion_activo;
+        $esAgente = $conRetencion && $datos['tipo_documento_codigo'] === DocumentoIdentidad::RUC && $request->boolean('agente_retencion');
+        unset($datos['agente_retencion']);
+
         $cliente = Cliente::create([
             ...$datos,
             'limite_credito' => $datos['limite_credito'] ?? 0,
             'empresa_id' => $empresaId,
+            ...($esAgente ? ['agente_retencion' => true] : []),
         ]);
 
         return response()->json([
@@ -383,6 +499,7 @@ class PosController extends Controller
             'limite_credito' => (float) $cliente->limite_credito,
             'deuda' => 0,
             'puntos' => 0,
+            ...($conRetencion ? ['agente_retencion' => $esAgente] : []),
         ], 201);
     }
 
@@ -433,6 +550,9 @@ class PosController extends Controller
             }
         }
 
+        // ajuste manual de la detracción: forzarla exige código y porcentaje
+        $fuerzaDetraccion = is_array($request->input('detraccion')) && $request->boolean('detraccion.aplicar');
+
         $datos = $request->validate([
             'tipo_comprobante_codigo' => ['required', $tiposPermitidos],
             'moneda' => ['nullable', Rule::in(Moneda::TODAS)],
@@ -463,7 +583,29 @@ class PosController extends Controller
             'abono.referencia' => ['nullable', 'string', 'max:100'],
             'clave' => ['nullable', 'uuid'],
             'canal_venta' => ['nullable', Rule::in(['tienda', 'online'])],
+            // ajuste del cajero a la detracción de una factura (ausente = se aplica sola): quitarla o forzar código y %.
+            // Los importes nunca vienen del navegador: los calcula el servidor
+            'detraccion' => ['nullable', 'array'],
+            'detraccion.aplicar' => ['required_with:detraccion', 'boolean'],
+            'detraccion.codigo' => [$fuerzaDetraccion ? 'required' : 'nullable', 'string', Rule::in(Detracciones::codigos())],
+            'detraccion.porcentaje' => [$fuerzaDetraccion ? 'required' : 'nullable', 'numeric', 'min:0.01', 'max:100'],
+            // ajuste del cajero a la retención del IGV (ausente = se aplica sola): lo único que puede pedir es no aplicarla
+            'retencion' => ['nullable', 'array'],
+            'retencion.aplicar' => ['required_with:retencion', 'boolean'],
+            // n.º de orden de compra del cliente: solo se valida (y se guarda) en empresas con la opción
+            ...($empresa->orden_cliente_activo ? ['orden_compra_cliente' => OrdenCliente::reglas()] : []),
         ], [
+            ...OrdenCliente::mensajes(),
+            'retencion.aplicar.required_with' => 'Indica si la venta lleva retención.',
+            'retencion.aplicar.boolean' => 'Indica si la venta lleva retención.',
+            'detraccion.aplicar.required_with' => 'Indica si la venta lleva detracción.',
+            'detraccion.aplicar.boolean' => 'Indica si la venta lleva detracción.',
+            'detraccion.codigo.required' => 'Elige el tipo de detracción.',
+            'detraccion.codigo.in' => 'Elige el tipo de detracción de la lista.',
+            'detraccion.porcentaje.required' => 'Indica el porcentaje de detracción.',
+            'detraccion.porcentaje.numeric' => 'El porcentaje de detracción debe ser un número.',
+            'detraccion.porcentaje.min' => 'El porcentaje de detracción debe estar entre 0.01 y 100.',
+            'detraccion.porcentaje.max' => 'El porcentaje de detracción debe estar entre 0.01 y 100.',
             'items.required' => 'El carrito está vacío.',
             'items.*.series.max' => 'Máximo '.SerieService::MAX_POR_LINEA_VENTA.' equipos con serie por línea; agrega otra línea o haz otra venta.',
             'pagos.required' => 'Indica cómo se pagó la venta.',
@@ -485,12 +627,46 @@ class PosController extends Controller
 
         $datos['moneda'] = $moneda;
 
+        // el ajuste de la detracción queda en su forma mínima (o fuera, si no vino): así entra en la firma
+        $ajusteDetraccion = null;
+        if (is_array($datos['detraccion'] ?? null) && array_key_exists('aplicar', $datos['detraccion'])) {
+            $ajusteDetraccion = filter_var($datos['detraccion']['aplicar'], FILTER_VALIDATE_BOOLEAN)
+                ? ['aplicar' => true, 'codigo' => (string) $datos['detraccion']['codigo'], 'porcentaje' => round((float) $datos['detraccion']['porcentaje'], 2)]
+                : ['aplicar' => false];
+        }
+        unset($datos['detraccion']);
+        if ($ajusteDetraccion !== null) {
+            $datos['detraccion'] = $ajusteDetraccion;
+        }
+
+        // lo mismo el ajuste de la retención: solo queda cuando pide NO aplicarla ("aplicar: true" es lo automático)
+        $quitaRetencion = is_array($datos['retencion'] ?? null) && array_key_exists('aplicar', $datos['retencion'])
+            && ! filter_var($datos['retencion']['aplicar'], FILTER_VALIDATE_BOOLEAN);
+        unset($datos['retencion']);
+        if ($quitaRetencion) {
+            $datos['retencion'] = ['aplicar' => false];
+        }
+
+        // n.º de orden de compra del cliente: solo queda en la venta si la empresa tiene la opción y vino escrito
+        // (sin la opción se ignora aunque el navegador lo envíe)
+        $ordenCliente = $empresa->orden_cliente_activo ? OrdenCliente::normalizar($datos['orden_compra_cliente'] ?? null) : null;
+        unset($datos['orden_compra_cliente']);
+        if ($ordenCliente !== null) {
+            $datos['orden_compra_cliente'] = $ordenCliente;
+        }
+
         // la misma venta enviada dos veces (doble clic, recarga, respuesta que no llegó) se registra una sola vez:
         // el POS manda una clave por carrito y con ella se devuelve la venta ya hecha en vez de repetirla
         $claveCache = filled($datos['clave'] ?? null) ? "pos.venta.{$request->user()->id}.{$datos['clave']}" : null;
         $firma = md5(json_encode([$datos['tipo_comprobante_codigo'], $datos['cliente_id'] ?? null, $esCredito, $datos['items'], $datos['pagos'] ?? [], $datos['abono'] ?? null, $datos['pedido_id'] ?? null,
             // la moneda solo entra en la firma cuando es dólares: en soles la firma es la de siempre
-            ...($moneda === Moneda::USD ? [$moneda] : [])]));
+            ...($moneda === Moneda::USD ? [$moneda] : []),
+            // lo mismo el ajuste de la detracción: solo entra si vino
+            ...($ajusteDetraccion !== null ? [['detraccion' => $ajusteDetraccion]] : []),
+            // y el de la retención, solo si pidió no aplicarla
+            ...($quitaRetencion ? [['retencion' => ['aplicar' => false]]] : []),
+            // y el n.º de orden de compra del cliente, solo si vino
+            ...($ordenCliente !== null ? [['orden_compra_cliente' => $ordenCliente]] : [])]));
         if ($claveCache && ($previa = Cache::get($claveCache)) && $previa['firma'] === $firma) {
             $registrada = Comprobante::whereKey($previa['id'])->where('empresa_id', $empresa->id)->first();
             if ($registrada) {
@@ -606,16 +782,49 @@ class PosController extends Controller
             $comprobante->loadMissing('cuentaPorCobrar.cobros.medioPago');
             $abono = $comprobante->cuentaPorCobrar?->abonoInicial();
             // montoDocumento: en dólares, lo dejado a cuenta en dólares (monto es su equivalente en soles)
-            $saldo = round((float) $comprobante->total - (float) ($abono?->montoDocumento() ?? 0), 2);
+            // (totalACobrar: con detracción lo fiado es el neto; sin ella es el total, como siempre)
+            $saldo = round($comprobante->totalACobrar() - (float) ($abono?->montoDocumento() ?? 0), 2);
         }
 
         $mensaje = match (true) {
             $yaRegistrada => "La venta {$numero} por {$s} {$total} ya estaba registrada; no se repitió.",
-            $pedido !== null => "Pedido {$pedido->codigo()} entregado con {$numero} por S/ {$total}: adelanto S/ ".number_format($pedido->totalAdelantos(), 2).', cobrado ahora S/ '.number_format(max(0, (float) $comprobante->total - $pedido->totalAdelantos()), 2).'.',
+            $pedido !== null => "Pedido {$pedido->codigo()} entregado con {$numero} por S/ {$total}: adelanto S/ ".number_format($pedido->totalAdelantos(), 2).', cobrado ahora S/ '.number_format(max(0, $comprobante->totalACobrar() - $pedido->totalAdelantos()), 2).'.',
             $esCredito && $abono => "Venta {$numero} al crédito por {$s} {$total} registrada a \"{$comprobante->cliente_nombre}\": a cuenta {$s} ".number_format($abono->montoDocumento(), 2).", saldo {$s} ".number_format($saldo, 2).'.',
             $esCredito => "Venta {$numero} al crédito por {$s} {$total} registrada a \"{$comprobante->cliente_nombre}\".",
             default => "Venta {$numero} registrada por {$s} {$total}.",
         };
+
+        // factura con detracción: el aviso dice cuánto deposita el cliente en el banco y cuánto paga al negocio
+        $detraccion = $comprobante->tieneDetraccion() ? [
+            'codigo' => trim((string) $comprobante->detraccion_codigo),
+            'nombre' => Detracciones::etiqueta($comprobante->detraccion_codigo),
+            'porcentaje' => (float) $comprobante->detraccion_porcentaje,
+            // monto: en soles y sin decimales (lo que se deposita); monto_moneda: lo descontado del cobro, en la moneda de la venta
+            'monto' => (float) $comprobante->detraccion_monto,
+            'monto_moneda' => (float) $comprobante->detraccion_monto_moneda,
+            'cuenta' => $comprobante->detraccion_cuenta,
+        ] : null;
+
+        // con detracción el aviso queda corto: los importes (lo que paga el cliente y lo que deposita) van en la
+        // pantalla de venta exitosa, cada uno en su línea
+        if ($detraccion && ! $yaRegistrada) {
+            $mensaje = $pedido !== null
+                ? "Pedido {$pedido->codigo()} entregado con la factura {$numero}."
+                : "Factura {$numero} registrada.";
+        }
+
+        // factura con retención del IGV: igual, el aviso queda corto y los importes van en la venta exitosa
+        $retencion = $comprobante->tieneRetencion() ? [
+            'porcentaje' => (float) $comprobante->retencion_porcentaje,
+            // en la moneda de la venta
+            'monto' => (float) $comprobante->retencion_monto,
+        ] : null;
+
+        if ($retencion && ! $yaRegistrada) {
+            $mensaje = $pedido !== null
+                ? "Pedido {$pedido->codigo()} entregado con la factura {$numero}."
+                : "Factura {$numero} registrada.";
+        }
 
         return back()
             ->with('ticket', route('comprobantes.ticket', $comprobante))
@@ -641,6 +850,10 @@ class PosController extends Controller
                 'saldo' => $saldo,
                 // entrega de un pedido: lo que ya estaba adelantado (el POS limpia el pedido cargado)
                 'pedido' => $pedido ? ['id' => $pedido->id, 'codigo' => $pedido->codigo(), 'adelanto' => $pedido->totalAdelantos()] : null,
+                // solo en facturas con detracción: sus datos y lo que el cliente paga al negocio (total menos lo detraído)
+                ...($detraccion ? ['detraccion' => $detraccion, 'a_cobrar' => $comprobante->totalACobrar()] : []),
+                // solo en facturas con retención del IGV: lo retenido y lo que el cliente paga al negocio
+                ...($retencion ? ['retencion' => $retencion, 'a_cobrar' => $comprobante->totalACobrar()] : []),
             ])
             ->with('success', $mensaje);
     }

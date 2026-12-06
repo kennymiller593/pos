@@ -33,6 +33,12 @@
         .total-etiqueta { text-align: right; font-weight: 700; }
         .total-valor { text-align: right; font-weight: 700; font-size: 15px; color: #059669; }
 
+        table.items .desglose-fila td { border-bottom: none; padding: 2px 8px; color: #737373; font-size: 11px; }
+        table.items .desglose-etiqueta, table.items .desglose-valor { text-align: right; }
+        table.items .desglose-primera td { padding-top: 12px; }
+        table.items .total-tras-desglose td { padding-top: 6px; }
+        table.items .percepcion-fila td { padding-top: 8px; }
+
         .pie { margin-top: 28px; padding-top: 12px; border-top: 1px solid #e7e5e4; color: #a3a3a3; font-size: 10px; }
     </style>
 </head>
@@ -95,11 +101,44 @@
                     <td class="num">S/ {{ number_format($detalle->total, 2) }}</td>
                 </tr>
             @endforeach
-            <tr class="total-fila">
+            {{-- datos para el contador: solo en las compras que los guardaron; van encima del total, como en una factura --}}
+            @if ($compra->tieneDesglose())
+                <tr class="desglose-fila desglose-primera">
+                    <td colspan="2"></td>
+                    <td class="desglose-etiqueta">Base gravada</td>
+                    <td class="desglose-valor">S/ {{ number_format((float) $compra->total_gravado, 2) }}</td>
+                </tr>
+                <tr class="desglose-fila">
+                    <td colspan="2"></td>
+                    <td class="desglose-etiqueta">IGV</td>
+                    <td class="desglose-valor">S/ {{ number_format((float) $compra->total_igv, 2) }}</td>
+                </tr>
+                @if ((float) $compra->total_no_gravado > 0)
+                    <tr class="desglose-fila">
+                        <td colspan="2"></td>
+                        <td class="desglose-etiqueta">No gravado</td>
+                        <td class="desglose-valor">S/ {{ number_format((float) $compra->total_no_gravado, 2) }}</td>
+                    </tr>
+                @endif
+            @endif
+            <tr @class(['total-fila', 'total-tras-desglose' => $compra->tieneDesglose()])>
                 <td colspan="2"></td>
                 <td class="total-etiqueta">TOTAL</td>
                 <td class="total-valor">S/ {{ number_format($compra->total, 2) }}</td>
             </tr>
+            {{-- percepción que cobró el proveedor: va aparte del total del comprobante y se suma a lo que se le paga --}}
+            @if ($compra->tienePercepcion())
+                <tr class="desglose-fila percepcion-fila">
+                    <td colspan="2"></td>
+                    <td class="desglose-etiqueta">{{ $compra->etiquetaPercepcion() }}</td>
+                    <td class="desglose-valor">S/ {{ number_format((float) $compra->percepcion_monto, 2) }}</td>
+                </tr>
+                <tr class="total-fila total-tras-desglose">
+                    <td colspan="2"></td>
+                    <td class="total-etiqueta">TOTAL A PAGAR</td>
+                    <td class="total-valor">S/ {{ number_format($compra->totalAPagar(), 2) }}</td>
+                </tr>
+            @endif
         </tbody>
     </table>
 

@@ -439,6 +439,17 @@ const claseBotonSec =
                                         <td colspan="2" class="py-2 pr-2 font-bold">Total</td>
                                         <td class="py-2 pl-2 text-right text-base font-bold whitespace-nowrap tabular-nums">{{ soles(d.total) }}</td>
                                     </tr>
+                                    <!-- solo si el proveedor cobró percepción: va aparte del total y se suma a lo pagado -->
+                                    <template v-if="d.percepcion">
+                                        <tr data-detalle-percepcion>
+                                            <td colspan="2" class="py-1 pr-2 text-neutral-600 dark:text-neutral-300">{{ d.percepcion.etiqueta }}</td>
+                                            <td class="py-1 pl-2 text-right whitespace-nowrap tabular-nums">{{ soles(d.percepcion.monto) }}</td>
+                                        </tr>
+                                        <tr data-detalle-total-a-pagar>
+                                            <td colspan="2" class="py-1 pr-2 font-bold">Total a pagar</td>
+                                            <td class="py-1 pl-2 text-right text-base font-bold whitespace-nowrap tabular-nums">{{ soles(d.percepcion.total_a_pagar) }}</td>
+                                        </tr>
+                                    </template>
                                 </tfoot>
                             </table>
                             <div v-if="d.pagos?.length">
@@ -449,6 +460,9 @@ const claseBotonSec =
                                         <span class="font-semibold whitespace-nowrap tabular-nums text-red-600 dark:text-red-400">− {{ soles(p.monto) }}</span>
                                     </li>
                                 </ul>
+                                <p v-if="d.percepcion" class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400" data-detalle-percepcion-nota>
+                                    Incluye {{ soles(d.percepcion.monto) }} de percepción.
+                                </p>
                             </div>
                         </div>
 

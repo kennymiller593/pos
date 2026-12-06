@@ -27,6 +27,9 @@
         }
         table.datos td { padding: 5px 7px; border-bottom: 1px solid #f5f5f4; }
         table.datos tr:nth-child(even) td { background: #fafaf9; }
+        table.datos th.num, table.datos td.num { text-align: right; }
+
+        .nota { color: #737373; font-size: 10px; line-height: 1.45; margin-bottom: 14px; }
 
         .vacio { text-align: center; color: #a3a3a3; padding: 30px 0; }
         .pie { margin-top: 20px; padding-top: 10px; border-top: 1px solid #e7e5e4; color: #a3a3a3; font-size: 9px; }
@@ -55,19 +58,26 @@
         </div>
     @endif
 
+    @if (filled($nota ?? null))
+        <p class="nota">{{ $nota }}</p>
+    @endif
+
+    @php
+        $numericas = array_values((array) ($numericas ?? []));
+    @endphp
     <table class="datos">
         <thead>
             <tr>
-                @foreach ($columnas as $columna)
-                    <th>{{ $columna }}</th>
+                @foreach ($columnas as $i => $columna)
+                    <th{!! in_array($i, $numericas, true) ? ' class="num"' : '' !!}>{{ $columna }}</th>
                 @endforeach
             </tr>
         </thead>
         <tbody>
             @forelse ($filas as $fila)
                 <tr>
-                    @foreach ($fila as $celda)
-                        <td>{{ $celda }}</td>
+                    @foreach ($fila as $i => $celda)
+                        <td{!! in_array($i, $numericas, true) ? ' class="num"' : '' !!}>{{ $celda }}</td>
                     @endforeach
                 </tr>
             @empty

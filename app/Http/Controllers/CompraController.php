@@ -10,29 +10,41 @@ use App\Models\CompraDetalle;
 use App\Models\CuentaPorPagar;
 use App\Models\Lote;
 use App\Models\MedioPago;
+use App\Models\OrdenCompra;
 use App\Models\PagoProveedor;
 use App\Models\Producto;
 use App\Models\ProductoPresentacion;
 use App\Models\Proveedor;
 use App\Models\Sucursal;
+use App\Models\TipoAfectacionIgv;
 use App\Models\TipoComprobante;
 use App\Services\BusquedaProductos;
 use App\Services\CajaService;
 use App\Services\CompraService;
 use App\Services\InventarioService;
+use App\Services\OrdenCompraService;
 use App\Services\SerieService;
+use App\Services\TipoCambioService;
 use App\Services\VarianteService;
+use App\Support\Moneda;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class CompraController extends Controller
 {
+    /** Tasa del IGV con la que la pantalla propone la base y el IGV de una compra (los costos se escriben con IGV). */
+    private const IGV = 0.18;
+
+    /** Datos para el contador que guarda una compra cuando la empresa tiene la opción encendida. */
+    private const CAMPOS_DESGLOSE = ['total_gravado', 'total_igv', 'total_no_gravado'];
+
     public function __construct(
         private readonly InventarioService $inventario,
         private readonly CompraService $comprasService,
@@ -143,16 +155,34 @@ class CompraController extends Controller
             ->download($nombre);
     }
 
-    public function crear(Request $request): Response
+    public function crear(Request $request): Response|RedirectResponse
     {
         $empresaId = $request->user()->empresa_id;
+
+        // convertir una orden de compra en compra (solo con la opción de la empresa): precarga proveedor y líneas.
+        // Sin la opción, ?orden= ni se mira y la pantalla es la de siempre
+        $orden = null;
+        if ($request->user()->empresa->ordenes_compra_activo && $request->filled('orden')) {
+            $orden = $request->user()->can('ordenes_compra.gestionar')
+                ? app(OrdenCompraService::class)->paraConvertir($empresaId, (string) $request->query('orden'), $this->contextoSucursal($request)->permitidas)
+                : null;
+
+            if (! $orden) {
+                return redirect()->route('ordenes-compra.index')->with('error', 'Esa orden ya se convirtió en compra, se anuló o no la puedes convertir.');
+            }
+        }
+        // opción de la empresa: pedir base, IGV y no gravado de la compra (datos para el contador)
+        $contable = (bool) $request->user()->empresa->compras_contable_activo;
+        $afectacionesGravadas = $contable
+            ? TipoAfectacionIgv::where('afecto', true)->pluck('codigo')->map(fn ($codigo) => trim((string) $codigo))->all()
+            : [];
 
         $productos = Producto::query()
             ->where('empresa_id', $empresaId)
             ->where('activo', true)
             ->with(['presentaciones' => fn ($q) => $q->where('activo', true)->orderByDesc('es_default')->orderBy('nombre')])
             ->orderBy('nombre')
-            ->get(['id', 'nombre', 'codigo_interno', 'controla_stock', 'controla_lote', 'controla_serie', 'permite_fraccion', 'imagen_url', 'grupo_id', 'atributos', 'variante_orden'])
+            ->get(['id', 'nombre', 'codigo_interno', 'controla_stock', 'controla_lote', 'controla_serie', 'permite_fraccion', 'imagen_url', 'grupo_id', 'atributos', 'variante_orden', ...($contable ? ['tipo_afectacion_codigo'] : [])])
             ->filter(fn ($p) => $p->presentaciones->isNotEmpty())
             ->values();
 
@@ -207,6 +237,8 @@ class CompraController extends Controller
                 'lotes_recientes' => $lotesRecientes[$p->id] ?? [],
                 // solo en variantes de un modelo: grupo_id, grupo, atributos y variante_orden
                 ...VarianteService::camposDeVariante($p, $modelos),
+                // solo con los datos para el contador: si el producto lleva IGV, para proponer la base y el IGV de la compra
+                ...($contable ? ['gravado' => in_array(trim((string) $p->tipo_afectacion_codigo), $afectacionesGravadas, true)] : []),
                 'presentaciones' => $p->presentaciones->map(fn ($pres) => [
                     'id' => $pres->id,
                     'nombre' => $pres->nombre,
@@ -231,15 +263,78 @@ class CompraController extends Controller
             'sucursales' => $this->sucursalDeTrabajo($request) ? [] : $this->contextoSucursal($request)->accesibles->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre])->values(),
             // solo si hay variantes: [{ id, nombre, atributos: [{ nombre, valores }] }]
             ...($modelos->isNotEmpty() ? ['modelos' => VarianteService::modelosParaPantalla($modelos)] : []),
+            // solo con la opción encendida: el bloque "Datos para el contador" y la tasa con la que propone el IGV
+            ...($contable ? ['contable' => ['igv' => self::IGV * 100]] : []),
+            // solo al convertir una orden de compra: su proveedor y sus líneas con el costo propuesto en soles
+            ...($orden ? ['orden' => $this->ordenParaCompra($orden)] : []),
         ]);
+    }
+
+    /**
+     * La orden de compra tal como la precarga la pantalla de la compra. El costo propuesto de cada línea va en soles
+     * y con IGV (precio × 1.18 si la orden era "más IGV"; × tipo de cambio si era en dólares). El tipo de cambio
+     * propuesto es el de hoy (o, si no se pudo traer, el de la orden); la pantalla deja cambiarlo.
+     */
+    private function ordenParaCompra(OrdenCompra $orden): array
+    {
+        $moneda = $orden->monedaCodigo();
+        $tipoCambio = $moneda === Moneda::USD
+            ? (app(TipoCambioService::class)->delDia() ?? (float) $orden->tipo_cambio)
+            : 1.0;
+
+        return [
+            'id' => $orden->id,
+            'codigo' => $orden->codigo(),
+            'titulo' => $orden->titulo(),
+            'moneda' => $moneda,
+            'igv_modo' => $orden->igv_modo,
+            'factor_igv' => $orden->igv_modo === OrdenCompra::IGV_MAS ? 1 + OrdenCompra::TASA_IGV : 1,
+            'tipo_cambio' => $tipoCambio,
+            'tipo_cambio_orden' => (float) $orden->tipo_cambio,
+            'total' => (float) $orden->total,
+            'proveedor' => ['id' => $orden->proveedor_id, 'razon_social' => $orden->proveedor_razon_social, 'ruc' => $orden->proveedor_ruc],
+            'lineas' => $orden->detalles->map(fn ($d) => [
+                'id' => $d->id,
+                'descripcion' => $d->descripcion,
+                'codigo_proveedor' => $d->codigo_proveedor,
+                'unidad' => $d->unidad,
+                'cantidad' => (float) $d->cantidad,
+                'precio_unitario' => (float) $d->precio_unitario,
+                // solo si su producto y su presentación siguen activos; si no, la línea se enlaza a mano
+                'presentacion_id' => $d->presentacion && $d->producto ? $d->presentacion_id : null,
+                'costo_propuesto' => OrdenCompraService::costoPropuesto((float) $d->precio_unitario, $orden->igv_modo, $moneda, $tipoCambio),
+            ])->values(),
+        ];
     }
 
     public function store(Request $request): RedirectResponse
     {
         $usuario = $request->user();
         $empresaId = $usuario->empresa_id;
+        // datos para el contador (base, IGV y no gravado): solo se validan y guardan con la opción de la empresa;
+        // sin ella esos campos ni se miran, aunque lleguen
+        $contable = (bool) $usuario->empresa->compras_contable_activo;
+        // compra que nace de una orden de compra: solo con la opción de la empresa; sin ella (o sin orden_compra_id)
+        // esos campos ni se miran y la compra se guarda como siempre
+        $conOrdenes = (bool) $usuario->empresa->ordenes_compra_activo;
 
         $datos = $request->validate([
+            ...($conOrdenes ? [
+                'orden_compra_id' => ['nullable', 'uuid'],
+                // tipo de cambio con que se pasó a soles una orden en dólares (solo de referencia)
+                'tipo_cambio' => ['nullable', 'numeric', 'min:'.TipoCambioService::MINIMO, 'max:'.TipoCambioService::MAXIMO],
+                // texto de la línea de la orden, que se conserva en la compra
+                'items.*.descripcion' => ['nullable', 'string', 'max:250'],
+            ] : []),
+            ...($contable ? array_fill_keys(self::CAMPOS_DESGLOSE, ['nullable', 'numeric', 'min:0', 'max:9999999999.99']) : []),
+            // la pantalla la envía cuando nadie corrigió las tres casillas: el desglose lo calcula el servidor
+            ...($contable ? ['desglose_automatico' => ['sometimes', 'boolean']] : []),
+            // percepción que cobró el proveedor (misma opción): el monto en soles y, de referencia, su porcentaje.
+            // Que no pase del total del comprobante se comprueba más abajo, cuando ya se sumaron las líneas
+            ...($contable ? [
+                'percepcion_monto' => ['nullable', 'required_with:percepcion_porcentaje', 'numeric', 'min:0.01', 'max:9999999999.99'],
+                'percepcion_porcentaje' => ['nullable', 'numeric', 'min:0.01', 'max:100'],
+            ] : []),
             'proveedor_id' => [
                 $request->boolean('es_credito') ? 'required' : 'nullable',
                 'uuid', Rule::exists('proveedores', 'id')->where('empresa_id', $empresaId),
@@ -275,7 +370,55 @@ class CompraController extends Controller
             'items.*.series.*.required' => 'Hay una serie vacía.',
             'items.*.series.*.max' => 'Cada serie no debe pasar de '.SerieService::MAX_LARGO.' caracteres.',
             'items.*.series_alternas.*.max' => 'Cada serie no debe pasar de '.SerieService::MAX_LARGO.' caracteres.',
+            'total_gravado.numeric' => 'La base gravada debe ser un número.',
+            'total_gravado.min' => 'La base gravada no puede ser negativa.',
+            'total_gravado.max' => 'La base gravada es demasiado grande.',
+            'total_igv.numeric' => 'El IGV debe ser un número.',
+            'total_igv.min' => 'El IGV no puede ser negativo.',
+            'total_igv.max' => 'El IGV es demasiado grande.',
+            'total_no_gravado.numeric' => 'Lo no gravado debe ser un número.',
+            'total_no_gravado.min' => 'Lo no gravado no puede ser negativo.',
+            'total_no_gravado.max' => 'Lo no gravado es demasiado grande.',
+            'percepcion_monto.required_with' => 'Escribe el monto de la percepción.',
+            'percepcion_monto.numeric' => 'La percepción debe ser un número.',
+            'percepcion_monto.min' => 'La percepción debe ser mayor a 0. Si tu proveedor no te la cobró, deja la casilla vacía.',
+            'percepcion_monto.max' => 'La percepción es demasiado grande.',
+            'percepcion_porcentaje.numeric' => 'El porcentaje de la percepción debe ser un número.',
+            'percepcion_porcentaje.min' => 'El porcentaje de la percepción debe ser mayor a 0.',
+            'percepcion_porcentaje.max' => 'El porcentaje de la percepción no puede pasar de 100.',
+            ...($conOrdenes ? [
+                'items.*.presentacion_id.required' => 'Enlaza cada línea de la orden a un producto de tu catálogo o quítala.',
+                'tipo_cambio.numeric' => 'Escribe el tipo de cambio (por ejemplo 3.75).',
+                'tipo_cambio.min' => 'El tipo de cambio escrito no parece correcto.',
+                'tipo_cambio.max' => 'El tipo de cambio escrito no parece correcto.',
+            ] : []),
         ]);
+
+        // compra que nace de una orden de compra: tiene que estar emitida y ser de la empresa; el proveedor es el
+        // de la orden. La compra va siempre en soles: la moneda y el tipo de cambio de la orden son solo referencia
+        $orden = null;
+        $tipoCambioOrden = 1.0;
+        if ($conOrdenes && filled($datos['orden_compra_id'] ?? null)) {
+            if (! $usuario->can('ordenes_compra.gestionar')) {
+                return back()->with('error', 'Tu rol no puede convertir órdenes de compra en compras.');
+            }
+
+            $sucursalesPermitidas = $this->contextoSucursal($request)->permitidas;
+            $orden = OrdenCompra::where('empresa_id', $empresaId)
+                ->when($sucursalesPermitidas, fn ($q, $ids) => $q->whereIn('sucursal_id', $ids))
+                ->find($datos['orden_compra_id']);
+            if (! $orden || $orden->estado !== 'emitida') {
+                return back()->with('error', 'Esa orden ya se convirtió en compra o se anuló.');
+            }
+            if (filled($datos['proveedor_id'] ?? null) && $datos['proveedor_id'] !== $orden->proveedor_id) {
+                return back()->with('error', "La compra debe ser del mismo proveedor de la orden {$orden->codigo()}.");
+            }
+            $datos['proveedor_id'] = $orden->proveedor_id;
+
+            if ($orden->monedaCodigo() === Moneda::USD) {
+                $tipoCambioOrden = filled($datos['tipo_cambio'] ?? null) ? round((float) $datos['tipo_cambio'], 4) : (float) $orden->tipo_cambio;
+            }
+        }
 
         // la sucursal que recibe: la elegida en el formulario (viendo "todas") o la del selector
         $sucursalId = $this->sucursalElegida($request, 'sucursal_id');
@@ -314,7 +457,7 @@ class CompraController extends Controller
         $presentaciones = ProductoPresentacion::query()
             ->where('empresa_id', $empresaId)
             ->whereIn('id', collect($datos['items'])->pluck('presentacion_id'))
-            ->with('producto:id,empresa_id,nombre,controla_stock,controla_lote,controla_serie,permite_fraccion')
+            ->with('producto:id,empresa_id,nombre,controla_stock,controla_lote,controla_serie,permite_fraccion'.($contable ? ',tipo_afectacion_codigo' : ''))
             ->get()
             ->keyBy('id');
 
@@ -366,11 +509,59 @@ class CompraController extends Controller
                 'numero_lote' => $item['numero_lote'] ?? null,
                 'fecha_vencimiento' => $item['fecha_vencimiento'] ?? null,
                 'series' => $series,
+                // solo al convertir una orden: el texto de su línea
+                'descripcion' => $orden && filled($item['descripcion'] ?? null) ? Str::limit(trim($item['descripcion']), 250, '') : null,
             ];
         }
 
+        // datos para el contador: lo que no se escribió vale 0 y las tres partes deben sumar el total de la compra.
+        // Es solo un dato del comprobante: no cambia el total, el costo del inventario ni la deuda.
+        // Sin la opción (o sin ninguno de los tres campos) queda vacío y la compra se guarda como siempre
+        $desglose = [];
+        if ($contable && collect(self::CAMPOS_DESGLOSE)->contains(fn ($campo) => filled($datos[$campo] ?? null))) {
+            foreach (self::CAMPOS_DESGLOSE as $campo) {
+                $desglose[$campo] = round((float) ($datos[$campo] ?? 0), 2);
+            }
+
+            if (round(abs(array_sum($desglose) - round($total, 2)), 2) > 0.02) {
+                throw ValidationException::withMessages([
+                    'total_gravado' => 'La base gravada, el IGV y lo no gravado suman S/ '.number_format(array_sum($desglose), 2).' y la compra es de S/ '.number_format($total, 2).'. Corrígelos para que sumen el total.',
+                ]);
+            }
+        } elseif ($contable && ($datos['desglose_automatico'] ?? false)) {
+            // nadie tocó las casillas: se calcula aquí, con el total y los redondeos del servidor (los de la pantalla
+            // pueden diferir en un céntimo por línea), así que siempre suma el total exacto
+            $desglose = $this->desgloseDeLineas($lineas, round($total, 2));
+        }
+
+        // percepción: el proveedor la cobra aparte del total del comprobante. Se suma a lo que se le paga (la deuda
+        // o el pago desde caja), nunca al total de la compra ni al costo del inventario.
+        // Sin la opción (o sin monto) vale 0 y la compra se guarda como siempre, aunque lleguen los campos
+        $percepcion = $contable && filled($datos['percepcion_monto'] ?? null) ? round((float) $datos['percepcion_monto'], 2) : 0.0;
+        if ($percepcion > round($total, 2)) {
+            throw ValidationException::withMessages([
+                'percepcion_monto' => 'La percepción (S/ '.number_format($percepcion, 2).') no puede ser mayor que el total del comprobante (S/ '.number_format($total, 2).').',
+            ]);
+        }
+        $datosPercepcion = $percepcion > 0
+            ? [
+                'percepcion_monto' => $percepcion,
+                'percepcion_porcentaje' => filled($datos['percepcion_porcentaje'] ?? null) ? round((float) $datos['percepcion_porcentaje'], 2) : null,
+            ]
+            : [];
+        // lo que se le paga al proveedor; sin percepción es el total de siempre
+        $aPagar = round(round($total, 2) + $percepcion, 2);
+
         try {
-            DB::transaction(function () use ($datos, $lineas, $total, $usuario, $empresaId, $sucursalId, $pagarDesdeCaja, $apertura) {
+            DB::transaction(function () use ($datos, $lineas, $total, $usuario, $empresaId, $sucursalId, $pagarDesdeCaja, $apertura, $desglose, $datosPercepcion, $percepcion, $aPagar, $orden, $tipoCambioOrden) {
+                // la orden se bloquea: dos personas convirtiéndola a la vez no crean dos compras
+                if ($orden) {
+                    $bloqueada = OrdenCompra::lockForUpdate()->find($orden->id);
+                    if (! $bloqueada || $bloqueada->estado !== 'emitida') {
+                        throw new ErrorDeNegocio("La orden {$orden->codigo()} ya se convirtió en compra o se anuló.");
+                    }
+                }
+
                 $compra = Compra::create([
                     'empresa_id' => $empresaId,
                     'sucursal_id' => $sucursalId,
@@ -381,7 +572,27 @@ class CompraController extends Controller
                     'fecha' => $datos['fecha'],
                     'total' => round($total, 2),
                     'es_credito' => $datos['es_credito'],
+                    // total_gravado, total_igv y total_no_gravado, solo con los datos para el contador
+                    ...$desglose,
+                    // percepcion_monto y percepcion_porcentaje, solo si el proveedor la cobró (el total no la incluye)
+                    ...$datosPercepcion,
+                    // solo si nace de una orden: la orden y, de referencia, su moneda, tipo de cambio y el total en esa moneda
+                    ...($orden ? [
+                        'orden_compra_id' => $orden->id,
+                        'moneda' => $orden->monedaCodigo(),
+                        'tipo_cambio' => $tipoCambioOrden,
+                        'total_origen' => $orden->monedaCodigo() === Moneda::USD ? round(round($total, 2) / $tipoCambioOrden, 2) : null,
+                    ] : []),
                 ]);
+
+                if ($orden) {
+                    app(OrdenCompraService::class)->marcarConvertida($orden);
+                    Auditoria::registrar($usuario, 'orden_compra.convertida', 'orden_compra', $orden->id, [
+                        'orden' => $orden->codigo(),
+                        'compra' => $compra->id,
+                        'total' => round($total, 2),
+                    ]);
+                }
 
                 // la compra al credito genera la deuda con el proveedor
                 if ($datos['es_credito']) {
@@ -389,7 +600,8 @@ class CompraController extends Controller
                         'empresa_id' => $empresaId,
                         'compra_id' => $compra->id,
                         'proveedor_id' => $datos['proveedor_id'],
-                        'monto_total' => round($total, 2),
+                        // el total del comprobante más la percepción, si la hay: es lo que se le debe al proveedor
+                        'monto_total' => $aPagar,
                         'fecha_vencimiento' => $datos['fecha_vencimiento'] ?? null,
                     ]);
                 }
@@ -405,14 +617,15 @@ class CompraController extends Controller
                         'apertura_id' => $apertura->id,
                         'usuario_id' => $usuario->id,
                         'medio_pago_codigo' => $datos['medio_pago_codigo'],
-                        'monto' => round($total, 2),
+                        'monto' => $aPagar,
                         'referencia' => filled($datos['referencia_pago'] ?? null) ? trim($datos['referencia_pago']) : null,
                     ]);
                     Auditoria::registrar($usuario, 'caja.pago_compra', 'compra', $compra->id, [
                         'caja' => $apertura->caja?->nombre,
                         'documento' => $compra->serie_numero,
                         'medio' => $datos['medio_pago_codigo'],
-                        'monto' => round($total, 2),
+                        'monto' => $aPagar,
+                        ...($percepcion > 0 ? ['percepcion' => $percepcion] : []),
                     ]);
                 }
 
@@ -435,6 +648,8 @@ class CompraController extends Controller
                         'cantidad' => $linea['cantidad'],
                         'costo_unitario' => $linea['costo'],
                         'total' => $linea['total'],
+                        // solo en compras que nacen de una orden
+                        ...($orden ? ['descripcion' => $linea['descripcion']] : []),
                     ]);
 
                     if (! $linea['producto']->controla_stock) {
@@ -468,8 +683,40 @@ class CompraController extends Controller
             return back()->with('error', 'No se pudo registrar la compra. Intenta de nuevo.');
         }
 
+        if ($percepcion > 0) {
+            return redirect()->route('compras.index')
+                ->with('success', 'Compra registrada por S/ '.number_format($total, 2).' más S/ '.number_format($percepcion, 2).' de percepción: S/ '.number_format($aPagar, 2).' a pagar al proveedor. Stock actualizado.'
+                    .($pagarDesdeCaja ? ' El total a pagar se restó de tu caja.' : ($datos['es_credito'] ? ' La deuda quedó por el total a pagar.' : ''))
+                    .($orden ? " La orden {$orden->codigo()} quedó convertida en esta compra." : ''));
+        }
+
         return redirect()->route('compras.index')
-            ->with('success', 'Compra registrada por S/ '.number_format($total, 2).'. Stock actualizado.'.($pagarDesdeCaja ? ' El total se restó de tu caja.' : ''));
+            ->with('success', 'Compra registrada por S/ '.number_format($total, 2).'. Stock actualizado.'.($pagarDesdeCaja ? ' El total se restó de tu caja.' : '')
+                .($orden ? " La orden {$orden->codigo()} quedó convertida en esta compra." : ''));
+    }
+
+    /**
+     * Base gravada, IGV y no gravado que salen de las líneas de la compra (la misma regla con la que la pantalla
+     * propone las casillas): el costo se escribe con IGV incluido, así que lo de productos con IGV se parte en
+     * base + IGV y lo demás va a no gravado. Las tres partes suman el total exacto.
+     *
+     * @param  list<array{producto: Producto, total: float}>  $lineas
+     * @return array{total_gravado: float, total_igv: float, total_no_gravado: float}
+     */
+    private function desgloseDeLineas(array $lineas, float $total): array
+    {
+        $gravadas = TipoAfectacionIgv::where('afecto', true)->pluck('codigo')->map(fn ($codigo) => trim((string) $codigo))->all();
+
+        $conIgv = round(collect($lineas)
+            ->filter(fn ($linea) => in_array(trim((string) $linea['producto']->tipo_afectacion_codigo), $gravadas, true))
+            ->sum('total'), 2);
+        $base = round($conIgv / (1 + self::IGV), 2);
+
+        return [
+            'total_gravado' => $base,
+            'total_igv' => round($conIgv - $base, 2),
+            'total_no_gravado' => round($total - $conIgv, 2),
+        ];
     }
 
     public function anular(Request $request, Compra $compra): RedirectResponse

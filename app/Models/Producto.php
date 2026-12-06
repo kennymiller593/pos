@@ -129,6 +129,9 @@ class Producto extends Model
         'controla_serie',
         'controla_stock',
         'stock_minimo',
+        // detracción (SPOT): código del catálogo 54 y porcentaje que se propone al facturar (opción por empresa)
+        'detraccion_codigo',
+        'detraccion_porcentaje',
         'atributos',
         // variante de un modelo (producto_grupos): a cuál pertenece y su posición entre las combinaciones
         'grupo_id',
@@ -149,6 +152,7 @@ class Producto extends Model
             'controla_serie' => 'boolean',
             'controla_stock' => 'boolean',
             'stock_minimo' => 'decimal:3',
+            'detraccion_porcentaje' => 'decimal:2',
             'atributos' => 'array',
             'activo' => 'boolean',
             'en_tienda' => 'boolean',

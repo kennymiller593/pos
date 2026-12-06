@@ -46,6 +46,20 @@ class Empresa extends Model
         'series_activo',
         'canal_venta_activo',
         'moneda_usd_activo',
+        // opción: detracciones (SPOT) en facturas, con la cuenta de detracciones del Banco de la Nación
+        'detraccion_activo',
+        'detraccion_cuenta_bn',
+        // opción: retenciones del IGV en facturas a clientes que son agentes de retención
+        'retencion_activo',
+        // opción: datos para el contador (base, IGV y no gravado) al registrar una compra
+        'compras_contable_activo',
+        // opción: n.º de orden de compra del cliente al cotizar y al vender
+        'orden_cliente_activo',
+        // opción: órdenes de compra y de servicio a proveedores, y quién las firma
+        'ordenes_compra_activo',
+        'orden_firma_nombre',
+        'orden_firma_cargo',
+        'orden_firma_url',
         'tienda_slug',
         'tienda_publicada',
         'tienda_config',
@@ -93,6 +107,11 @@ class Empresa extends Model
             'series_activo' => 'boolean',
             'canal_venta_activo' => 'boolean',
             'moneda_usd_activo' => 'boolean',
+            'detraccion_activo' => 'boolean',
+            'retencion_activo' => 'boolean',
+            'compras_contable_activo' => 'boolean',
+            'orden_cliente_activo' => 'boolean',
+            'ordenes_compra_activo' => 'boolean',
             'tienda_publicada' => 'boolean',
             // adicional de pago: solo lo cambia la plataforma (no es fillable a proposito)
             'tienda_habilitada' => 'boolean',
@@ -131,6 +150,23 @@ class Empresa extends Model
         }
 
         return 'data:'.$disco->mimeType($ruta).';base64,'.base64_encode($disco->get($ruta));
+    }
+
+    /**
+     * Imagen de la firma de las órdenes de compra lista para el PDF (data-URI), o null si no hay o ya no está.
+     * Solo se aceptan las subidas a nuestro almacenamiento.
+     */
+    public function firmaOrdenParaPdf(): ?string
+    {
+        $url = $this->orden_firma_url;
+        if (! $url || ! str_starts_with($url, '/storage/')) {
+            return null;
+        }
+
+        $ruta = substr($url, strlen('/storage/'));
+        $disco = Storage::disk('public');
+
+        return $disco->exists($ruta) ? 'data:'.$disco->mimeType($ruta).';base64,'.base64_encode($disco->get($ruta)) : null;
     }
 
     /**

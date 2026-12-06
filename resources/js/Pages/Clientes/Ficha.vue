@@ -131,6 +131,8 @@ const claseBotonPaso = 'grid w-11 shrink-0 place-items-center text-neutral-500 t
                         <template v-else>Sin documento</template>
                         <template v-if="resumen.primera"> · Cliente desde {{ fecha(resumen.primera) }}</template>
                     </p>
+                    <!-- solo con la opción de retenciones -->
+                    <p v-if="cliente.agente_retencion" class="text-sm font-medium text-emerald-700 dark:text-emerald-400" data-agente-retencion-marca>Agente de retención · te retiene el 3 % en facturas de más de S/ 700</p>
                     <div class="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sm text-neutral-600 dark:text-neutral-300">
                         <span v-if="cliente.telefono" class="inline-flex items-center gap-1.5"><Phone class="size-3.5 text-neutral-400" />{{ cliente.telefono }}</span>
                         <span v-if="cliente.email" class="inline-flex min-w-0 items-center gap-1.5"><Mail class="size-3.5 shrink-0 text-neutral-400" /><span class="truncate">{{ cliente.email }}</span></span>
@@ -305,6 +307,10 @@ const claseBotonPaso = 'grid w-11 shrink-0 place-items-center text-neutral-500 t
                                     {{ fecha(d.fecha) }} · {{ d.dias === 0 ? 'hoy' : `hace ${d.dias} día${d.dias === 1 ? '' : 's'}` }}
                                     <template v-if="d.pagado > 0"> · pagó {{ soles(d.pagado, d.moneda) }} de {{ soles(d.total, d.moneda) }}</template>
                                 </p>
+                                <!-- factura con detracción: la deuda ya no incluye lo que el cliente deposita en el Banco de la Nación -->
+                                <p v-if="d.con_detraccion" class="text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-nota>No incluye la detracción de S/ {{ Number(d.detraccion_monto).toFixed(2) }}</p>
+                                <!-- factura con retención del IGV: la deuda ya no incluye lo que retiene el cliente -->
+                                <p v-if="d.con_retencion" class="text-xs text-neutral-500 dark:text-neutral-400" data-retencion-nota>No incluye la retención de {{ soles(d.retencion_monto, d.moneda) }}</p>
                             </div>
                             <span class="shrink-0 text-sm font-semibold tabular-nums">{{ soles(d.saldo, d.moneda) }}</span>
                         </li>

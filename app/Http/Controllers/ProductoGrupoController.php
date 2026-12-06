@@ -11,6 +11,7 @@ use App\Models\ProductoGrupo;
 use App\Models\TipoAfectacionIgv;
 use App\Models\UnidadMedida;
 use App\Services\VarianteService;
+use App\Support\Detracciones;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -82,6 +83,11 @@ class ProductoGrupoController extends Controller
                 'precio_base' => $precioBase !== null ? (float) $precioBase : null,
                 // serie / IMEI a nivel de modelo: todas sus variantes a la venta la controlan
                 'controla_serie' => $grupo->controlaSerie($variantes),
+                // detracción del modelo (solo con la opción): la de sus variantes, que comparten código y porcentaje
+                ...($request->user()->empresa->detraccion_activo ? [
+                    'detraccion_codigo' => ($conCodigo = $variantes->first(fn (Producto $p) => filled($p->detraccion_codigo)))?->detraccion_codigo,
+                    'detraccion_porcentaje' => $conCodigo?->detraccion_porcentaje !== null ? (float) $conCodigo->detraccion_porcentaje : null,
+                ] : []),
                 'variantes' => $variantes->map(fn (Producto $p) => [
                     'id' => $p->id,
                     'codigo_interno' => $p->codigo_interno,
@@ -134,7 +140,12 @@ class ProductoGrupoController extends Controller
     /** Lo validado, con la serie / IMEI como la entiende el request: sin el módulo activo va null y no se toca. */
     private function datos(ProductoGrupoRequest $request): array
     {
-        return [...$request->validated(), 'controla_serie' => $request->controlaSerie()];
+        return [
+            ...$request->validated(),
+            'controla_serie' => $request->controlaSerie(),
+            // detracción del modelo: null = no se toca (sin la opción, o el formulario no la manda)
+            'detraccion' => $request->detraccion(),
+        ];
     }
 
     /** Un usuario jamás ve ni toca modelos de otra empresa. */
@@ -152,6 +163,8 @@ class ProductoGrupoController extends Controller
             'marcas' => Marca::where('empresa_id', $empresaId)->orderBy('nombre')->get(['id', 'nombre']),
             'unidades' => UnidadMedida::where('activo', true)->orderBy('descripcion_sunat')->get(['codigo', 'nombre', 'descripcion_sunat', 'permite_decimales']),
             'tiposAfectacion' => TipoAfectacionIgv::orderBy('codigo')->get(['codigo', 'nombre']),
+            // tipos de detracción para el formulario (solo con la opción): [{ codigo, nombre, porcentaje, minimo }]
+            ...($request->user()->empresa->detraccion_activo ? ['detracciones' => Detracciones::disponibles()] : []),
         ];
     }
 

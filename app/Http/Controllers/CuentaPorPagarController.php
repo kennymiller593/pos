@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\ErrorDeNegocio;
+use App\Models\Compra;
 use App\Models\CuentaPorPagar;
 use App\Models\MedioPago;
 use App\Models\PagoProveedor;
@@ -45,6 +46,23 @@ class CuentaPorPagarController extends Controller
             ->latest('id')
             ->paginate(10)
             ->withQueryString();
+
+        // deudas que nacieron con percepción (total del comprobante + percepción): la pantalla lo anota bajo el total.
+        // Las demás cuentas viajan igual que siempre, sin ese dato
+        // (se filtra aquí y no en el SQL: esta pantalla la abren todas las empresas a diario y no debe depender
+        // de que la columna de percepción ya exista en la base)
+        $idsCompras = $cuentas->getCollection()->pluck('compra_id')->filter();
+        $percepciones = $idsCompras->isEmpty() ? collect() : Compra::query()
+            ->where('empresa_id', $empresaId)
+            ->whereIn('id', $idsCompras)
+            ->get()
+            ->filter(fn (Compra $compra) => $compra->tienePercepcion())
+            ->pluck('percepcion_monto', 'id');
+        foreach ($cuentas as $cuenta) {
+            if (isset($percepciones[$cuenta->compra_id])) {
+                $cuenta->setAttribute('percepcion', (float) $percepciones[$cuenta->compra_id]);
+            }
+        }
 
         $resumen = [
             'por_pagar' => (float) CuentaPorPagar::query()

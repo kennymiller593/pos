@@ -1,11 +1,10 @@
 <?php
 
 use App\Http\Controllers\Admin\AgenteIaController as AdminAgenteIaController;
-use App\Http\Controllers\Admin\CuentaController as AdminCuentaController;
 use App\Http\Controllers\Admin\CuentaConsultaController as AdminCuentaConsultaController;
+use App\Http\Controllers\Admin\CuentaController as AdminCuentaController;
 use App\Http\Controllers\Admin\EmpresaController as AdminEmpresaController;
 use App\Http\Controllers\Admin\ErrorClienteController as AdminErrorClienteController;
-use App\Http\Controllers\ErrorClienteController;
 use App\Http\Controllers\Admin\ImpersonacionController;
 use App\Http\Controllers\Admin\PlanController as AdminPlanController;
 use App\Http\Controllers\Admin\ProveedorIaController as AdminProveedorIaController;
@@ -33,6 +32,7 @@ use App\Http\Controllers\CotizacionController;
 use App\Http\Controllers\CuentaPorCobrarController;
 use App\Http\Controllers\CuentaPorPagarController;
 use App\Http\Controllers\EmpresaController;
+use App\Http\Controllers\ErrorClienteController;
 use App\Http\Controllers\EtiquetaController;
 use App\Http\Controllers\GuiaRemisionController;
 use App\Http\Controllers\HistorialProductoController;
@@ -40,24 +40,25 @@ use App\Http\Controllers\ImportacionProductoController;
 use App\Http\Controllers\InicioController;
 use App\Http\Controllers\LandingController;
 use App\Http\Controllers\MarcaController;
+use App\Http\Controllers\MezclaController;
 use App\Http\Controllers\NotificacionController;
+use App\Http\Controllers\OrdenCompraController;
 use App\Http\Controllers\PedidoController;
 use App\Http\Controllers\PosController;
 use App\Http\Controllers\ProductoController;
+use App\Http\Controllers\ProductoGrupoController;
 use App\Http\Controllers\ProveedorController;
+use App\Http\Controllers\ReclamacionController;
 use App\Http\Controllers\RecorridoController;
 use App\Http\Controllers\ReporteController;
+use App\Http\Controllers\SerieController;
 use App\Http\Controllers\StockController;
 use App\Http\Controllers\SucursalController;
 use App\Http\Controllers\SuscripcionController;
-use App\Http\Controllers\ReclamacionController;
 use App\Http\Controllers\TiendaConfigController;
 use App\Http\Controllers\TiendaController;
 use App\Http\Controllers\TiendaDominioController;
 use App\Http\Controllers\TokenApiController;
-use App\Http\Controllers\MezclaController;
-use App\Http\Controllers\ProductoGrupoController;
-use App\Http\Controllers\SerieController;
 use App\Http\Controllers\TransferenciaController;
 use App\Http\Controllers\UsuarioController;
 use App\Http\Middleware\CabecerasTienda;
@@ -127,6 +128,12 @@ Route::get('/c/{comprobante}', [ComprobanteController::class, 'publico'])
 Route::get('/q/{cotizacion}', [CotizacionController::class, 'publico'])
     ->middleware(['signed', 'throttle:30,1'])
     ->name('cotizaciones.publico');
+
+// PDF de una orden de compra o de servicio para el proveedor (enlace firmado que se envia por WhatsApp)
+Route::get('/oc/{orden}', [OrdenCompraController::class, 'publico'])
+    ->whereUuid('orden')
+    ->middleware(['signed', 'throttle:30,1'])
+    ->name('ordenes-compra.publico');
 
 // pagina publica del producto (un usuario con sesion va directo a su dashboard)
 Route::get('/', [LandingController::class, 'index'])->name('landing');
@@ -435,6 +442,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/comprobantes/{comprobante}/convertir', [ComprobanteController::class, 'convertir'])->middleware('can:comprobantes.convertir')->name('comprobantes.convertir');
     Route::post('/comprobantes/{comprobante}/anular', [ComprobanteController::class, 'anular'])->middleware('can:comprobantes.anular')->name('comprobantes.anular');
     Route::post('/comprobantes/{comprobante}/nota-credito', [ComprobanteController::class, 'notaCredito'])->middleware('can:comprobantes.nota_credito')->name('comprobantes.nota-credito');
+    // constancia del depósito de la detracción de una factura (quien cobra a los clientes)
+    Route::post('/comprobantes/{comprobante}/detraccion', [ComprobanteController::class, 'registrarConstancia'])->middleware('can:cuentas_cobrar.cobrar')->name('comprobantes.detraccion');
+    // comprobante de retención que entrega el cliente al pagar una factura con retención del IGV (quien cobra a los clientes)
+    Route::post('/comprobantes/{comprobante}/retencion', [ComprobanteController::class, 'registrarRetencion'])->middleware('can:cuentas_cobrar.cobrar')->name('comprobantes.retencion');
 
     // ---- compras y proveedores ----
     Route::get('/compras', [CompraController::class, 'index'])->middleware('can:compras.ver')->name('compras.index');
@@ -442,6 +453,23 @@ Route::middleware('auth')->group(function () {
     Route::get('/compras/crear', [CompraController::class, 'crear'])->middleware('can:compras.gestionar')->name('compras.crear');
     Route::post('/compras', [CompraController::class, 'store'])->middleware('can:compras.gestionar')->name('compras.store');
     Route::post('/compras/{compra}/anular', [CompraController::class, 'anular'])->middleware('can:compras.anular')->name('compras.anular');
+
+    // ---- órdenes de compra y de servicio a proveedores (opcional: Configuración → Empresa) ----
+    Route::middleware('ordenes_compra.activas')->group(function () {
+        Route::middleware('can:ordenes_compra.ver')->group(function () {
+            Route::get('/ordenes-compra', [OrdenCompraController::class, 'index'])->name('ordenes-compra.index');
+            Route::get('/ordenes-compra/{orden}/pdf', [OrdenCompraController::class, 'pdf'])->whereUuid('orden')->name('ordenes-compra.pdf');
+        });
+        Route::middleware('can:ordenes_compra.gestionar')->group(function () {
+            Route::get('/ordenes-compra/crear', [OrdenCompraController::class, 'crear'])->name('ordenes-compra.crear');
+            Route::get('/ordenes-compra/proveedores', [OrdenCompraController::class, 'proveedores'])->name('ordenes-compra.proveedores');
+            Route::post('/ordenes-compra', [OrdenCompraController::class, 'store'])->name('ordenes-compra.store');
+            Route::get('/ordenes-compra/{orden}/editar', [OrdenCompraController::class, 'editar'])->whereUuid('orden')->name('ordenes-compra.editar');
+            Route::put('/ordenes-compra/{orden}', [OrdenCompraController::class, 'update'])->whereUuid('orden')->name('ordenes-compra.update');
+            Route::post('/ordenes-compra/{orden}/correo', [OrdenCompraController::class, 'correo'])->whereUuid('orden')->middleware('throttle:30,1')->name('ordenes-compra.correo');
+        });
+        Route::post('/ordenes-compra/{orden}/anular', [OrdenCompraController::class, 'anular'])->whereUuid('orden')->middleware('can:ordenes_compra.anular')->name('ordenes-compra.anular');
+    });
 
     Route::get('/proveedores', [ProveedorController::class, 'index'])->middleware('can:proveedores.ver')->name('proveedores.index');
     Route::get('/proveedores/buscar', [ProveedorController::class, 'buscar'])->middleware('can:proveedores.ver')->name('proveedores.buscar');

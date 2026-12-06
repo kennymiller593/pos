@@ -11,6 +11,7 @@ use App\Models\TipoDocumentoIdentidad;
 use App\Services\CotizacionService;
 use App\Services\TipoCambioService;
 use App\Support\Moneda;
+use App\Support\OrdenCliente;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
@@ -51,7 +52,7 @@ class CotizacionController extends Controller
             ->when($buscar !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('cliente_nombre', 'ilike', "%{$buscar}%")
                 ->orWhere('cliente_numero_doc', 'ilike', "{$buscar}%")
-                ->when(preg_match('/(\d+)$/', $buscar, $m), fn ($q) => $q->orWhere('numero', (int) $m[1]))))
+                ->when(preg_match('/(?<!\d)(\d{1,9})$/', $buscar, $m), fn ($q) => $q->orWhere('numero', (int) $m[1]))))
             // "vencida" no es un estado guardado: es una pendiente cuya validez ya pasó
             ->when($filtros['estado'] ?? null, fn ($q, $estado) => match ($estado) {
                 'pendiente' => $q->where('estado', 'pendiente')->where('valida_hasta', '>=', $hoy),
@@ -77,6 +78,8 @@ class CotizacionController extends Controller
                 'direccion_envio' => $c->direccion_envio,
                 'es_credito' => $c->es_credito,
                 'observaciones' => $c->observaciones,
+                // solo en cotizaciones con n.º de orden de compra del cliente
+                ...(filled($c->orden_compra_cliente) ? ['orden_compra_cliente' => $c->orden_compra_cliente] : []),
                 'total' => (float) $c->total,
                 // moneda de la cotización: total y precios de sus líneas van en ella
                 'moneda' => $c->monedaCodigo(),
@@ -222,7 +225,10 @@ class CotizacionController extends Controller
             // referencial, solo se usa si hoy no hay tipo de cambio oficial
             'tipo_cambio_manual' => ['nullable', 'numeric', 'min:'.TipoCambioService::MINIMO, 'max:'.TipoCambioService::MAXIMO],            // el tipo de cambio con que la pantalla calculó los precios: si el del servidor ya es otro, se rechaza
             'tipo_cambio_visto' => ['nullable', 'numeric', 'gt:0'],
+            // n.º de orden de compra del cliente: solo se valida (y se guarda) en empresas con la opción
+            ...($usuario->empresa->orden_cliente_activo ? ['orden_compra_cliente' => OrdenCliente::reglas()] : []),
         ], [
+            ...OrdenCliente::mensajes(),
             'moneda.in' => 'La moneda debe ser soles o dólares.',
             'tipo_cambio_manual.numeric' => 'Escribe el tipo de cambio (por ejemplo 3.75).',
             'tipo_cambio_manual.min' => 'El tipo de cambio escrito no parece correcto.',
@@ -233,6 +239,13 @@ class CotizacionController extends Controller
             'items.required' => 'Agrega al menos un producto.',
             'items.*.cantidad.gt' => 'La cantidad debe ser mayor a 0.',
         ]);
+
+        // con la opción, la clave va siempre (null = sin número, también al borrarlo al editar); sin ella no va
+        // y el servicio ni toca la columna, aunque el navegador la haya enviado
+        unset($datos['orden_compra_cliente']);
+        if ($usuario->empresa->orden_cliente_activo) {
+            $datos['orden_compra_cliente'] = OrdenCliente::normalizar($request->input('orden_compra_cliente'));
+        }
 
         // si al editar no llega la moneda, se conserva la de la cotización
         $enDolares = Moneda::esDolares($datos['moneda'] ?? $cotizacion?->moneda);
@@ -320,6 +333,8 @@ class CotizacionController extends Controller
             // (null = no se pudo obtener; en la cotización es solo referencial)
             'monedaUsd' => (bool) $empresa->moneda_usd_activo,
             'tipoCambio' => $empresa->moneda_usd_activo ? app(TipoCambioService::class)->delDia() : null,
+            // solo con la opción: el formulario muestra el campo "N.º de orden de compra del cliente"
+            ...($empresa->orden_cliente_activo ? ['ordenCliente' => true] : []),
             // al editar se conserva todo; al duplicar solo cliente, condiciones y productos (fechas nuevas)
             'cotizacion' => $cotizacion ? ['id' => $cotizacion->id, 'codigo' => $cotizacion->codigo()] : null,
             'inicial' => $base ? [
@@ -333,6 +348,8 @@ class CotizacionController extends Controller
                 'direccion_envio' => $base->direccion_envio,
                 'es_credito' => $base->es_credito,
                 'observaciones' => $base->observaciones,
+                // solo con la opción y al editar: una cotización duplicada es para otra orden del cliente
+                ...($empresa->orden_cliente_activo && $cotizacion ? ['orden_compra_cliente' => $cotizacion->orden_compra_cliente] : []),
                 'cliente' => $base->cliente && ! $base->cliente->trashed() ? [
                     'id' => $base->cliente->id,
                     'nombre' => $base->cliente->nombre,

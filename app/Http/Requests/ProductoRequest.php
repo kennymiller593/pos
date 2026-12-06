@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Empresa;
 use App\Services\SerieService;
+use App\Support\Detracciones;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -54,7 +56,73 @@ class ProductoRequest extends FormRequest
             // entra como ajuste con una capa FIFO por presentacion, igual que en la importacion. En edicion se ignora.
             'presentaciones.*.stock_inicial' => ['nullable', 'numeric', 'min:0'],
             'presentaciones.*.precio_compra' => ['nullable', 'numeric', 'min:0'],
+
+            // detracción (solo empresas con la opción; sin ella los campos se ignoran y el producto conserva lo que tenía)
+            ...self::reglasDetraccion($this->user()->empresa),
         ];
+    }
+
+    /**
+     * Reglas de los campos de detracción de un producto (las comparte el modelo con variantes). Vacío si la empresa
+     * no tiene la opción: así lo que llegue ni se valida ni se guarda.
+     *
+     * @return array<string, list<mixed>>
+     */
+    public static function reglasDetraccion(Empresa $empresa): array
+    {
+        if (! $empresa->detraccion_activo) {
+            return [];
+        }
+
+        return [
+            'detraccion_codigo' => ['nullable', 'string', Rule::in(Detracciones::codigos())],
+            // sin porcentaje se guarda el sugerido del código
+            'detraccion_porcentaje' => ['nullable', 'numeric', 'min:0.01', 'max:100'],
+        ];
+    }
+
+    /** @return array<string, string> */
+    public static function mensajesDetraccion(): array
+    {
+        return [
+            'detraccion_codigo.in' => 'Elige el tipo de detracción de la lista.',
+            'detraccion_codigo.string' => 'Elige el tipo de detracción de la lista.',
+            'detraccion_porcentaje.numeric' => 'El porcentaje de detracción debe ser un número.',
+            'detraccion_porcentaje.min' => 'El porcentaje de detracción debe estar entre 0.01 y 100.',
+            'detraccion_porcentaje.max' => 'El porcentaje de detracción debe estar entre 0.01 y 100.',
+        ];
+    }
+
+    /**
+     * Lo que queda guardado de detracción en el producto, a partir de lo que mandó el formulario. null = no se toca
+     * (la empresa no tiene la opción, o una pantalla abierta desde antes que no manda el campo). Sin código, el
+     * producto no está sujeto; con código y sin porcentaje, va el sugerido del catálogo.
+     *
+     * @return array{detraccion_codigo: ?string, detraccion_porcentaje: ?float}|null
+     */
+    public static function detraccionDe(FormRequest $request): ?array
+    {
+        if (! $request->user()->empresa->detraccion_activo || ! $request->has('detraccion_codigo')) {
+            return null;
+        }
+
+        $codigo = trim((string) $request->input('detraccion_codigo'));
+        if ($codigo === '' || ! Detracciones::valido($codigo)) {
+            return ['detraccion_codigo' => null, 'detraccion_porcentaje' => null];
+        }
+
+        $porcentaje = $request->input('detraccion_porcentaje');
+
+        return [
+            'detraccion_codigo' => $codigo,
+            'detraccion_porcentaje' => filled($porcentaje) ? round((float) $porcentaje, 2) : Detracciones::sugerido($codigo),
+        ];
+    }
+
+    /** @return array{detraccion_codigo: ?string, detraccion_porcentaje: ?float}|null */
+    public function detraccion(): ?array
+    {
+        return self::detraccionDe($this);
     }
 
     public function messages(): array
@@ -80,6 +148,7 @@ class ProductoRequest extends FormRequest
             'imagen.max' => 'La imagen no debe pesar más de 2 MB.',
             'presentaciones.*.stock_inicial.min' => 'El stock inicial no puede ser negativo.',
             'presentaciones.*.precio_compra.min' => 'El precio de compra no puede ser negativo.',
+            ...self::mensajesDetraccion(),
         ];
     }
 

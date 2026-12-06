@@ -6,6 +6,7 @@ use App\Http\Middleware\CorreoVerificado;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\ImpersonacionVigente;
 use App\Http\Middleware\MezclasActivas;
+use App\Http\Middleware\OrdenesCompraActivas;
 use App\Http\Middleware\SeriesActivas;
 use App\Http\Middleware\SesionCoherente;
 use App\Http\Middleware\SoloDominioPrincipal;
@@ -55,6 +56,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'flash.conservar' => ConservarFlash::class,
             'mezclas.activas' => MezclasActivas::class,
+            'ordenes_compra.activas' => OrdenesCompraActivas::class,
             'variantes.activas' => VariantesActivas::class,
             'series.activas' => SeriesActivas::class,
         ]);

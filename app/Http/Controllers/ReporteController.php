@@ -7,6 +7,7 @@ use App\Models\ComprobanteDetalle;
 use App\Models\MovimientoInventario;
 use App\Models\Producto;
 use App\Models\UnidadMedida;
+use App\Services\ReportesComprasService;
 use App\Services\ReportesNegocioService;
 use App\Support\ExportadorExcel;
 use App\Support\Moneda;
@@ -64,12 +65,21 @@ class ReporteController extends Controller
         ['grupo' => 'Inventario', 'reportes' => [
             ['valor' => 'kardex', 'label' => 'Kardex', 'descripcion' => 'Entradas, salidas y saldo de un producto, movimiento por movimiento.', 'producto' => true],
         ]],
+        ['grupo' => 'Compras', 'reportes' => [
+            ['valor' => 'compras', 'label' => 'Detalle de compras', 'descripcion' => 'Cada compra registrada, con su comprobante, proveedor y condición.'],
+            ['valor' => 'compras_proveedores', 'label' => 'Compras por proveedor', 'descripcion' => 'Cuánto le compraste a cada proveedor, cuántas veces y cuándo fue la última.'],
+            ['valor' => 'compras_productos', 'label' => 'Compras con sus productos', 'descripcion' => 'Cada compra con los productos que trajo: cantidad, unidad y costo.'],
+        ]],
         ['grupo' => 'Contabilidad', 'reportes' => [
             ['valor' => 'libro', 'label' => 'Registro de ventas', 'descripcion' => 'Boletas, facturas y notas de crédito con el detalle que pide tu contador.'],
+            ['valor' => 'libro_compras', 'label' => 'Registro de compras', 'descripcion' => 'Facturas y boletas de tus proveedores, con serie, número y RUC, como las pide tu contador.'],
         ]],
     ];
 
-    public function __construct(private readonly ReportesNegocioService $negocio) {}
+    public function __construct(
+        private readonly ReportesNegocioService $negocio,
+        private readonly ReportesComprasService $compras,
+    ) {}
 
     public function index(Request $request): Response
     {
@@ -102,21 +112,28 @@ class ReporteController extends Controller
         // los reportes que son una foto de hoy traen su propio periodo ("Al 03/10/2026")
         $porFechas = ! isset($datos['periodo']);
         $nombre = $porFechas ? "reporte-{$tipo}-{$desde}-a-{$hasta}" : "reporte-{$tipo}-".now()->toDateString();
-        $subtitulo = ($datos['periodo'] ?? "Del {$desde} al {$hasta}").($datos['contexto'] ?? null ? " · {$datos['contexto']}" : '');
+        $contexto = $datos['contexto'] ?? null ? " · {$datos['contexto']}" : '';
+        $subtitulo = ($datos['periodo'] ?? "Del {$desde} al {$hasta}").$contexto;
 
         if ($formato === 'xlsx') {
+            // texto: columnas que van siempre como texto (serie, número, RUC) · nota_excel: la nota del reporte va
+            // también en la hoja, bajo el subtítulo. Solo los reportes que lo declaran; los demás salen como siempre
             return (new ExportadorExcel)
-                ->hoja($datos['titulo'], $datos['titulo'], $subtitulo, $datos['columnas'], $datos['filas'], $datos['resumen'])
+                ->hoja($datos['titulo'], $datos['titulo'], $subtitulo, $datos['columnas'], $datos['filas'], $datos['resumen'], $datos['texto'] ?? [], ($datos['nota_excel'] ?? false) ? ($datos['nota'] ?? null) : null)
                 ->descargar($nombre);
         }
 
         return SnappyPdf::loadView('pdf.reporte', [
             'empresa' => $request->user()->empresa,
             'titulo' => $datos['titulo'],
-            'subtitulo' => $subtitulo,
+            // en el PDF las fechas se leen como en el resto del sistema: 01/09/2026
+            'subtitulo' => ($datos['periodo'] ?? 'Del '.Carbon::parse($desde)->format('d/m/Y').' al '.Carbon::parse($hasta)->format('d/m/Y')).$contexto,
             'columnas' => $datos['columnas'],
             'filas' => $datos['filas'],
             'resumen' => $datos['resumen'],
+            // columnas de importes y cantidades: a la derecha, como en pantalla
+            'numericas' => $datos['numericas'] ?? [],
+            'nota' => $datos['nota'] ?? null,
         ])
             ->setOption('encoding', 'utf-8')
             ->setOption('page-size', 'A4')
@@ -189,6 +206,10 @@ class ReporteController extends Controller
             'cobranza' => $this->negocio->cobranzaPorAntiguedad($empresaId, $sucursalIds),
             'caja' => $this->negocio->cajaPorMedioDePago($empresaId, $sucursalIds, $desde, $hasta),
             'ventas_productos' => $this->reporteVentasConProductos($request, $desde, $hasta),
+            'compras' => $this->compras->detalle($empresaId, $sucursalIds, $desde, $hasta),
+            'compras_proveedores' => $this->compras->porProveedor($empresaId, $sucursalIds, $desde, $hasta),
+            'compras_productos' => $this->compras->conProductos($empresaId, $sucursalIds, $desde, $hasta),
+            'libro_compras' => $this->compras->registro($empresaId, $sucursalIds, $desde, $hasta, (bool) $request->user()->empresa->compras_contable_activo),
             default => $this->reporteVentas($request, $desde, $hasta),
         };
     }
@@ -231,6 +252,35 @@ class ReporteController extends Controller
 
         // con la venta en dólares activa (o si hay algún comprobante en dólares), dos columnas más: moneda y tipo de cambio
         $conMoneda = (bool) $request->user()->empresa->moneda_usd_activo || $comprobantes->contains(fn (Comprobante $c) => $c->esDolares());
+        // solo si en el rango hay alguna factura con detracción: una columna más con lo detraído (en soles, sin decimales)
+        $conDetraccion = $comprobantes->contains(fn (Comprobante $c) => $c->tieneDetraccion());
+        // solo si en el rango hay alguna factura con retención del IGV: una columna más con lo retenido, en soles
+        // (lo retenido en dólares, con el tipo de cambio del comprobante)
+        // notas de crédito del rango cuyo comprobante original lleva retención (id del original => su porcentaje):
+        // restan en la columna lo retenido que corresponde a lo acreditado, para que la suma sea la retención neta
+        $idsOriginales = $comprobantes->where('tipo_comprobante_codigo', '07')->pluck('comprobante_ref_id')->filter()->unique()->values();
+        $retencionDelOriginal = $idsOriginales->isEmpty() ? collect() : Comprobante::query()
+            ->where('empresa_id', $request->user()->empresa_id)
+            ->whereIn('id', $idsOriginales)
+            ->where('retencion_monto', '>', 0)
+            ->pluck('retencion_porcentaje', 'id');
+        $conRetencion = $comprobantes->contains(fn (Comprobante $c) => $c->tieneRetencion()) || $retencionDelOriginal->isNotEmpty();
+
+        $retencionFila = function (Comprobante $c) use ($retencionDelOriginal): string {
+            if ($c->tieneRetencion()) {
+                return number_format($c->estado === 'anulado' ? 0 : Moneda::enSoles((float) $c->retencion_monto, (float) $c->tipo_cambio), 2, '.', '');
+            }
+
+            $porcentaje = $c->tipo_comprobante_codigo === '07' ? $retencionDelOriginal->get($c->comprobante_ref_id) : null;
+            if ($porcentaje === null) {
+                return '';
+            }
+
+            // 3 % de lo gravado (valor + IGV) que acredita la nota, en negativo; el redondeo previo quita el ruido del punto flotante
+            $retenido = round(round(((float) $c->total_gravado + (float) $c->total_igv) * (float) $porcentaje / 100, 6), 2);
+
+            return number_format($c->estado === 'anulado' || $retenido <= 0 ? 0 : -Moneda::enSoles($retenido, (float) $c->tipo_cambio), 2, '.', '');
+        };
 
         $filas = $comprobantes->map(fn (Comprobante $c) => [
             $c->fecha_emision->format('d/m/Y'),
@@ -251,6 +301,11 @@ class ReporteController extends Controller
             $c->comprobanteRef ? "{$c->comprobanteRef->serie}-".str_pad($c->comprobanteRef->correlativo, 8, '0', STR_PAD_LEFT) : '',
             $c->comprobanteRef?->fecha_emision?->format('d/m/Y') ?? '',
             ...($conMoneda ? [$c->monedaCodigo(), number_format((float) $c->tipo_cambio, 3, '.', '')] : []),
+            // vacío en los comprobantes sin detracción; un anulado va en cero como sus demás importes
+            ...($conDetraccion ? [$c->tieneDetraccion() ? number_format($c->estado === 'anulado' ? 0 : (float) $c->detraccion_monto, 2, '.', '') : ''] : []),
+            // igual con la retención: vacío en los que no la llevan y cero en un anulado; la nota de crédito de una
+            // factura con retención va en negativo
+            ...($conRetencion ? [$retencionFila($c)] : []),
         ])->values();
 
         $suma = fn (string $campo) => $comprobantes->sum(fn ($c) => $monto($c, $campo));
@@ -262,6 +317,8 @@ class ReporteController extends Controller
                 'Base gravada', 'Exonerado', 'Inafecto', 'IGV', 'Total', 'Estado', 'SUNAT',
                 'Ref. tipo', 'Ref. número', 'Ref. fecha',
                 ...($conMoneda ? ['Moneda', 'T.C.'] : []),
+                ...($conDetraccion ? ['Detracción S/'] : []),
+                ...($conRetencion ? ['Retención S/'] : []),
             ],
             'filas' => $filas,
             'resumen' => [

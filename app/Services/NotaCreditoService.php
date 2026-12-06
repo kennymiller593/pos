@@ -89,8 +89,12 @@ class NotaCreditoService
         $saldoDeuda = $cuenta && $cuenta->estado !== 'pagado'
             ? round((float) $cuenta->monto_total - (float) $cuenta->monto_pagado, 2)
             : 0.0;
-        $reduccionDeuda = round(min($montoNota, max(0, $saldoDeuda)), 2);
-        $aDevolver = round($montoNota - $reduccionDeuda, 2);
+        // factura con detracción: el negocio solo cobró (o fió) el neto, así que el dinero de la nota es esa parte
+        // (con retención del IGV, el total de la nota menos lo retenido sobre lo gravado que acredita)
+        $baseGravadaNota = round($totales['gravado'] + $totales['igv'], 2);
+        $dineroNota = $this->dineroDeLaNota($original, $montoNota, $yaAcreditado, $baseGravadaNota);
+        $reduccionDeuda = round(min($dineroNota, max(0, $saldoDeuda)), 2);
+        $aDevolver = round($dineroNota - $reduccionDeuda, 2);
 
         // el dinero vuelve por el medio elegido (por defecto, el de la venta);
         // solo el efectivo sale del cajon y por eso solo el efectivo se comprueba
@@ -142,7 +146,7 @@ class NotaCreditoService
             }
         }
 
-        return DB::transaction(function () use ($original, $usuario, $motivo, $lineas, $totales, $montoNota, $cuenta, $reduccionDeuda, $aDevolver, $apertura, $medio, $referencia, $moneda, $enDolares, $tipoCambio) {
+        return DB::transaction(function () use ($original, $usuario, $motivo, $lineas, $totales, $montoNota, $dineroNota, $cuenta, $reduccionDeuda, $aDevolver, $apertura, $medio, $referencia, $moneda, $enDolares, $tipoCambio, $baseGravadaNota) {
             // con el original bloqueado se recalcula el tope: dos notas simultaneas no pueden acreditar de mas
             $bloqueado = Comprobante::lockForUpdate()->find($original->id);
             $acreditadoAhora = (float) Comprobante::query()
@@ -151,6 +155,13 @@ class NotaCreditoService
                 ->sum('total');
 
             if (! $bloqueado || $bloqueado->estado !== 'emitido' || $acreditadoAhora + $montoNota > (float) $original->total + 0.01) {
+                throw new ErrorDeNegocio('El comprobante cambió mientras emitías la nota (otra nota o una anulación se adelantó). Revisa y vuelve a intentarlo.');
+            }
+
+            // factura con detracción: el dinero de la nota depende de lo ya acreditado. Con el original bloqueado se
+            // vuelve a calcular; si otra nota parcial entró en medio, el reparto de arriba ya no vale y se reintenta
+            // (sin detracción el dinero es siempre el importe de la nota y esto nunca se cumple)
+            if (abs($this->dineroDeLaNota($original, $montoNota, $acreditadoAhora, $baseGravadaNota) - $dineroNota) > 0.001) {
                 throw new ErrorDeNegocio('El comprobante cambió mientras emitías la nota (otra nota o una anulación se adelantó). Revisa y vuelve a intentarlo.');
             }
 
@@ -248,6 +259,10 @@ class NotaCreditoService
                 'medio' => $aDevolver > 0 ? $medio : null,
                 'reduccion_deuda' => $reduccionDeuda,
                 ...($enDolares ? ['moneda' => $moneda, 'tipo_cambio' => $tipoCambio] : []),
+                // factura con detracción: la parte de la nota que nunca cobró el negocio (la depositó el cliente)
+                ...($original->tieneDetraccion() ? ['detraccion_no_devuelta' => round($montoNota - $dineroNota, 2)] : []),
+                // factura con retención del IGV: la parte de la nota que retuvo el cliente
+                ...($original->tieneRetencion() ? ['retencion_no_devuelta' => round($montoNota - $dineroNota, 2)] : []),
             ]);
 
             return $nota;
@@ -255,6 +270,64 @@ class NotaCreditoService
     }
 
     // ---------------------------------------------------------------
+
+    /**
+     * Dinero que mueve la nota (lo que baja de la deuda o sale de caja), en la moneda del comprobante. Sin
+     * detracción es el importe de la nota. Con detracción el negocio solo cobró el neto: la nota mueve la misma
+     * proporción (neto ÷ total). Se calcula sobre lo acumulado, para que varias notas parciales sumen exactamente
+     * el neto y no se pierda ni sobre un céntimo.
+     */
+    private function dineroDeLaNota(Comprobante $original, float $montoNota, float $yaAcreditado, float $baseGravadaNota = 0.0): float
+    {
+        $total = (float) $original->total;
+
+        if ((! $original->tieneDetraccion() && ! $original->tieneRetencion()) || $total <= 0) {
+            return $montoNota;
+        }
+
+        // con retención del IGV el negocio también cobró el neto, pero lo retenido salió solo de lo gravado
+        if ($original->tieneRetencion()) {
+            return $this->dineroDeLaNotaConRetencion($original, $montoNota, $yaAcreditado, $baseGravadaNota);
+        }
+
+        $factor = $original->totalACobrar() / $total;
+        $hasta = fn (float $acreditado) => round(round(min($acreditado, $total) * $factor, 6), 2);
+
+        return max(0.0, round($hasta($yaAcreditado + $montoNota) - $hasta($yaAcreditado), 2));
+    }
+
+    /**
+     * Factura con retención del IGV: la nota mueve su total menos el 3 % de lo gravado (valor + IGV) que acredita;
+     * lo exonerado o inafecto de una factura mixta nunca llevó retención y se devuelve entero. Igual que con
+     * detracción, se calcula sobre lo acumulado: varias notas suman exactamente el neto y la que termina de
+     * acreditar la factura absorbe el céntimo.
+     *
+     * $baseGravadaNota: gravado + IGV de esta nota, en la moneda del comprobante.
+     */
+    private function dineroDeLaNotaConRetencion(Comprobante $original, float $montoNota, float $yaAcreditado, float $baseGravadaNota): float
+    {
+        $total = (float) $original->total;
+        $retenido = (float) $original->retencion_monto;
+        $base = $original->retencionBase();
+        $porcentaje = (float) $original->retencion_porcentaje;
+
+        // gravado + IGV ya acreditado por las notas anteriores
+        $baseYaAcreditada = (float) Comprobante::query()
+            ->where('comprobante_ref_id', $original->id)
+            ->where('estado', 'emitido')
+            ->sum(DB::raw('total_gravado + total_igv'));
+
+        $hasta = function (float $acreditado, float $baseAcreditada) use ($total, $retenido, $base, $porcentaje): float {
+            // con la factura acreditada entera, lo retenido que no se devuelve es exactamente lo retenido
+            $retencion = $acreditado >= $total - 0.005
+                ? $retenido
+                : min($retenido, round(round(min($baseAcreditada, $base) * $porcentaje / 100, 6), 2));
+
+            return round(min($acreditado, $total) - $retencion, 2);
+        };
+
+        return max(0.0, round($hasta($yaAcreditado + $montoNota, $baseYaAcreditada + $baseGravadaNota) - $hasta($yaAcreditado, $baseYaAcreditada), 2));
+    }
 
     /** Medio con el que se cobro la venta (el de mayor importe si hubo varios); efectivo (de su moneda) si fue al credito. */
     private function medioDeLaVenta(Comprobante $original): string

@@ -50,6 +50,13 @@
             font-size: 20px; font-weight: 700; letter-spacing: 8px; padding: 8px; border-radius: 6px;
         }
         .ref-nota { margin-top: 8px; font-size: 11px; }
+
+        /* solo en facturas con detracción */
+        .detraccion { border: 1px solid #d6d3d1; border-radius: 6px; padding: 8px 10px; }
+        .detraccion .titulo-detraccion { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+        .detraccion td { padding: 2px 4px; vertical-align: top; }
+        /* el neto es lo que el cliente paga al emisor: mismo tamaño que la fila TOTAL */
+        .detraccion .neto td { border-top: 1px solid #d6d3d1; padding-top: 5px; font-size: 13px; font-weight: 700; }
     </style>
 </head>
 <body>
@@ -59,6 +66,12 @@
         $enDolares = \App\Support\Moneda::esDolares($comprobante->moneda);
         // "Efectivo US$ US$ 100.00" se lee mal: en dólares el nombre del medio va sin su "US$"
         $nombreMedio = fn ($medio, $codigo) => $enDolares ? trim(str_replace('US$', '', (string) ($medio?->nombre ?? $codigo))) : ($medio?->nombre ?? $codigo);
+        // lo que el cliente paga al negocio: con detracción, el total menos lo que deposita en el Banco de la Nación; sin ella, el total
+        $porPagar = ! empty($detraccion) ? (float) $detraccion['neto'] : (float) $comprobante->total;
+        // con retención del IGV, el total menos lo que retiene el cliente (nunca van las dos juntas)
+        if (! empty($retencion)) {
+            $porPagar = (float) $retencion['neto'];
+        }
     @endphp
     {{-- Encabezado: datos del emisor + cuadro del documento --}}
     <table class="encabezado">
@@ -141,12 +154,21 @@
                 <td class="etiqueta">Condición</td>
                 <td>
                     @if ($comprobante->es_credito)
-                        <strong>CRÉDITO</strong>{{ $comprobante->fecha_vencimiento ? ' — vence ' . $comprobante->fecha_vencimiento->format('d/m/Y') : '' }}{{ !empty($abono) ? ' — a cuenta ' . $simbolo . ' ' . number_format($abono->montoDocumento(), 2) . ' · saldo ' . $simbolo . ' ' . number_format((float) $comprobante->total - $abono->montoDocumento(), 2) : '' }}
+                        <strong>CRÉDITO</strong>{{ $comprobante->fecha_vencimiento ? ' — vence ' . $comprobante->fecha_vencimiento->format('d/m/Y') : '' }}{{ !empty($abono) ? ' — a cuenta ' . $simbolo . ' ' . number_format($abono->montoDocumento(), 2) . ' · saldo ' . $simbolo . ' ' . number_format($porPagar - $abono->montoDocumento(), 2) : '' }}
                     @else
                         CONTADO
                     @endif
                 </td>
             </tr>
+            {{-- n.º de orden de compra del cliente (solo si la venta lo trae) --}}
+            @if (filled($comprobante->orden_compra_cliente))
+                <tr>
+                    <td class="etiqueta"></td>
+                    <td></td>
+                    <td class="etiqueta">Orden de compra</td>
+                    <td style="word-break: break-all;"><strong>{{ $comprobante->orden_compra_cliente }}</strong></td>
+                </tr>
+            @endif
         </table>
     </div>
 
@@ -210,6 +232,82 @@
         </tr>
     </table>
 
+    {{-- Detracción (solo facturas sujetas): lo que el cliente deposita en el Banco de la Nación y lo que paga al emisor --}}
+    @if (! empty($detraccion))
+        <div class="seccion detraccion">
+            <div class="titulo-detraccion">Información de la detracción</div>
+            <table>
+                <tr>
+                    <td class="etiqueta" style="width: 150px;">Leyenda</td>
+                    <td colspan="3">{{ $detraccion['leyenda'] }}</td>
+                </tr>
+                <tr>
+                    <td class="etiqueta">Bien o servicio</td>
+                    <td>{{ $detraccion['nombre'] }}</td>
+                    <td class="etiqueta" style="width: 130px;">Medio de pago</td>
+                    <td style="width: 150px;">{{ $detraccion['medio_pago'] }}</td>
+                </tr>
+                <tr>
+                    <td class="etiqueta">Cta. detracciones (Banco de la Nación)</td>
+                    <td>{{ $detraccion['cuenta'] ?? '—' }}</td>
+                    <td class="etiqueta">Porcentaje de detracción</td>
+                    <td>{{ rtrim(rtrim(number_format($detraccion['porcentaje'], 2), '0'), '.') }} %</td>
+                </tr>
+                <tr>
+                    {{-- el depósito es siempre en soles, también cuando la factura va en dólares --}}
+                    <td class="etiqueta">{{ $enDolares ? 'Monto de la detracción (en soles)' : 'Monto de la detracción' }}</td>
+                    <td><strong>S/ {{ number_format($detraccion['monto'], 2) }}</strong></td>
+                    @if (! empty($detraccion['constancia']))
+                        <td class="etiqueta">Constancia de depósito</td>
+                        <td>{{ $detraccion['constancia'] }}{{ $detraccion['fecha_pago'] ? ' · ' . $detraccion['fecha_pago'] : '' }}</td>
+                    @else
+                        <td></td>
+                        <td></td>
+                    @endif
+                </tr>
+                <tr class="neto">
+                    <td colspan="2">MONTO NETO A PAGAR</td>
+                    <td colspan="2" class="num">{{ $simbolo }} {{ number_format($detraccion['neto'], 2) }}</td>
+                </tr>
+            </table>
+        </div>
+    @endif
+
+    {{-- Retención del IGV (solo facturas a un agente de retención): lo que retiene el cliente y lo que paga al emisor.
+         Usa el mismo recuadro que la detracción --}}
+    @if (! empty($retencion))
+        <div class="seccion detraccion">
+            <div class="titulo-detraccion">Información de la retención</div>
+            <table>
+                <tr>
+                    <td class="etiqueta" style="width: 150px;">Leyenda</td>
+                    <td colspan="3">{{ $retencion['leyenda'] }}</td>
+                </tr>
+                <tr>
+                    <td class="etiqueta">Base de la retención</td>
+                    <td>{{ $simbolo }} {{ number_format($retencion['base'], 2) }}</td>
+                    <td class="etiqueta" style="width: 130px;">Porcentaje de retención</td>
+                    <td style="width: 150px;">{{ rtrim(rtrim(number_format($retencion['porcentaje'], 2), '0'), '.') }} %</td>
+                </tr>
+                <tr>
+                    <td class="etiqueta">Retención del IGV</td>
+                    <td><strong>{{ $simbolo }} {{ number_format($retencion['monto'], 2) }}</strong></td>
+                    @if (! empty($retencion['comprobante']))
+                        <td class="etiqueta">Comprobante de retención</td>
+                        <td>{{ $retencion['comprobante'] }}{{ $retencion['fecha'] ? ' · ' . $retencion['fecha'] : '' }}</td>
+                    @else
+                        <td></td>
+                        <td></td>
+                    @endif
+                </tr>
+                <tr class="neto">
+                    <td colspan="2">MONTO NETO A PAGAR</td>
+                    <td colspan="2" class="num">{{ $simbolo }} {{ number_format($retencion['neto'], 2) }}</td>
+                </tr>
+            </table>
+        </div>
+    @endif
+
     {{-- Pagos --}}
     @if (! $comprobante->es_credito && $comprobante->pagos->isNotEmpty())
         <div class="seccion" style="font-size: 10px; color: #57534e;">
@@ -221,7 +319,7 @@
         <div class="seccion" style="font-size: 10px; color: #57534e;">
             <span class="etiqueta">Forma de pago:</span>
             A cuenta: {{ $nombreMedio($abono->medioPago, $abono->medio_pago_codigo) }} {{ $simbolo }} {{ number_format($abono->montoDocumento(), 2) }}
-            · Saldo: {{ $simbolo }} {{ number_format((float) $comprobante->total - $abono->montoDocumento(), 2) }}
+            · Saldo: {{ $simbolo }} {{ number_format($porPagar - $abono->montoDocumento(), 2) }}
         </div>
     @endif
 

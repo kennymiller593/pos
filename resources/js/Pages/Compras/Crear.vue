@@ -1,9 +1,9 @@
 <script setup>
 import { fechaLocal } from '@/utils/fechas'
-import { computed, nextTick, ref } from 'vue'
-import { Link, useForm } from '@inertiajs/vue3'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
-import { Boxes, Building2, ChevronRight, HandCoins, Info, Layers, LoaderCircle, MapPin, Minus, Package, Plus, ScanBarcode, Search, Trash2, Truck, X } from '@lucide/vue'
+import { Boxes, Building2, ChevronRight, ClipboardCheck, HandCoins, Info, Layers, Link2, LoaderCircle, MapPin, Minus, Package, Plus, RotateCcw, ScanBarcode, Search, Trash2, Truck, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import CapturaSeries from '@/Components/Series/CapturaSeries.vue'
@@ -22,6 +22,11 @@ const props = defineProps({
     mediosPago: { type: Array, default: () => [] },
     // variantes (tallas y colores): modelos de los productos con `grupo_id` [{ id, nombre, atributos }]; vacío si no hay
     modelos: { type: Array, default: () => [] },
+    // opción de la empresa "Datos para el contador en compras": { igv: 18 }; sin la opción no llega y el bloque no existe
+    contable: { type: Object, default: null },
+    // solo al convertir una orden de compra (opción de la empresa): { id, codigo, moneda, tipo_cambio, factor_igv,
+    // proveedor, lineas: [{ id, descripcion, codigo_proveedor, unidad, cantidad, precio_unitario, presentacion_id, costo_propuesto }] }
+    orden: { type: Object, default: null },
 })
 
 const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
@@ -284,14 +289,202 @@ function subtotal(fila) {
 const total = computed(() => Math.round(filas.value.reduce((suma, f) => suma + subtotal(f), 0) * 100) / 100)
 const unidades = computed(() => filas.value.reduce((n, f) => n + Number(f.cantidad || 0), 0))
 
+// ================= desde una orden de compra (solo si llega `orden`) =================
+// El proveedor y las líneas vienen de la orden. Cada línea con producto entra como una fila normal con su costo
+// propuesto (en soles y con IGV); las escritas a mano esperan a que se elija su producto o se quiten.
+// Las cantidades se pueden bajar: lo que no llegó no entra.
+const tcOrden = ref(props.orden ? String(props.orden.tipo_cambio ?? '') : '')
+const ordenEnDolares = computed(() => props.orden?.moneda === 'USD')
+const tcOrdenValido = computed(() => {
+    const n = Number(String(tcOrden.value ?? '').replace(',', '.'))
+    return n >= 1 && n <= 20 ? n : null
+})
+// costo en soles con IGV: precio × 1.18 si la orden era "más IGV", × tipo de cambio si era en dólares (como el servidor)
+const costoDeOrden = (precio) => {
+    const conIgv = Number(precio) * Number(props.orden?.factor_igv ?? 1)
+    const enSolesOrden = ordenEnDolares.value ? conIgv * (tcOrdenValido.value ?? 0) : conIgv
+    return Math.round(Number(`${enSolesOrden.toFixed(6)}e4`)) / 10000
+}
+// líneas de la orden escritas a mano, aún sin producto: { linea, buscar }
+const pendientesOrden = ref([])
+
+function filaDeOrden(linea, producto, presentacion) {
+    const fila = nuevaFila(producto, presentacion)
+    const costo = costoDeOrden(linea.precio_unitario)
+    return Object.assign(fila, {
+        clave: `orden-${linea.id}`,
+        cantidad: linea.cantidad,
+        costo_unitario: costo,
+        // de la orden: su texto (queda en la compra) y su precio, para recalcular el costo si cambia el tipo de cambio
+        descripcion: linea.descripcion,
+        codigo_proveedor: linea.codigo_proveedor,
+        precio_orden: linea.precio_unitario,
+        costo_propuesto: costo,
+    })
+}
+
+if (props.orden) {
+    proveedorSeleccionado.value = props.orden.proveedor
+    form.proveedor_id = props.orden.proveedor.id
+    for (const linea of props.orden.lineas) {
+        const producto = linea.presentacion_id ? props.productos.find((p) => p.presentaciones.some((pres) => pres.id === linea.presentacion_id)) : null
+        if (producto) filas.value.push(filaDeOrden(linea, producto, producto.presentaciones.find((pres) => pres.id === linea.presentacion_id)))
+        else pendientesOrden.value.push({ linea, buscar: '' })
+    }
+}
+
+// al cambiar el tipo de cambio se recalculan los costos que nadie corrigió a mano
+watch(tcOrdenValido, () => {
+    for (const fila of filas.value) {
+        if (fila.precio_orden == null || Number(fila.costo_unitario) !== Number(fila.costo_propuesto)) continue
+        fila.costo_propuesto = costoDeOrden(fila.precio_orden)
+        fila.costo_unitario = fila.costo_propuesto
+    }
+})
+
+const productosParaEnlazar = (texto) => {
+    const t = String(texto ?? '').trim().toLowerCase()
+    if (!t) return []
+    return props.productos
+        .filter((p) => p.nombre.toLowerCase().includes(t) || String(p.codigo_interno ?? '').toLowerCase().includes(t) || p.presentaciones.some((pres) => pres.codigo_barras === t))
+        .slice(0, 6)
+}
+
+function enlazarLinea(pendiente, producto) {
+    filas.value.push(filaDeOrden(pendiente.linea, producto, presentacionPrincipal(producto)))
+    pendientesOrden.value = pendientesOrden.value.filter((p) => p !== pendiente)
+}
+
+function quitarLineaOrden(pendiente) {
+    pendientesOrden.value = pendientesOrden.value.filter((p) => p !== pendiente)
+}
+
+// productos recién creados en otra pestaña (p. ej. el servicio de una orden de servicio)
+const recargandoProductos = ref(false)
+function recargarProductos() {
+    recargandoProductos.value = true
+    router.reload({ only: ['productos'], onFinish: () => (recargandoProductos.value = false) })
+}
+
 // pago desde caja: con qué medio y si el efectivo del cajón alcanza (si no, se avisa pero no se bloquea)
 // solo se descuenta si la caja abierta es de la sucursal que recibe la compra
 const cajaDeOtraSucursal = computed(() => props.caja.abierta && props.sucursales.length > 0 && form.sucursal_id !== props.caja.sucursal_id)
 const descuentaDeCaja = computed(() => !form.es_credito && form.pagar_desde_caja && props.caja.abierta && !cajaDeOtraSucursal.value)
 const medioElegido = computed(() => props.mediosPago.find((m) => m.codigo === form.medio_pago_codigo))
-const cajaEnNegativo = computed(() => descuentaDeCaja.value && form.medio_pago_codigo === 'efectivo' && total.value > Number(props.caja.efectivo) + 0.005)
+// lo que sale de la caja es lo que se le paga al proveedor: el total más la percepción, si la cobró (sin ella, el total)
+const cajaEnNegativo = computed(() => descuentaDeCaja.value && form.medio_pago_codigo === 'efectivo' && totalAPagar.value > Number(props.caja.efectivo) + 0.005)
+
+// ================= datos para el contador (opción de la empresa) =================
+// Base gravada, IGV y no gravado de la compra, para el Registro de compras. Se proponen con las líneas (los costos
+// se escriben con IGV incluido: lo de productos con IGV se parte en base + IGV; lo demás va a no gravado) y se
+// pueden corregir contra la factura. No tocan el total, el costo ni la deuda.
+const CAMPOS_DESGLOSE = [
+    { clave: 'total_gravado', etiqueta: 'Base gravada', ayuda: 'En la factura: "Op. gravada"' },
+    { clave: 'total_igv', etiqueta: 'IGV', ayuda: `En la factura: "IGV ${Number(props.contable?.igv ?? 18)} %"` },
+    { clave: 'total_no_gravado', etiqueta: 'No gravado', ayuda: '"Op. exonerada" o "inafecta". Si no hay, deja 0.00' },
+]
+const centimos = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
+// el total de la compra, línea por línea al céntimo. Es el de la pantalla: el servidor redondea por su cuenta y, en
+// las líneas que caen justo en medio céntimo (0.5 × 4.27), puede dar un céntimo más o menos
+const totalLineas = computed(() => centimos(filas.value.reduce((suma, f) => suma + centimos(subtotal(f)), 0)))
+// cuántos céntimos puede separarse ese total del que calcule el servidor: uno por cada línea en medio céntimo
+const margenRedondeo = computed(() => centimos(filas.value.filter((f) => {
+    const enCentimos = subtotal(f) * 100
+    return Math.abs(Math.abs(enCentimos - Math.floor(enCentimos)) - 0.5) < 1e-6
+}).length * 0.01))
+// factura y boleta son las que salen en el Registro de compras
+const saleEnRegistro = computed(() => ['01', '03'].includes(form.tipo_comprobante_codigo))
+
+const desglosePropuesto = computed(() => {
+    const tasa = Number(props.contable?.igv ?? 18) / 100
+    const conIgv = centimos(filas.value.filter((f) => f.producto.gravado).reduce((suma, f) => suma + centimos(subtotal(f)), 0))
+    const base = centimos(conIgv / (1 + tasa))
+    return { total_gravado: base, total_igv: centimos(conIgv - base), total_no_gravado: centimos(totalLineas.value - conIgv) }
+})
+
+const desglose = reactive({ total_gravado: '', total_igv: '', total_no_gravado: '' })
+// en cuanto se corrige una casilla a mano, la propuesta deja de pisarla (hasta "Usar lo calculado").
+// Sin tocar nada, las casillas no viajan: el servidor calcula el desglose con su propio total
+const desgloseManual = ref(false)
+
+function proponerDesglose() {
+    for (const { clave } of CAMPOS_DESGLOSE) desglose[clave] = desglosePropuesto.value[clave].toFixed(2)
+}
+function recalcularDesglose() {
+    desgloseManual.value = false
+    proponerDesglose()
+    form.clearErrors('total_gravado', 'total_igv', 'total_no_gravado')
+}
+watch(desglosePropuesto, () => { if (props.contable && !desgloseManual.value) proponerDesglose() }, { immediate: true })
+
+const desgloseSuma = computed(() => centimos(CAMPOS_DESGLOSE.reduce((suma, { clave }) => suma + Number(desglose[clave] || 0), 0)))
+const desgloseDiferencia = computed(() => centimos(totalLineas.value - desgloseSuma.value))
+const desgloseSinNegativos = computed(() => CAMPOS_DESGLOSE.every(({ clave }) => Number(desglose[clave] || 0) >= 0))
+// cuadra a la vista: suma el total que muestra la pantalla (se aceptan 2 céntimos, por el redondeo de la factura)
+const desgloseCuadra = computed(() => desgloseSinNegativos.value && Math.abs(desgloseDiferencia.value) <= 0.02)
+// lo corregido a mano solo se frena aquí cuando no cuadra con ningún redondeo posible; en la franja de duda
+// (líneas en medio céntimo) decide el servidor, que devuelve su error junto a las casillas
+const desgloseBloquea = computed(() => desgloseManual.value
+    && (!desgloseSinNegativos.value || Math.abs(desgloseDiferencia.value) > centimos(0.02 + margenRedondeo.value)))
+const errorDesglose = computed(() => form.errors.total_gravado || form.errors.total_igv || form.errors.total_no_gravado || '')
+
+// ================= percepción (misma opción de la empresa) =================
+// Algunos proveedores cobran, aparte del total de su factura, un porcentaje de percepción (normalmente 2 %).
+// Se suma a lo que se le paga (deuda o caja); no cambia el total de la compra ni el costo de los productos.
+// Vacía por defecto: si no se escribe un monto, no viaja nada.
+const ATAJOS_PERCEPCION = [2, 1, 0.5]
+const percepcion = reactive({ porcentaje: '', monto: '' })
+// el monto sigue al porcentaje (total × %) hasta que se corrige a mano contra la factura
+const percepcionManual = ref(false)
+
+const porcentajePercepcion = computed(() => (percepcion.porcentaje === '' || percepcion.porcentaje === null ? null : Number(percepcion.porcentaje)))
+const porcentajeInvalido = computed(() => porcentajePercepcion.value !== null && !(porcentajePercepcion.value >= 0.01 && porcentajePercepcion.value <= 100))
+
+function proponerPercepcion() {
+    if (percepcionManual.value) return
+    const propuesta = porcentajePercepcion.value !== null && !porcentajeInvalido.value ? centimos(total.value * porcentajePercepcion.value / 100) : 0
+    percepcion.monto = propuesta > 0 ? propuesta.toFixed(2) : ''
+}
+watch([porcentajePercepcion, total], () => { if (props.contable) proponerPercepcion() })
+
+// atajo: pone el porcentaje y vuelve a proponer el monto; tocar el que ya está elegido lo quita
+function elegirPorcentaje(valor) {
+    percepcionManual.value = false
+    percepcion.porcentaje = porcentajePercepcion.value === valor ? '' : valor
+    form.clearErrors('percepcion_monto', 'percepcion_porcentaje')
+    proponerPercepcion()
+}
+function quitarPercepcion() {
+    percepcionManual.value = false
+    percepcion.porcentaje = ''
+    percepcion.monto = ''
+    form.clearErrors('percepcion_monto', 'percepcion_porcentaje')
+}
+
+const montoEscrito = computed(() => percepcion.monto !== '' && percepcion.monto !== null)
+// al salir de la casilla el monto queda con dos decimales (6.2 → 6.20), como el que propone el atajo
+function formatearPercepcion() {
+    if (montoEscrito.value && Number.isFinite(Number(percepcion.monto))) percepcion.monto = Number(percepcion.monto).toFixed(2)
+}
+const montoPercepcion = computed(() => (props.contable && montoEscrito.value ? centimos(Number(percepcion.monto)) : 0))
+// el monto debe ser mayor a 0 y no pasar del total del comprobante; un porcentaje sin monto tampoco se puede guardar
+const avisoPercepcion = computed(() => {
+    if (!props.contable) return ''
+    if (porcentajeInvalido.value) return 'El porcentaje de la percepción va entre 0.01 y 100.'
+    if (montoEscrito.value && !(montoPercepcion.value > 0)) return 'La percepción debe ser mayor a 0. Si tu proveedor no te la cobró, deja la casilla vacía.'
+    if (montoPercepcion.value > total.value + 0.005) return `La percepción no puede ser mayor que el total del comprobante (${soles(total.value)}).`
+    if (porcentajePercepcion.value !== null && !montoEscrito.value && total.value > 0) return 'Escribe el monto de la percepción o quita el porcentaje.'
+    return ''
+})
+const hayPercepcion = computed(() => montoPercepcion.value > 0 && !avisoPercepcion.value)
+const errorPercepcion = computed(() => form.errors.percepcion_monto || form.errors.percepcion_porcentaje || '')
+// lo que se le paga al proveedor: el total del comprobante más la percepción
+const totalAPagar = computed(() => centimos(total.value + (hayPercepcion.value ? montoPercepcion.value : 0)))
 
 const puedeGuardar = computed(() =>
+    (!props.orden || (pendientesOrden.value.length === 0 && (!ordenEnDolares.value || tcOrdenValido.value))) &&
+    (!props.contable || !desgloseBloquea.value) &&
+    !avisoPercepcion.value &&
     filas.value.length > 0 &&
     filas.value.every((f) =>
         Number(f.cantidad) > 0 &&
@@ -304,6 +497,12 @@ const puedeGuardar = computed(() =>
 
 // por qué todavía no se puede registrar (se muestra en el resumen)
 const motivoNoGuardar = computed(() => {
+    if (props.orden && pendientesOrden.value.length) {
+        return pendientesOrden.value.length === 1
+            ? 'Falta enlazar a un producto (o quitar) 1 línea de la orden.'
+            : `Falta enlazar a un producto (o quitar) ${pendientesOrden.value.length} líneas de la orden.`
+    }
+    if (props.orden && ordenEnDolares.value && !tcOrdenValido.value) return 'Escribe el tipo de cambio con que pasas la orden a soles.'
     if (!filas.value.length) return ''
     const sinCosto = filas.value.filter((f) => f.costo_unitario === '').length
     if (sinCosto) return `Falta el costo unitario de ${sinCosto} ${sinCosto === 1 ? 'producto' : 'productos'}.`
@@ -311,6 +510,8 @@ const motivoNoGuardar = computed(() => {
     if (filas.value.some((f) => f.producto.controla_lote && f.numero_lote.trim() === '')) return 'Falta el número de lote en algunos productos.'
     const sinSeries = filas.value.find(faltanSeries)
     if (sinSeries) return `Registra las series / IMEI de "${sinSeries.producto.nombre}": van ${sinSeries.series.length} de ${seriesEsperadas(sinSeries)}.`
+    if (props.contable && desgloseBloquea.value) return 'En "Datos para el contador", la base, el IGV y lo no gravado deben sumar el total de la compra.'
+    if (avisoPercepcion.value) return `En "Datos para el contador": ${avisoPercepcion.value}`
     return ''
 })
 
@@ -325,6 +526,8 @@ function guardar() {
         ...(seriesEsperadas(f) > 0
             ? { series: f.series.map((s) => s.numero), series_alternas: f.series.map((s) => s.alterna || null) }
             : {}),
+        // solo al convertir una orden: el texto de su línea
+        ...(props.orden && f.descripcion ? { descripcion: f.descripcion } : {}),
     }))
 
     form.transform((data) => ({
@@ -335,6 +538,21 @@ function guardar() {
         pagar_desde_caja: descuentaDeCaja.value,
         medio_pago_codigo: descuentaDeCaja.value ? data.medio_pago_codigo : null,
         referencia_pago: descuentaDeCaja.value ? (data.referencia_pago || null) : null,
+        // datos para el contador: solo viajan con la opción de la empresa. Corregidos a mano van los tres importes;
+        // si nadie los tocó va solo la marca y el servidor los calcula con su total (no se clona su redondeo aquí)
+        ...(props.contable
+            ? (desgloseManual.value
+                ? Object.fromEntries(CAMPOS_DESGLOSE.map(({ clave }) => [clave, Number(desglose[clave] || 0)]))
+                : { desglose_automatico: true })
+            : {}),
+        // percepción: solo viaja si se escribió un monto (con su porcentaje, si se indicó)
+        ...(hayPercepcion.value
+            ? { percepcion_monto: montoPercepcion.value, percepcion_porcentaje: porcentajePercepcion.value }
+            : {}),
+        // solo al convertir una orden: cuál es y, si era en dólares, con qué tipo de cambio se pasó a soles
+        ...(props.orden
+            ? { orden_compra_id: props.orden.id, tipo_cambio: ordenEnDolares.value ? tcOrdenValido.value : null }
+            : {}),
     })).post('/compras')
 }
 
@@ -390,8 +608,47 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                         <X class="size-4" />
                         Cancelar
                     </Link>
-                   
+
                 </div>
+            </div>
+
+            <!-- ============ Desde una orden de compra (solo al convertirla) ============ -->
+            <div v-if="orden" class="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 sm:p-5 dark:border-emerald-900/60 dark:bg-emerald-950/20" data-compra-desde-orden>
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="flex min-w-0 items-start gap-3">
+                        <div class="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-emerald-600 dark:bg-neutral-900 dark:text-emerald-400">
+                            <ClipboardCheck class="size-5" />
+                        </div>
+                        <div class="min-w-0">
+                            <p class="font-semibold">Desde la {{ (orden.titulo ?? 'orden de compra').toLowerCase() }} <span class="font-mono">{{ orden.codigo }}</span></p>
+                            <p class="text-xs text-[#475569] dark:text-neutral-300">
+                                Revisa lo que llegó: baja la cantidad de lo que no vino y quita lo que no entra. Los costos se proponen en soles y con IGV.
+                                <template v-if="ordenEnDolares"> La orden está en dólares: la compra, la deuda y el costo quedan en soles.</template>
+                            </p>
+                        </div>
+                    </div>
+                    <div v-if="ordenEnDolares" class="flex shrink-0 items-center gap-2" data-compra-orden-tc>
+                        <label class="text-sm font-medium" for="compra_tc_orden">Tipo de cambio</label>
+                        <div :class="[claseGrupo, 'h-10 w-32 px-2.5', !tcOrdenValido && claseFalta]">
+                            <span class="text-xs text-[#94A3B8]">S/</span>
+                            <input
+                                id="compra_tc_orden"
+                                v-model="tcOrden"
+                                type="text"
+                                inputmode="decimal"
+                                autocomplete="off"
+                                placeholder="3.75"
+                                :class="[claseNumeroGrupo, 'text-right']"
+                                data-compra-orden-tc-input
+                                @focus="$event.target.select()"
+                            />
+                        </div>
+                    </div>
+                </div>
+                <p v-if="ordenEnDolares && Number(orden.tipo_cambio_orden) > 1 && Number(orden.tipo_cambio_orden) !== tcOrdenValido" class="mt-2 text-xs text-[#64748B] dark:text-neutral-400">
+                    La orden se emitió con un tipo de cambio de {{ Number(orden.tipo_cambio_orden).toFixed(3) }}; se propone el de hoy. Usa el de la factura de tu proveedor.
+                </p>
+                <p v-if="form.errors.tipo_cambio" :class="claseError">{{ form.errors.tipo_cambio }}</p>
             </div>
 
             <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
@@ -415,6 +672,7 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                                         </p>
                                     </div>
                                     <button
+                                        v-if="!orden"
                                         type="button"
                                         class="rounded-lg p-1.5 text-[#64748B] hover:bg-white hover:text-red-600 dark:hover:bg-neutral-900 dark:hover:text-red-400"
                                         title="Cambiar proveedor"
@@ -565,11 +823,83 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                     <section :class="claseTarjeta">
                         <h2 :class="claseTituloSeccion"><span :class="claseNumero">2</span> Detalle de la compra</h2>
 
+                        <!-- líneas de la orden escritas a mano: se enlazan a un producto (un servicio es un producto sin stock) o se quitan -->
+                        <div v-if="orden && pendientesOrden.length" class="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3 sm:p-4 dark:border-amber-900/60 dark:bg-amber-950/20" data-compra-orden-pendientes>
+                            <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                                <p class="text-sm text-amber-900 dark:text-amber-200">
+                                    <strong>{{ pendientesOrden.length === 1 ? '1 línea de la orden' : `${pendientesOrden.length} líneas de la orden` }}</strong>
+                                    no {{ pendientesOrden.length === 1 ? 'tiene' : 'tienen' }} producto. Elige a cuál de tus productos corresponde o quítala si no llegó.
+                                </p>
+                                <div class="flex shrink-0 gap-2 text-xs">
+                                    <a href="/productos" target="_blank" rel="noopener" class="inline-flex h-9 items-center rounded-lg border border-amber-300 bg-white px-2.5 font-medium hover:bg-amber-50 dark:border-amber-800 dark:bg-neutral-900 dark:hover:bg-neutral-800" title="Abre Productos en otra pestaña para crear el que falta; luego toca «Actualizar lista»">Crear en Productos</a>
+                                    <button type="button" class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 font-medium hover:bg-amber-50 disabled:opacity-50 dark:border-amber-800 dark:bg-neutral-900 dark:hover:bg-neutral-800" :disabled="recargandoProductos" @click="recargarProductos">
+                                        <RotateCcw class="size-3.5" :class="recargandoProductos && 'animate-spin'" />
+                                        Actualizar lista
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="space-y-2">
+                                <div
+                                    v-for="pendiente in pendientesOrden"
+                                    :key="pendiente.linea.id"
+                                    class="rounded-xl border border-amber-200 bg-white p-3 dark:border-amber-900/60 dark:bg-neutral-900"
+                                    :data-compra-orden-pendiente="pendiente.linea.descripcion"
+                                >
+                                    <div class="flex items-start gap-2">
+                                        <div class="min-w-0 flex-1">
+                                            <p class="text-sm font-semibold">{{ pendiente.linea.descripcion }}</p>
+                                            <p class="text-xs text-[#64748B] dark:text-neutral-400">
+                                                <template v-if="pendiente.linea.codigo_proveedor"><span class="font-mono">{{ pendiente.linea.codigo_proveedor }}</span> · </template>
+                                                {{ Number(pendiente.linea.cantidad) }} {{ pendiente.linea.unidad ?? '' }} · costo propuesto {{ soles(costoDeOrden(pendiente.linea.precio_unitario)) }} c/u
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                                            data-compra-orden-quitar
+                                            @click="quitarLineaOrden(pendiente)"
+                                        >
+                                            <Trash2 class="size-3.5" />
+                                            Quitar
+                                        </button>
+                                    </div>
+                                    <div class="relative mt-2">
+                                        <Link2 class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-amber-600" />
+                                        <input
+                                            v-model="pendiente.buscar"
+                                            type="text"
+                                            placeholder="¿Qué producto es? Busca por nombre o código..."
+                                            :class="[claseInput, 'pl-9']"
+                                            data-compra-orden-enlazar
+                                            @keydown.enter.prevent="productosParaEnlazar(pendiente.buscar).length === 1 && enlazarLinea(pendiente, productosParaEnlazar(pendiente.buscar)[0])"
+                                        />
+                                        <div
+                                            v-if="productosParaEnlazar(pendiente.buscar).length"
+                                            class="absolute top-full right-0 left-0 z-20 mt-1 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+                                        >
+                                            <button
+                                                v-for="p in productosParaEnlazar(pendiente.buscar)"
+                                                :key="p.id"
+                                                type="button"
+                                                class="flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-sm hover:bg-stone-50 dark:hover:bg-neutral-700"
+                                                :data-compra-orden-opcion="p.nombre"
+                                                @click="enlazarLinea(pendiente, p)"
+                                            >
+                                                <span class="min-w-0 flex-1 truncate font-medium">{{ p.nombre }}</span>
+                                                <span v-if="!p.controla_stock" class="shrink-0 text-xs text-amber-600 dark:text-amber-400">sin stock</span>
+                                                <span class="shrink-0 font-mono text-xs text-neutral-500 dark:text-neutral-400">{{ p.codigo_interno }}</span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- celular: una tarjeta por producto, con todos los campos a la vista -->
                         <div v-if="filas.length" class="space-y-3 md:hidden">
                             <div
                                 v-for="(fila, i) in filas"
-                                :key="fila.presentacion_id"
+                                :key="fila.clave ?? fila.presentacion_id"
                                 class="rounded-2xl border border-[#E2E8F0] p-3 dark:border-neutral-800"
                             >
                                 <div class="flex items-start gap-3">
@@ -584,6 +914,7 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                                             <template v-if="fila.producto.presentaciones.length === 1"> · {{ presentacionDe(fila)?.nombre }}</template>
                                         </p>
                                         <p v-if="!fila.producto.controla_stock" class="text-xs text-amber-600 dark:text-amber-400">No controla stock: no genera inventario</p>
+                                        <p v-if="fila.descripcion" class="text-xs text-emerald-700 dark:text-emerald-400" data-compra-fila-orden>De la orden: {{ fila.descripcion }}<template v-if="fila.codigo_proveedor"> · {{ fila.codigo_proveedor }}</template></p>
                                     </div>
                                     <button
                                         type="button"
@@ -687,7 +1018,7 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-[#F1F5F9] dark:divide-neutral-800">
-                                    <template v-for="(fila, i) in filas" :key="fila.presentacion_id">
+                                    <template v-for="(fila, i) in filas" :key="fila.clave ?? fila.presentacion_id">
                                         <tr class="transition-colors hover:bg-slate-50/60 dark:hover:bg-neutral-800/30">
                                             <td class="py-3 pl-5 sm:pl-6">
                                                 <div class="flex min-w-52 items-center gap-3">
@@ -716,6 +1047,7 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                                                         <p v-if="!fila.producto.controla_stock" class="text-xs text-amber-600 dark:text-amber-400">
                                                             No controla stock: no genera inventario
                                                         </p>
+                                                        <p v-if="fila.descripcion" class="max-w-md text-xs text-emerald-700 dark:text-emerald-400" data-compra-fila-orden>De la orden: {{ fila.descripcion }}<template v-if="fila.codigo_proveedor"> · {{ fila.codigo_proveedor }}</template></p>
                                                     </div>
                                                 </div>
                                             </td>
@@ -894,7 +1226,7 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                                 <div
                                     v-for="(fila, i) in filas"
                                     :id="`escaner-fila-${fila.presentacion_id}`"
-                                    :key="fila.presentacion_id"
+                                    :key="fila.clave ?? fila.presentacion_id"
                                     class="rounded-2xl border bg-white p-3 transition-colors dark:bg-neutral-900"
                                     :class="ultimoEscaneado === fila.presentacion_id
                                         ? 'border-emerald-400 ring-2 ring-emerald-400/25'
@@ -977,6 +1309,162 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                             Escribe el costo tal como figura en el comprobante del proveedor: con él se calcula el costo FIFO y la ganancia de cada venta.
                         </p>
                     </section>
+
+                    <!-- ============ 3. Datos para el contador (opción de la empresa) ============ -->
+                    <section v-if="contable" :class="claseTarjeta" data-compra-contable>
+                        <h2 :class="[claseTituloSeccion, '!mb-2']"><span :class="claseNumero">3</span> Datos para el contador</h2>
+                        <p v-if="saleEnRegistro" class="mb-4 text-sm text-[#64748B] dark:text-neutral-400" data-compra-contable-entrada="registro">
+                            Así saldrá esta compra en tu Registro de compras. El sistema ya los calculó con tus productos: si coinciden con la factura de tu proveedor, no toques nada.
+                        </p>
+                        <p v-else class="mb-4 text-sm text-[#64748B] dark:text-neutral-400" data-compra-contable-entrada="fuera">
+                            Esta compra no es factura ni boleta, así que no saldrá en el Registro de compras. Puedes dejar estos datos como están.
+                        </p>
+
+                        <div class="grid gap-3 sm:grid-cols-3">
+                            <div v-for="campo in CAMPOS_DESGLOSE" :key="campo.clave" class="min-w-0">
+                                <label :class="claseLabel" :for="`compra_${campo.clave}`">{{ campo.etiqueta }}</label>
+                                <div :class="[claseGrupo, 'h-11 px-3', desgloseBloquea && claseFalta]">
+                                    <span class="text-sm text-[#94A3B8]">S/</span>
+                                    <input
+                                        :id="`compra_${campo.clave}`"
+                                        v-model="desglose[campo.clave]"
+                                        type="number"
+                                        inputmode="decimal"
+                                        step="0.01"
+                                        min="0"
+                                        placeholder="0.00"
+                                        :class="[claseNumeroGrupo, 'text-right text-base']"
+                                        :data-compra-contable-campo="campo.clave"
+                                        @input="desgloseManual = true"
+                                        @focus="$event.target.select()"
+                                    />
+                                </div>
+                                <p class="mt-1 text-xs text-[#94A3B8] dark:text-neutral-500">{{ campo.ayuda }}</p>
+                            </div>
+                        </div>
+
+                        <div class="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                            <p v-if="desgloseCuadra" class="text-xs text-[#64748B] dark:text-neutral-400" data-compra-contable-cuadra>
+                                <template v-if="Math.abs(desgloseSuma - totalLineas) < 0.005">Suman {{ soles(desgloseSuma) }}, igual al total de la compra.</template>
+                                <template v-else>Suman {{ soles(desgloseSuma) }}; la compra es de {{ soles(totalLineas) }} (un céntimo de redondeo se acepta).</template>
+                            </p>
+                            <p v-else-if="desgloseBloquea" class="min-w-0 text-xs font-medium text-amber-700 dark:text-amber-400" data-compra-contable-aviso>
+                                Suman {{ soles(desgloseSuma) }} y la compra es de {{ soles(totalLineas) }}:
+                                {{ desgloseDiferencia > 0 ? `faltan ${soles(desgloseDiferencia)}` : `sobran ${soles(-desgloseDiferencia)}` }}.
+                                Corrige una casilla o toca «Usar lo calculado».
+                            </p>
+                            <!-- diferencia de céntimos por líneas en medio céntimo: se comprueba al registrar, con el total del servidor -->
+                            <p v-else class="text-xs text-[#64748B] dark:text-neutral-400" data-compra-contable-por-comprobar>
+                                Suman {{ soles(desgloseSuma) }}. Se comprobará con el total al registrar la compra.
+                            </p>
+                            <button
+                                v-if="desgloseManual"
+                                type="button"
+                                class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-stone-300 px-3 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                                data-compra-contable-recalcular
+                                @click="recalcularDesglose"
+                            >
+                                <RotateCcw class="size-4" />
+                                Usar lo calculado
+                            </button>
+                        </div>
+                        <p v-if="errorDesglose" :class="claseError" data-compra-contable-error>{{ errorDesglose }}</p>
+
+                        <!-- Percepción: opcional, solo si el proveedor la cobró aparte en su factura -->
+                        <div class="mt-5 border-t border-[#E2E8F0] pt-5 dark:border-neutral-800" data-compra-percepcion>
+                            <div class="flex items-start justify-between gap-3">
+                                <div class="min-w-0">
+                                    <h3 class="text-sm font-semibold">Percepción <span class="font-normal text-[#94A3B8]">(opcional)</span></h3>
+                                    <p class="mt-0.5 text-xs text-[#64748B] dark:text-neutral-400" data-compra-percepcion-ayuda>
+                                        Solo si tu proveedor te cobró percepción (aparece aparte en su factura). Se suma a lo que le pagas, no al costo de tus productos.
+                                    </p>
+                                </div>
+                                <button
+                                    v-if="montoEscrito || porcentajePercepcion !== null"
+                                    type="button"
+                                    class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-stone-300 px-3 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                                    data-compra-percepcion-quitar
+                                    @click="quitarPercepcion"
+                                >
+                                    <X class="size-4" />
+                                    Quitar
+                                </button>
+                            </div>
+
+                            <div class="mt-3 grid gap-3 sm:grid-cols-3">
+                                <div class="min-w-0">
+                                    <label :class="claseLabel" for="compra_percepcion_porcentaje">Porcentaje</label>
+                                    <div :class="[claseGrupo, 'h-11 px-3', porcentajeInvalido && claseFalta]">
+                                        <input
+                                            id="compra_percepcion_porcentaje"
+                                            v-model="percepcion.porcentaje"
+                                            type="number"
+                                            inputmode="decimal"
+                                            step="0.01"
+                                            min="0.01"
+                                            max="100"
+                                            placeholder="—"
+                                            :class="[claseNumeroGrupo, 'text-right text-base']"
+                                            data-compra-percepcion-porcentaje
+                                            @input="percepcionManual = false"
+                                            @focus="$event.target.select()"
+                                        />
+                                        <span class="pl-1.5 text-sm text-[#94A3B8]">%</span>
+                                    </div>
+                                    <div class="mt-1.5 flex gap-1.5">
+                                        <button
+                                            v-for="atajo in ATAJOS_PERCEPCION"
+                                            :key="atajo"
+                                            type="button"
+                                            class="h-10 min-w-0 flex-1 rounded-lg border text-sm font-medium tabular-nums transition-colors sm:h-8 sm:text-xs"
+                                            :class="porcentajePercepcion === atajo
+                                                ? 'border-emerald-600 bg-emerald-600 text-white'
+                                                : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                            :aria-pressed="porcentajePercepcion === atajo"
+                                            :data-compra-percepcion-atajo="atajo"
+                                            @click="elegirPorcentaje(atajo)"
+                                        >
+                                            {{ atajo }} %
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="min-w-0">
+                                    <label :class="claseLabel" for="compra_percepcion_monto">Monto de la percepción</label>
+                                    <div :class="[claseGrupo, 'h-11 px-3', avisoPercepcion && !porcentajeInvalido && claseFalta]">
+                                        <span class="text-sm text-[#94A3B8]">S/</span>
+                                        <input
+                                            id="compra_percepcion_monto"
+                                            v-model="percepcion.monto"
+                                            type="number"
+                                            inputmode="decimal"
+                                            step="0.01"
+                                            min="0.01"
+                                            placeholder="0.00"
+                                            :class="[claseNumeroGrupo, 'text-right text-base']"
+                                            data-compra-percepcion-monto
+                                            @input="percepcionManual = true"
+                                            @blur="formatearPercepcion"
+                                            @focus="$event.target.select()"
+                                        />
+                                    </div>
+                                    <p class="mt-1 text-xs text-[#94A3B8] dark:text-neutral-500">Como figura en la factura. Puedes corregirlo.</p>
+                                </div>
+                                <div class="min-w-0">
+                                    <p :class="claseLabel">Total a pagar al proveedor</p>
+                                    <div class="flex h-11 items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 dark:bg-neutral-950/60">
+                                        <span class="text-sm text-[#94A3B8]">S/</span>
+                                        <span class="text-base font-bold tabular-nums" data-compra-total-a-pagar>{{ totalAPagar.toFixed(2) }}</span>
+                                    </div>
+                                    <p class="mt-1 text-xs text-[#94A3B8] dark:text-neutral-500" data-compra-total-a-pagar-detalle>
+                                        <template v-if="hayPercepcion">{{ soles(total) }} del comprobante + {{ soles(montoPercepcion) }} de percepción</template>
+                                        <template v-else>Sin percepción: el total del comprobante</template>
+                                    </p>
+                                </div>
+                            </div>
+                            <p v-if="avisoPercepcion" class="mt-2 text-xs font-medium text-amber-700 dark:text-amber-400" data-compra-percepcion-aviso>{{ avisoPercepcion }}</p>
+                            <p v-if="errorPercepcion" :class="claseError" data-compra-percepcion-error>{{ errorPercepcion }}</p>
+                        </div>
+                    </section>
                 </div>
 
                 <!-- ============ Resumen ============ -->
@@ -1005,6 +1493,17 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                             <span class="text-base font-semibold">Total</span>
                             <span class="text-2xl font-bold tracking-tight tabular-nums">{{ soles(total) }}</span>
                         </div>
+                        <!-- solo con percepción: lo que realmente se le paga al proveedor -->
+                        <dl v-if="hayPercepcion" class="mt-3 space-y-1.5 text-sm" data-resumen-percepcion>
+                            <div class="flex justify-between">
+                                <dt class="text-[#64748B] dark:text-neutral-400">Percepción<template v-if="porcentajePercepcion !== null"> ({{ porcentajePercepcion }} %)</template></dt>
+                                <dd class="font-medium tabular-nums">{{ soles(montoPercepcion) }}</dd>
+                            </div>
+                            <div class="flex items-baseline justify-between">
+                                <dt class="font-semibold">Total a pagar</dt>
+                                <dd class="text-lg font-bold tracking-tight tabular-nums" data-resumen-total-a-pagar>{{ soles(totalAPagar) }}</dd>
+                            </div>
+                        </dl>
 
                         <div class="mt-4 space-y-2 rounded-xl bg-slate-50 p-3 text-xs text-[#475569] dark:bg-neutral-950/60 dark:text-neutral-300">
                             <label v-if="sucursales.length" class="flex items-center gap-2">

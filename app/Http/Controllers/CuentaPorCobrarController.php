@@ -31,13 +31,20 @@ class CuentaPorCobrarController extends Controller
 
         // la sucursal elegida en el selector (null = todas las que puede ver): la deuda es de la venta
         $sucursalIds = $this->sucursalesConsulta($request);
+        // detracciones (opción por empresa): la deuda de una factura con detracción nace por el neto; se trae lo
+        // detraído para poder explicarlo en pantalla
+        $conDetraccion = (bool) $request->user()->empresa->detraccion_activo;
+        // retenciones del IGV (opción por empresa): lo mismo, con lo retenido y el comprobante de retención del cliente
+        $conRetencion = (bool) $request->user()->empresa->retencion_activo;
 
         $cuentas = CuentaPorCobrar::query()
             ->where('empresa_id', $empresaId)
             ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
             ->with([
                 'cliente:id,nombre,numero_documento,telefono',
-                'comprobante:id,serie,correlativo,fecha_emision,sucursal_id,total,tipo_comprobante_codigo,moneda,tipo_cambio',
+                'comprobante:id,serie,correlativo,fecha_emision,sucursal_id,total,tipo_comprobante_codigo,moneda,tipo_cambio'
+                    .($conDetraccion ? ',detraccion_codigo,detraccion_porcentaje,detraccion_monto,detraccion_monto_moneda' : '')
+                    .($conRetencion ? ',retencion_porcentaje,retencion_monto,retencion_comprobante,retencion_fecha' : ''),
                 'comprobante.sucursal:id,nombre',
                 // lo que se compró, para verlo sin salir de la pantalla
                 'comprobante.detalles:id,comprobante_id,descripcion,unidad_codigo,cantidad,precio_unitario,total',
@@ -53,6 +60,32 @@ class CuentaPorCobrarController extends Controller
             ->latest('id')
             ->paginate(10)
             ->withQueryString();
+
+        // solo con la opción: en cada cuenta, si su factura lleva detracción y cuánto se detrajo (S/, y en la moneda de la deuda)
+        if ($conDetraccion) {
+            foreach ($cuentas as $cuenta) {
+                $factura = $cuenta->comprobante;
+                $lleva = (bool) $factura?->tieneDetraccion();
+
+                $cuenta->setAttribute('con_detraccion', $lleva);
+                $cuenta->setAttribute('detraccion_monto', $lleva ? (float) $factura->detraccion_monto : null);
+                $cuenta->setAttribute('detraccion_monto_moneda', $lleva ? (float) $factura->detraccion_monto_moneda : null);
+            }
+        }
+
+        // solo con la opción: en cada cuenta, si su factura lleva retención del IGV, cuánto se retuvo (en la moneda de
+        // la deuda) y el comprobante de retención ya anotado
+        if ($conRetencion) {
+            foreach ($cuentas as $cuenta) {
+                $factura = $cuenta->comprobante;
+                $lleva = (bool) $factura?->tieneRetencion();
+
+                $cuenta->setAttribute('con_retencion', $lleva);
+                $cuenta->setAttribute('retencion_monto', $lleva ? (float) $factura->retencion_monto : null);
+                $cuenta->setAttribute('retencion_comprobante', $lleva ? $factura->retencion_comprobante : null);
+                $cuenta->setAttribute('retencion_fecha', $lleva ? $factura->retencion_fecha?->toDateString() : null);
+            }
+        }
 
         $resumen = [
             'por_cobrar' => (float) CuentaPorCobrar::query()
@@ -147,7 +180,10 @@ class CuentaPorCobrarController extends Controller
             // solo en cuentas en dólares y solo si hoy no hay tipo de cambio oficial
             'tipo_cambio_manual' => ['nullable', 'numeric', 'min:'.TipoCambioService::MINIMO, 'max:'.TipoCambioService::MAXIMO],            // el tipo de cambio con que la pantalla calculó los precios: si el del servidor ya es otro, se rechaza
             'tipo_cambio_visto' => ['nullable', 'numeric', 'gt:0'],
+            // opcionales, solo sirven si la factura lleva retención del IGV: el comprobante de retención que entregó el cliente
+            ...ComprobanteController::reglasComprobanteRetencion(obligatorio: false),
         ], [
+            ...ComprobanteController::MENSAJES_COMPROBANTE_RETENCION,
             'monto.required' => 'Ingresa el monto del cobro.',
             'monto.gt' => 'El monto debe ser mayor a 0.',
             'monto.max' => "El monto no puede superar el saldo ({$simbolo} {$saldo}).",
@@ -203,6 +239,13 @@ class CuentaPorCobrarController extends Controller
                     'monto_pagado' => $nuevoPagado,
                     'estado' => $nuevoPagado >= (float) $bloqueada->monto_total - 0.001 ? 'pagado' : 'parcial',
                 ]);
+
+                // factura con retención del IGV: si al cobrar anotaron el comprobante de retención del cliente, se
+                // guarda en la factura (mismo dato que se registra desde Comprobantes). En cualquier otra cuenta se ignora
+                $factura = $cuenta->comprobante;
+                if (filled($datos['retencion_comprobante'] ?? null) && filled($datos['retencion_fecha'] ?? null) && $factura?->tieneRetencion()) {
+                    ComprobanteController::anotarComprobanteRetencion($usuario, $factura, $datos['retencion_comprobante'], $datos['retencion_fecha']);
+                }
             });
         } catch (ErrorDeNegocio $e) {
             return back()->with('error', $e->getMessage());

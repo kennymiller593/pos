@@ -51,7 +51,21 @@ class ProductoGrupoRequest extends FormRequest
             'variantes.*.codigo_barras' => ['nullable', 'string', 'max:50'],
             'variantes.*.stock_inicial' => ['nullable', 'integer', 'min:0', 'max:999999'],
             'variantes.*.omitir' => ['nullable', 'boolean'],
+
+            // detracción a nivel de modelo: vale para todas sus variantes (solo empresas con la opción)
+            ...ProductoRequest::reglasDetraccion($this->user()->empresa),
         ];
+    }
+
+    /**
+     * Detracción del modelo (código y porcentaje para todas sus variantes). null = no se toca: la empresa no tiene
+     * la opción o el formulario no manda el campo.
+     *
+     * @return array{detraccion_codigo: ?string, detraccion_porcentaje: ?float}|null
+     */
+    public function detraccion(): ?array
+    {
+        return ProductoRequest::detraccionDe($this);
     }
 
     public function messages(): array
@@ -88,6 +102,7 @@ class ProductoGrupoRequest extends FormRequest
             'variantes.*.codigo_barras.max' => 'El código de barras no debe pasar de 50 caracteres.',
             'variantes.*.stock_inicial.integer' => 'El stock inicial debe ser un número entero.',
             'variantes.*.stock_inicial.min' => 'El stock inicial no puede ser negativo.',
+            ...ProductoRequest::mensajesDetraccion(),
         ];
     }
 

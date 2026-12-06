@@ -9,12 +9,17 @@ use App\Models\ComprobanteSunat;
 use App\Models\Ubigeo;
 use App\Services\Sunat\EnviadorSunat;
 use App\Services\Sunat\RespuestaSunat;
+use App\Support\Detracciones;
 use App\Support\NumeroALetras;
+use App\Support\OrdenCliente;
+use App\Support\Retenciones;
 use Carbon\Carbon;
 use Greenter\Model\Client\Client;
 use Greenter\Model\Company\Address;
 use Greenter\Model\Company\Company;
+use Greenter\Model\Sale\Charge;
 use Greenter\Model\Sale\Cuota;
+use Greenter\Model\Sale\Detraction;
 use Greenter\Model\Sale\FormaPagos\FormaPagoContado;
 use Greenter\Model\Sale\FormaPagos\FormaPagoCredito;
 use Greenter\Model\Sale\Invoice;
@@ -121,13 +126,49 @@ class SunatService
             ->setSubTotal($total)
             ->setMtoImpVenta($total);
 
+        // factura sujeta a detracción (SPOT): tipo de operación 1001 y los datos del depósito; el importe detraído
+        // va siempre en soles. Sin detracción no se toca nada de lo anterior
+        $conDetraccion = $comprobante->tipo_comprobante_codigo === '01' && $comprobante->tieneDetraccion();
+
+        if ($conDetraccion) {
+            $invoice->setTipoOperacion(Detracciones::TIPO_OPERACION)
+                ->setDetraccion((new Detraction)
+                    ->setCodBienDetraccion(trim((string) $comprobante->detraccion_codigo))
+                    ->setCodMedioPago(trim((string) $comprobante->detraccion_medio_pago) ?: Detracciones::MEDIO_PAGO)
+                    ->setCtaBanco((string) $comprobante->detraccion_cuenta)
+                    ->setPercent((float) $comprobante->detraccion_porcentaje)
+                    ->setMount((float) $comprobante->detraccion_monto));
+        }
+
+        // factura con retención del IGV (el cliente es agente de retención): se informa con el código 62 del
+        // catálogo 53, que no modifica la base imponible ni el importe total. Sin retención no se añade nada
+        $conRetencion = ! $conDetraccion && $comprobante->tipo_comprobante_codigo === '01' && $comprobante->tieneRetencion();
+
+        if ($conRetencion) {
+            $invoice->setDescuentos([(new Charge)
+                ->setCodTipo(Retenciones::CODIGO_CARGO)
+                ->setFactor(round((float) $comprobante->retencion_porcentaje / 100, 5))
+                ->setMonto((float) $comprobante->retencion_monto)
+                ->setMontoBase($comprobante->retencionBase())]);
+        }
+
+        // n.º de orden de compra del cliente (factura y boleta): va como cac:OrderReference/cbc:ID. Sin el dato no
+        // se añade nada y el XML queda como siempre
+        $ordenCliente = OrdenCliente::normalizar($comprobante->orden_compra_cliente);
+
+        if ($ordenCliente !== null && in_array($comprobante->tipo_comprobante_codigo, ['01', '03'], true)) {
+            $invoice->setCompra($ordenCliente);
+        }
+
         if ($comprobante->es_credito) {
             $vencimiento = $comprobante->fecha_vencimiento ?? $comprobante->fecha_emision->copy()->addDays(30);
 
             // lo pagado a cuenta en la propia venta no va en la cuota: SUNAT solo espera el saldo fiado
             $comprobante->loadMissing('cuentaPorCobrar.cobros');
             // (montoDocumento: en dólares el abono se descuenta en dólares, no por su equivalente en soles)
-            $pendiente = round($total - (float) ($comprobante->cuentaPorCobrar?->abonoInicial()?->montoDocumento() ?? 0), 2);
+            // con detracción lo fiado es el neto: lo detraído no lo cobra el negocio
+            // (y con retención del IGV, igual: lo retenido lo paga el cliente a SUNAT)
+            $pendiente = round(($conDetraccion || $conRetencion ? $comprobante->totalACobrar() : $total) - (float) ($comprobante->cuentaPorCobrar?->abonoInicial()?->montoDocumento() ?? 0), 2);
 
             $invoice->setFormaPago(new FormaPagoCredito($pendiente))
                 ->setCuotas([(new Cuota)
@@ -140,7 +181,10 @@ class SunatService
 
         return $invoice
             ->setDetails($this->detallesUbl($comprobante))
-            ->setLegends([(new Legend)->setCode('1000')->setValue('SON '.NumeroALetras::enMoneda($total, $comprobante->monedaCodigo()))]);
+            ->setLegends([
+                (new Legend)->setCode('1000')->setValue('SON '.NumeroALetras::enMoneda($total, $comprobante->monedaCodigo())),
+                ...($conDetraccion ? [(new Legend)->setCode(Detracciones::LEYENDA_CODIGO)->setValue(Detracciones::LEYENDA)] : []),
+            ]);
     }
 
     /** Arma la nota de crédito UBL (tipo 07) que modifica una boleta o factura. */

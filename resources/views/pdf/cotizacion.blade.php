@@ -137,6 +137,15 @@
                     <td>S/ {{ number_format($tcReferencial, 3) }} (referencial)</td>
                 </tr>
             @endif
+            {{-- n.º de orden de compra del cliente (solo si la cotización lo trae) --}}
+            @if (filled($cotizacion->orden_compra_cliente))
+                <tr>
+                    <td class="etiqueta"></td>
+                    <td></td>
+                    <td class="etiqueta">Orden de compra</td>
+                    <td style="word-break: break-all;"><strong>{{ $cotizacion->orden_compra_cliente }}</strong></td>
+                </tr>
+            @endif
         </table>
     </div>
 

@@ -4,6 +4,7 @@ import { Link, router, useForm, usePage } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import {
+    BadgePercent,
     Ban,
     CalendarDays,
     CheckCircle2,
@@ -17,6 +18,7 @@ import {
     Eye,
     FileCode2,
     FileText,
+    Landmark,
     LoaderCircle,
     Mail,
     Navigation,
@@ -48,6 +50,7 @@ import {
 import { usePermisos } from '@/composables/permisos'
 import { esDolares } from '@/utils/moneda'
 import { useSucursales } from '@/composables/sucursales'
+import { fechaLocal } from '@/utils/fechas'
 import { useImpresion } from '@/composables/impresion'
 import DetalleProductos from '@/Components/Comprobantes/DetalleProductos.vue'
 
@@ -427,6 +430,70 @@ function anular() {
     })
 }
 
+// ---- detracción: constancia del depósito que hizo el cliente en el Banco de la Nación ----
+// (solo llega en facturas con detracción: empresas con la opción)
+const ETIQUETA_DETRACCION = {
+    por_depositar: ['Detracción pendiente', 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300', 'Tu cliente aún no deposita la detracción en el Banco de la Nación'],
+    depositada: ['Detracción depositada', ESTILO_OK, undefined],
+}
+const etiquetaDetraccion = (c) => (c.estado === 'emitido' ? ETIQUETA_DETRACCION[c.detraccion_estado] ?? null : null)
+const puedeConstancia = (c) => !!c.detraccion_estado && c.estado === 'emitido' && puede('cuentas_cobrar.cobrar')
+const fechaCorta = (iso) => (iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '')
+const porcentajeDetraccion = (c) => `${Number(Number(c.detraccion_porcentaje).toFixed(2))} %`
+
+const comprobanteConstancia = ref(null)
+const formConstancia = useForm({ constancia: '', fecha_pago: '' })
+const hoy = fechaLocal()
+
+function abrirConstancia(c) {
+    comprobanteConstancia.value = c
+    formConstancia.clearErrors()
+    formConstancia.constancia = c.detraccion_constancia ?? ''
+    formConstancia.fecha_pago = c.detraccion_fecha_pago ? String(c.detraccion_fecha_pago).slice(0, 10) : hoy
+}
+
+function guardarConstancia() {
+    formConstancia.post(`/comprobantes/${comprobanteConstancia.value.id}/detraccion`, {
+        preserveScroll: true,
+        onSuccess: () => {
+            // un flash error también llega como "success" de Inertia: solo se cierra si se guardó
+            if (page.props.flash?.error) return
+            comprobanteConstancia.value = null
+        },
+    })
+}
+
+// ---- retención del IGV: comprobante de retención que entrega el cliente al pagar ----
+// (solo llega en facturas con retención: empresas con la opción)
+const ETIQUETA_RETENCION = {
+    sin_comprobante: ['Retención sin comprobante', 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300', 'Tu cliente aún no te entrega su comprobante de retención'],
+    con_comprobante: ['Retención con comprobante', ESTILO_OK, undefined],
+}
+const etiquetaRetencion = (c) => (c.estado === 'emitido' ? ETIQUETA_RETENCION[c.retencion_estado] ?? null : null)
+const puedeComprobanteRetencion = (c) => !!c.retencion_estado && c.estado === 'emitido' && puede('cuentas_cobrar.cobrar')
+const porcentajeRetencion = (c) => `${Number(Number(c.retencion_porcentaje).toFixed(2))} %`
+
+const comprobanteRetencion = ref(null)
+const formRetencion = useForm({ comprobante: '', fecha: '' })
+
+function abrirRetencion(c) {
+    comprobanteRetencion.value = c
+    formRetencion.clearErrors()
+    formRetencion.comprobante = c.retencion_comprobante ?? ''
+    formRetencion.fecha = c.retencion_fecha ? String(c.retencion_fecha).slice(0, 10) : hoy
+}
+
+function guardarRetencion() {
+    formRetencion.post(`/comprobantes/${comprobanteRetencion.value.id}/retencion`, {
+        preserveScroll: true,
+        onSuccess: () => {
+            // un flash error también llega como "success" de Inertia: solo se cierra si se guardó
+            if (page.props.flash?.error) return
+            comprobanteRetencion.value = null
+        },
+    })
+}
+
 const claseDescarga =
     'inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:bg-slate-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800'
 const claseItemMenu =
@@ -603,7 +670,7 @@ const claseInput =
                                     </div>
                                 </td>
                                 <td class="px-3 py-4 text-right text-base font-bold whitespace-nowrap text-[#0F172A] tabular-nums dark:text-neutral-100">{{ soles(c.total, c.moneda) }}</td>
-                                <td class="px-3 py-4"><span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="c.es_credito ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-slate-100 text-[#475569] dark:bg-neutral-800 dark:text-neutral-300'" data-condicion>{{ c.es_credito ? 'Crédito' : 'Contado' }}</span></td>
+                                <td class="px-3 py-4"><span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="c.es_credito ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-slate-100 text-[#475569] dark:bg-neutral-800 dark:text-neutral-300'" data-condicion>{{ c.es_credito ? 'Crédito' : 'Contado' }}</span><span v-if="etiquetaDetraccion(c)" class="mt-1 flex w-fit rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaDetraccion(c)[1]" :title="etiquetaDetraccion(c)[2]" :data-detraccion-estado="c.detraccion_estado">{{ etiquetaDetraccion(c)[0] }}</span><span v-if="etiquetaRetencion(c)" class="mt-1 flex w-fit rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaRetencion(c)[1]" :title="etiquetaRetencion(c)[2]" :data-retencion-estado="c.retencion_estado">{{ etiquetaRetencion(c)[0] }}</span></td>
                                 <td v-if="usaCanalVenta" class="px-3 py-4 whitespace-nowrap text-[#475569] dark:text-neutral-300" data-canal>{{ NOMBRE_CANAL[c.canal_venta] ?? '—' }}</td>
                                 <td class="px-3 py-4">
                                     <span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold" :class="c.estado === 'emitido' ? ESTILO_OK : ESTILO_ERROR">
@@ -703,6 +770,8 @@ const claseInput =
                         </span>
                         <span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="c.es_credito ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-slate-100 text-[#475569] dark:bg-neutral-800 dark:text-neutral-300'" data-condicion>{{ c.es_credito ? 'Crédito' : 'Contado' }}</span>
                         <span v-if="usaCanalVenta && c.canal_venta" class="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-[#475569] dark:bg-neutral-800 dark:text-neutral-300" data-canal>{{ NOMBRE_CANAL[c.canal_venta] }}</span>
+                        <span v-if="etiquetaDetraccion(c)" class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaDetraccion(c)[1]" :title="etiquetaDetraccion(c)[2]" :data-detraccion-estado="c.detraccion_estado">{{ etiquetaDetraccion(c)[0] }}</span>
+                        <span v-if="etiquetaRetencion(c)" class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaRetencion(c)[1]" :title="etiquetaRetencion(c)[2]" :data-retencion-estado="c.retencion_estado">{{ etiquetaRetencion(c)[0] }}</span>
                         <span v-if="c.notas?.length" class="text-xs font-medium text-amber-600 dark:text-amber-400">{{ c.notas.length }} N. crédito</span>
                     </div>
                     <div class="mt-3 flex items-center gap-1.5">
@@ -750,13 +819,91 @@ const claseInput =
         <DetalleProductos v-if="ver" :titulo="`Detalle de ${numero(ver)}`" :detalles="ver.detalles" :total="ver.total" :unidades="unidades" :moneda="ver.moneda" @cerrar="verId = null">
                     <!-- pie: pago, SUNAT y notas de crédito (antes estaba en la fila desplegable) -->
                     <div
-                        v-if="ver.pagos?.length || ver.estado === 'anulado' || ver.sunat_respuesta?.convertido_de || (esElectronico(ver) && (ver.sunat?.mensaje_sunat || ver.sunat?.xml_url || ver.sunat?.cdr_url)) || ver.notas?.length"
+                        v-if="ver.orden_compra_cliente || ver.detraccion_estado || ver.retencion_estado || ver.pagos?.length || ver.estado === 'anulado' || ver.sunat_respuesta?.convertido_de || (esElectronico(ver) && (ver.sunat?.mensaje_sunat || ver.sunat?.xml_url || ver.sunat?.cdr_url)) || ver.notas?.length"
                         class="space-y-3 border-t border-[#E2E8F0] px-5 py-4 text-sm dark:border-neutral-800"
                     >
                         <p v-if="ver.pagos?.length" class="text-[#475569] dark:text-neutral-300">
                             <span class="text-[#94A3B8]">Pago:</span>
                             {{ ver.pagos.map((p) => `${p.medio_pago?.nombre ?? p.medio_pago_codigo} ${soles(p.monto_origen ?? p.monto, ver.moneda)}${p.referencia ? ` (${p.referencia})` : ''}`).join(' · ') }}
                         </p>
+                        <!-- n.º de orden de compra del cliente (solo si la venta lo trae) -->
+                        <p v-if="ver.orden_compra_cliente" class="text-[#475569] dark:text-neutral-300" data-orden-cliente-detalle>
+                            <span class="text-[#94A3B8]">Orden de compra del cliente:</span> <span class="font-medium break-all text-[#0F172A] dark:text-neutral-100">{{ ver.orden_compra_cliente }}</span>
+                        </p>
+                        <!-- factura con detracción: lo que deposita el cliente en el banco, lo que paga al negocio y la constancia -->
+                        <div v-if="ver.detraccion_estado" class="rounded-xl bg-slate-50 px-3 py-2.5 ring-1 ring-[#E2E8F0] dark:bg-neutral-950/60 dark:ring-neutral-800" data-detraccion-detalle>
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <p class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                                    <Landmark class="size-4 shrink-0" />
+                                    Detracción
+                                </p>
+                                <span v-if="etiquetaDetraccion(ver)" class="inline-flex rounded-full px-2 py-0.5 text-xs font-semibold" :class="etiquetaDetraccion(ver)[1]" :title="etiquetaDetraccion(ver)[2]">{{ etiquetaDetraccion(ver)[0] }}</span>
+                            </div>
+                            <p class="mt-1 font-medium text-[#0F172A] dark:text-neutral-100">{{ ver.detraccion_nombre }} · {{ porcentajeDetraccion(ver) }}</p>
+                            <dl class="mt-1.5 space-y-1 text-[#475569] dark:text-neutral-300">
+                                <div class="flex justify-between gap-3" data-detraccion-detalle-neto>
+                                    <dt>El cliente te paga a ti</dt>
+                                    <dd class="shrink-0 font-semibold tabular-nums text-[#0F172A] dark:text-neutral-100">{{ soles(ver.a_cobrar, ver.moneda) }}</dd>
+                                </div>
+                                <div class="flex justify-between gap-3" data-detraccion-detalle-deposito>
+                                    <dt>{{ ver.detraccion_estado === 'depositada' ? 'Depositado en el Banco de la Nación' : 'Detracción (la deposita el cliente)' }}</dt>
+                                    <dd class="shrink-0 font-semibold tabular-nums">S/ {{ Number(ver.detraccion_monto).toFixed(2) }}</dd>
+                                </div>
+                                <div v-if="ver.detraccion_cuenta" class="flex justify-between gap-3">
+                                    <dt>Cuenta de detracciones</dt>
+                                    <dd class="shrink-0 tabular-nums">{{ ver.detraccion_cuenta }}</dd>
+                                </div>
+                                <div v-if="ver.detraccion_constancia" class="flex justify-between gap-3" data-detraccion-constancia-dato>
+                                    <dt>Constancia de depósito</dt>
+                                    <dd class="min-w-0 text-right break-all">{{ ver.detraccion_constancia }} · {{ fechaCorta(ver.detraccion_fecha_pago) }}</dd>
+                                </div>
+                            </dl>
+                            <button
+                                v-if="puedeConstancia(ver)"
+                                type="button"
+                                class="mt-2.5 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-sm font-medium text-[#0F172A] hover:bg-stone-50 sm:w-auto dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:bg-neutral-800"
+                                data-detraccion-constancia
+                                @click="abrirConstancia(ver)"
+                            >
+                                <Landmark class="size-4" />
+                                {{ ver.detraccion_constancia ? 'Corregir constancia' : 'Registrar constancia' }}
+                            </button>
+                        </div>
+                        <!-- factura con retención del IGV: lo que retiene el cliente, lo que paga al negocio y su comprobante de retención -->
+                        <div v-if="ver.retencion_estado" class="rounded-xl bg-slate-50 px-3 py-2.5 ring-1 ring-[#E2E8F0] dark:bg-neutral-950/60 dark:ring-neutral-800" data-retencion-detalle>
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <p class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                                    <BadgePercent class="size-4 shrink-0" />
+                                    Retención
+                                </p>
+                                <span v-if="etiquetaRetencion(ver)" class="inline-flex rounded-full px-2 py-0.5 text-xs font-semibold" :class="etiquetaRetencion(ver)[1]" :title="etiquetaRetencion(ver)[2]">{{ etiquetaRetencion(ver)[0] }}</span>
+                            </div>
+                            <p class="mt-1 font-medium text-[#0F172A] dark:text-neutral-100">Retención del IGV · {{ porcentajeRetencion(ver) }}</p>
+                            <dl class="mt-1.5 space-y-1 text-[#475569] dark:text-neutral-300">
+                                <div class="flex justify-between gap-3" data-retencion-detalle-neto>
+                                    <dt>El cliente te paga a ti</dt>
+                                    <dd class="shrink-0 font-semibold tabular-nums text-[#0F172A] dark:text-neutral-100">{{ soles(ver.a_cobrar, ver.moneda) }}</dd>
+                                </div>
+                                <div class="flex justify-between gap-3" data-retencion-detalle-monto>
+                                    <dt>Retención (tu cliente la paga a SUNAT)</dt>
+                                    <dd class="shrink-0 font-semibold tabular-nums">{{ soles(ver.retencion_monto, ver.moneda) }}</dd>
+                                </div>
+                                <div v-if="ver.retencion_comprobante" class="flex justify-between gap-3" data-retencion-comprobante-dato>
+                                    <dt>Comprobante de retención</dt>
+                                    <dd class="min-w-0 text-right break-all">{{ ver.retencion_comprobante }} · {{ fechaCorta(ver.retencion_fecha) }}</dd>
+                                </div>
+                            </dl>
+                            <button
+                                v-if="puedeComprobanteRetencion(ver)"
+                                type="button"
+                                class="mt-2.5 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-sm font-medium text-[#0F172A] hover:bg-stone-50 sm:w-auto dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:bg-neutral-800"
+                                data-retencion-comprobante
+                                @click="abrirRetencion(ver)"
+                            >
+                                <ReceiptText class="size-4" />
+                                {{ ver.retencion_comprobante ? 'Corregir comprobante de retención' : 'Registrar comprobante de retención' }}
+                            </button>
+                        </div>
                         <p v-if="ver.sunat_respuesta?.convertido_de" class="text-xs text-[#64748B] dark:text-neutral-400">
                             Emitido a partir de la nota de venta <span class="font-semibold">{{ ver.sunat_respuesta.convertido_de }}</span>
                         </p>
@@ -872,6 +1019,14 @@ const claseInput =
                 <button v-if="puede('comprobantes.sunat') && (puedeReenviar(menu.c) || bajaPendiente(menu.c))" type="button" :class="claseItemMenu" role="menuitem" @click="accion(enviarSunat)">
                     <CloudUpload class="size-4 text-emerald-600" />
                     {{ bajaPendiente(menu.c) ? 'Consultar la baja en SUNAT' : 'Enviar a SUNAT' }}
+                </button>
+                <button v-if="puedeConstancia(menu.c)" type="button" :class="claseItemMenu" role="menuitem" data-menu-detraccion @click="accion(abrirConstancia)">
+                    <Landmark class="size-4 text-emerald-600" />
+                    {{ menu.c.detraccion_constancia ? 'Corregir constancia de detracción' : 'Registrar constancia de detracción' }}
+                </button>
+                <button v-if="puedeComprobanteRetencion(menu.c)" type="button" :class="claseItemMenu" role="menuitem" data-menu-retencion @click="accion(abrirRetencion)">
+                    <ReceiptText class="size-4 text-emerald-600" />
+                    {{ menu.c.retencion_comprobante ? 'Corregir comprobante de retención' : 'Registrar comprobante de retención' }}
                 </button>
                 <button v-if="puedeNotaCredito(menu.c)" type="button" :class="claseItemMenu" role="menuitem" @click="accion(abrirNotaCredito)">
                     <Undo2 class="size-4 text-amber-600" />
@@ -1147,6 +1302,151 @@ const claseInput =
                             class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {{ convirtiendo ? 'Emitiendo...' : 'Emitir' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </Teleport>
+
+        <!-- Modal constancia de detracción -->
+        <Teleport to="body">
+            <div v-if="comprobanteConstancia" class="fixed inset-0 z-[60] grid place-items-center p-4">
+                <div class="fixed inset-0 bg-neutral-950/60" @click="comprobanteConstancia = null" />
+                <form
+                    class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    data-detraccion-constancia-modal
+                    @submit.prevent="guardarConstancia"
+                >
+                    <div class="mb-4 flex items-center justify-between gap-3">
+                        <h3 class="font-semibold tracking-tight">Constancia de detracción · {{ numero(comprobanteConstancia) }}</h3>
+                        <button
+                            type="button"
+                            class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                            @click="comprobanteConstancia = null"
+                        >
+                            <X class="size-5" />
+                        </button>
+                    </div>
+
+                    <p class="text-sm text-neutral-500 dark:text-neutral-400">
+                        Cuando tu cliente deposite los <span class="font-semibold whitespace-nowrap text-neutral-800 dark:text-neutral-100">S/ {{ Number(comprobanteConstancia.detraccion_monto).toFixed(2) }}</span> en tu cuenta del Banco de la Nación te dará una constancia. Anota aquí su número y la fecha. Es solo para tu control: no mueve tu caja.
+                    </p>
+
+                    <div class="mt-4">
+                        <label class="mb-1 block text-sm font-medium" for="constancia_numero">Número de constancia *</label>
+                        <input
+                            id="constancia_numero"
+                            v-model="formConstancia.constancia"
+                            type="text"
+                            inputmode="numeric"
+                            maxlength="30"
+                            autocomplete="off"
+                            :class="[claseInput, 'w-full']"
+                            placeholder="Ej. 123456789"
+                            data-constancia-numero
+                        />
+                        <p v-if="formConstancia.errors.constancia" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ formConstancia.errors.constancia }}</p>
+                    </div>
+                    <div class="mt-3">
+                        <label class="mb-1 block text-sm font-medium" for="constancia_fecha">Fecha del depósito *</label>
+                        <input
+                            id="constancia_fecha"
+                            v-model="formConstancia.fecha_pago"
+                            type="date"
+                            :max="hoy"
+                            :class="[claseInput, 'w-full']"
+                            data-constancia-fecha
+                        />
+                        <p v-if="formConstancia.errors.fecha_pago" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ formConstancia.errors.fecha_pago }}</p>
+                    </div>
+
+                    <div class="mt-5 flex gap-2 sm:justify-end">
+                        <button
+                            type="button"
+                            class="h-10 flex-1 rounded-xl border border-stone-300 px-4 text-sm font-medium hover:bg-stone-50 sm:flex-none dark:border-neutral-700 dark:hover:bg-neutral-800"
+                            @click="comprobanteConstancia = null"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="formConstancia.processing || !formConstancia.constancia.trim() || !formConstancia.fecha_pago"
+                            class="h-10 flex-1 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
+                            data-constancia-guardar
+                        >
+                            {{ formConstancia.processing ? 'Guardando...' : 'Guardar constancia' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </Teleport>
+
+        <!-- Modal comprobante de retención -->
+        <Teleport to="body">
+            <div v-if="comprobanteRetencion" class="fixed inset-0 z-[60] grid place-items-center p-4">
+                <div class="fixed inset-0 bg-neutral-950/60" @click="comprobanteRetencion = null" />
+                <form
+                    class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    data-retencion-comprobante-modal
+                    @submit.prevent="guardarRetencion"
+                >
+                    <div class="mb-4 flex items-center justify-between gap-3">
+                        <h3 class="font-semibold tracking-tight">Comprobante de retención · {{ numero(comprobanteRetencion) }}</h3>
+                        <button
+                            type="button"
+                            class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                            @click="comprobanteRetencion = null"
+                        >
+                            <X class="size-5" />
+                        </button>
+                    </div>
+
+                    <p class="text-sm text-neutral-500 dark:text-neutral-400">
+                        Cuando tu cliente te pague, te dará un comprobante de retención (serie R…) por los <span class="font-semibold whitespace-nowrap text-neutral-800 dark:text-neutral-100">{{ soles(comprobanteRetencion.retencion_monto, comprobanteRetencion.moneda) }}</span> que retuvo. Anota aquí su número y la fecha. Es solo para tu control y el de tu contador: no mueve tu caja.
+                    </p>
+
+                    <div class="mt-4">
+                        <label class="mb-1 block text-sm font-medium" for="retencion_numero">Número del comprobante de retención *</label>
+                        <input
+                            id="retencion_numero"
+                            v-model="formRetencion.comprobante"
+                            type="text"
+                            maxlength="20"
+                            autocomplete="off"
+                            :class="[claseInput, 'w-full']"
+                            placeholder="Ej. R001-123"
+                            data-retencion-numero
+                        />
+                        <p v-if="formRetencion.errors.comprobante" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ formRetencion.errors.comprobante }}</p>
+                    </div>
+                    <div class="mt-3">
+                        <label class="mb-1 block text-sm font-medium" for="retencion_fecha">Fecha del comprobante *</label>
+                        <input
+                            id="retencion_fecha"
+                            v-model="formRetencion.fecha"
+                            type="date"
+                            :max="hoy"
+                            :class="[claseInput, 'w-full']"
+                            data-retencion-fecha
+                        />
+                        <p v-if="formRetencion.errors.fecha" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ formRetencion.errors.fecha }}</p>
+                    </div>
+
+                    <div class="mt-5 flex gap-2 sm:justify-end">
+                        <button
+                            type="button"
+                            class="h-10 flex-1 rounded-xl border border-stone-300 px-4 text-sm font-medium hover:bg-stone-50 sm:flex-none dark:border-neutral-700 dark:hover:bg-neutral-800"
+                            @click="comprobanteRetencion = null"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="formRetencion.processing || !formRetencion.comprobante.trim() || !formRetencion.fecha"
+                            class="h-10 flex-1 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
+                            data-retencion-guardar
+                        >
+                            {{ formRetencion.processing ? 'Guardando...' : 'Guardar comprobante' }}
                         </button>
                     </div>
                 </form>

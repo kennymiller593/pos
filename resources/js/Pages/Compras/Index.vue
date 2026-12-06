@@ -24,6 +24,11 @@ const cantidad = (n) => Number(n ?? 0).toLocaleString('es-PE', { maximumFraction
 
 const compraVer = ref(null)
 
+// percepción que cobró el proveedor (solo algunas compras): va aparte del total y se suma a lo que se le paga
+const tienePercepcion = (c) => Number(c?.percepcion_monto ?? 0) > 0
+const totalAPagar = (c) => Number(c.total ?? 0) + Number(c.percepcion_monto ?? 0)
+const etiquetaPercepcion = (c) => (c.percepcion_porcentaje != null ? `Percepción (${Number(c.percepcion_porcentaje)} %)` : 'Percepción')
+
 // ---- filtros: producto / lote / N° de comprobante, rango de fechas de la compra y proveedor ----
 const buscar = ref(props.filtros.buscar ?? '')
 const desde = ref(props.filtros.desde ?? '')
@@ -202,7 +207,13 @@ function anular() {
                             </td>
                             <td class="px-4 py-3 text-neutral-600 dark:text-neutral-300">{{ c.serie_numero ?? '—' }}</td>
                             <td class="px-4 py-3 text-center text-neutral-600 dark:text-neutral-300">{{ c.detalles.length }}</td>
-                            <td class="px-4 py-3 text-right font-semibold">{{ soles(c.total) }}</td>
+                            <td class="px-4 py-3 text-right font-semibold">
+                                {{ soles(c.total) }}
+                                <!-- solo si el proveedor cobró percepción: va aparte del total del comprobante -->
+                                <p v-if="tienePercepcion(c)" class="text-xs font-normal whitespace-nowrap text-neutral-500 dark:text-neutral-400" data-compra-percepcion>
+                                    + {{ soles(c.percepcion_monto) }} de percepción
+                                </p>
+                            </td>
                             <td class="px-4 py-3 text-center">
                                 <span
                                     class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold"
@@ -334,6 +345,22 @@ function anular() {
                             </tbody>
                         </table>
                     </div>
+
+                    <!-- Percepción que cobró el proveedor: aparte del total del comprobante, se suma a lo que se le paga -->
+                    <dl v-if="tienePercepcion(compraVer)" class="space-y-1 border-t border-stone-200 px-6 py-3 text-sm dark:border-neutral-800" data-detalle-percepcion>
+                        <div class="flex justify-between gap-3">
+                            <dt class="text-neutral-500 dark:text-neutral-400">Total del comprobante</dt>
+                            <dd class="tabular-nums">{{ soles(compraVer.total) }}</dd>
+                        </div>
+                        <div class="flex justify-between gap-3">
+                            <dt class="text-neutral-500 dark:text-neutral-400">{{ etiquetaPercepcion(compraVer) }}</dt>
+                            <dd class="tabular-nums">{{ soles(compraVer.percepcion_monto) }}</dd>
+                        </div>
+                        <div class="flex justify-between gap-3 font-semibold">
+                            <dt>Total a pagar</dt>
+                            <dd class="tabular-nums" data-detalle-total-a-pagar>{{ soles(totalAPagar(compraVer)) }}</dd>
+                        </div>
+                    </dl>
 
                     <!-- Pie -->
                     <div class="flex items-center justify-between gap-3 border-t border-stone-200 px-6 py-4 dark:border-neutral-800">

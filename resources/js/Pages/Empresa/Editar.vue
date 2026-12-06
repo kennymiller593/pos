@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { Building2, ChevronRight, CircleDollarSign, FileKey, FlaskConical, ImageIcon, Plug, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
+import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, FileKey, FlaskConical, ImageIcon, Landmark, Plug, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
 
@@ -25,9 +25,40 @@ const form = useForm({
     series_activo: !!props.empresa.series_activo,
     canal_venta_activo: !!props.empresa.canal_venta_activo,
     moneda_usd_activo: !!props.empresa.moneda_usd_activo,
+    detraccion_activo: !!props.empresa.detraccion_activo,
+    detraccion_cuenta_bn: props.empresa.detraccion_cuenta_bn ?? '',
+    retencion_activo: !!props.empresa.retencion_activo,
+    compras_contable_activo: !!props.empresa.compras_contable_activo,
+    orden_cliente_activo: !!props.empresa.orden_cliente_activo,
+    // órdenes de compra y de servicio a proveedores: el interruptor y quién las firma (la imagen es opcional)
+    ordenes_compra_activo: !!props.empresa.ordenes_compra_activo,
+    orden_firma_nombre: props.empresa.orden_firma_nombre ?? '',
+    orden_firma_cargo: props.empresa.orden_firma_cargo ?? '',
+    orden_firma: null,
+    orden_firma_eliminar: false,
 })
 
 const inputLogo = ref(null)
+const inputFirma = ref(null)
+
+function seleccionarFirma(evento) {
+    const archivo = evento.target.files?.[0]
+    if (!archivo) return
+    form.orden_firma = archivo
+    form.orden_firma_eliminar = false
+}
+
+function quitarFirma() {
+    form.orden_firma = null
+    form.orden_firma_eliminar = true
+    if (inputFirma.value) inputFirma.value.value = ''
+}
+
+const vistaFirma = computed(() => {
+    if (form.orden_firma) return URL.createObjectURL(form.orden_firma)
+    if (!form.orden_firma_eliminar && props.empresa.orden_firma_url) return props.empresa.orden_firma_url
+    return null
+})
 
 function seleccionarLogo(evento) {
     const archivo = evento.target.files?.[0]
@@ -55,11 +86,13 @@ function enviar() {
         nombre_comercial: data.nombre_comercial || null,
         cuentas_bancarias: data.cuentas_bancarias.trim() || null,
         pie_cotizacion: data.pie_cotizacion.trim() || null,
+        detraccion_cuenta_bn: (data.detraccion_cuenta_bn ?? '').trim() || null,
     })).post('/empresa', {
         preserveScroll: true,
         onSuccess: () => {
-            form.reset('logo', 'logo_eliminar')
+            form.reset('logo', 'logo_eliminar', 'orden_firma', 'orden_firma_eliminar')
             if (inputLogo.value) inputLogo.value.value = ''
+            if (inputFirma.value) inputFirma.value.value = ''
         },
     })
 }
@@ -319,6 +352,137 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <input v-model="form.moneda_usd_activo" type="checkbox" class="peer sr-only" data-moneda-usd-activo />
                                 <span :class="[claseInterruptor, 'mt-2']" />
                             </label>
+                        </div>
+                        <!-- opción: detracciones en facturas (la cuenta del Banco de la Nación se pide solo al activarla) -->
+                        <div
+                            class="rounded-xl border transition-colors"
+                            :class="form.detraccion_activo
+                                ? 'border-emerald-500 bg-emerald-50/50 dark:border-emerald-600 dark:bg-emerald-950/20'
+                                : 'border-stone-200 dark:border-neutral-800'"
+                        >
+                            <label class="flex cursor-pointer items-start gap-3 p-3">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <Landmark class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Detracciones</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Actívalo si facturas alquileres, servicios, construcción, arena, madera u otros sujetos a detracción. En esas facturas (de más de S/ 700) tu cliente te paga una parte a ti y el resto lo deposita en tu cuenta del Banco de la Nación. El sistema calcula cuánto es cada parte. En cada producto indicas qué tipo de detracción lleva.</span>
+                                </span>
+                                <input v-model="form.detraccion_activo" type="checkbox" class="peer sr-only" data-detraccion-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
+                            <div v-if="form.detraccion_activo || form.errors.detraccion_cuenta_bn" class="px-3 pb-3 sm:pl-16">
+                                <label :class="claseLabel" for="detraccion_cuenta_bn">Cuenta de detracciones (Banco de la Nación)</label>
+                                <input
+                                    id="detraccion_cuenta_bn"
+                                    v-model="form.detraccion_cuenta_bn"
+                                    type="text"
+                                    inputmode="numeric"
+                                    maxlength="20"
+                                    autocomplete="off"
+                                    placeholder="00-000-000000"
+                                    :class="claseInput"
+                                    data-detraccion-cuenta
+                                    @input="form.clearErrors('detraccion_cuenta_bn')"
+                                />
+                                <p v-if="form.errors.detraccion_cuenta_bn" :class="claseError" data-detraccion-cuenta-error>{{ form.errors.detraccion_cuenta_bn }}</p>
+                                <p v-else class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">Solo números y guiones. Sale impresa en cada factura con detracción para que tu cliente sepa dónde depositar.</p>
+                            </div>
+                        </div>
+                        <!-- opción: retenciones del IGV en facturas a clientes que son agentes de retención -->
+                        <div>
+                            <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <BadgePercent class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Retenciones</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Actívalo si algunos de tus clientes son agentes de retención. En las facturas de más de S/ 700 a esos clientes, te pagan el 97 % y el 3 % lo pagan a SUNAT a tu nombre. Márcalos en Clientes, al editar el cliente: casilla «Es agente de retención».</span>
+                                </span>
+                                <input v-model="form.retencion_activo" type="checkbox" class="peer sr-only" data-retencion-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
+                        </div>
+                        <!-- opción: base, IGV y no gravado al registrar una compra (para el Registro de compras) -->
+                        <div>
+                            <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <Calculator class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Datos para el contador en compras</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Actívalo si tu contador te pide el Registro de compras con base e IGV. Al registrar una compra, el sistema calcula la base, el IGV y lo no gravado; tú solo los revisas contra la factura. No cambia tus costos ni lo que debes.</span>
+                                </span>
+                                <input v-model="form.compras_contable_activo" type="checkbox" class="peer sr-only" data-compras-contable-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
+                        </div>
+                        <!-- opción: n.º de orden de compra del cliente al cotizar y al vender -->
+                        <div>
+                            <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <ClipboardList class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">N.º de orden de compra del cliente</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Actívalo si tus clientes te piden poner el número de su orden de compra o de servicio en la factura. Aparece un campo para escribirlo al cotizar y al vender.</span>
+                                </span>
+                                <input v-model="form.orden_cliente_activo" type="checkbox" class="peer sr-only" data-orden-cliente-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
+                        </div>
+                        <!-- opción: órdenes de compra y de servicio a proveedores (quién firma se pide solo al activarla) -->
+                        <div
+                            class="rounded-xl border transition-colors"
+                            :class="form.ordenes_compra_activo
+                                ? 'border-emerald-500 bg-emerald-50/50 dark:border-emerald-600 dark:bg-emerald-950/20'
+                                : 'border-stone-200 dark:border-neutral-800'"
+                        >
+                            <label class="flex cursor-pointer items-start gap-3 p-3">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <ClipboardCheck class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Órdenes de compra y de servicio</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Actívalo si pides mercadería o servicios a tus proveedores por escrito. Emites la orden con su número (OC-2026-0001), la envías en PDF por WhatsApp o correo y, cuando llega, la conviertes en compra con un clic. En Proveedores podrás guardar su dirección y su correo.</span>
+                                </span>
+                                <input v-model="form.ordenes_compra_activo" type="checkbox" class="peer sr-only" data-ordenes-compra-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
+                            <div v-if="form.ordenes_compra_activo" class="grid gap-3 px-3 pb-3 sm:grid-cols-2 sm:pl-16" data-orden-firma>
+                                <div class="min-w-0">
+                                    <label :class="claseLabel" for="orden_firma_nombre">Quién firma las órdenes</label>
+                                    <input id="orden_firma_nombre" v-model="form.orden_firma_nombre" type="text" maxlength="120" :class="claseInput" placeholder="Ej. Juan Pérez" data-orden-firma-nombre />
+                                    <p v-if="form.errors.orden_firma_nombre" :class="claseError">{{ form.errors.orden_firma_nombre }}</p>
+                                </div>
+                                <div class="min-w-0">
+                                    <label :class="claseLabel" for="orden_firma_cargo">Cargo</label>
+                                    <input id="orden_firma_cargo" v-model="form.orden_firma_cargo" type="text" maxlength="80" :class="claseInput" placeholder="Ej. Gerente general" data-orden-firma-cargo />
+                                    <p v-if="form.errors.orden_firma_cargo" :class="claseError">{{ form.errors.orden_firma_cargo }}</p>
+                                </div>
+                                <div class="sm:col-span-2">
+                                    <span :class="claseLabel">Imagen de la firma <span class="font-normal text-neutral-400">(opcional)</span></span>
+                                    <div class="flex items-center gap-3">
+                                        <div class="grid h-14 w-28 shrink-0 place-items-center overflow-hidden rounded-xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-950">
+                                            <img v-if="vistaFirma" :src="vistaFirma" alt="Firma" class="max-h-full max-w-full object-contain" />
+                                            <ImageIcon v-else class="size-6 text-neutral-300 dark:text-neutral-600" />
+                                        </div>
+                                        <div class="flex flex-wrap gap-2">
+                                            <button type="button" class="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 px-3 py-2 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800" data-orden-firma-subir @click="inputFirma.click()">
+                                                <Upload class="size-4" />
+                                                {{ vistaFirma ? 'Cambiar' : 'Subir' }}
+                                            </button>
+                                            <button v-if="vistaFirma" type="button" class="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40" @click="quitarFirma">
+                                                <Trash2 class="size-4" />
+                                                Quitar
+                                            </button>
+                                        </div>
+                                        <input ref="inputFirma" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="seleccionarFirma" />
+                                    </div>
+                                    <p v-if="form.errors.orden_firma" :class="claseError">{{ form.errors.orden_firma }}</p>
+                                    <p v-else class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">Sale sobre la línea de firma del PDF. Mejor en PNG con fondo blanco o transparente · máximo 1 MB.</p>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>

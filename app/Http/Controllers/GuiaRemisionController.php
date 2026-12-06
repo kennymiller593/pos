@@ -48,7 +48,7 @@ class GuiaRemisionController extends Controller
                 ->where('destinatario_nombre', 'ilike', "%{$buscar}%")
                 ->orWhere('destinatario_numero_doc', 'ilike', "{$buscar}%")
                 ->orWhere('vehiculo_placa', 'ilike', "{$buscar}%")
-                ->when(preg_match('/(\d+)$/', $buscar, $m), fn ($q) => $q->orWhere('correlativo', (int) $m[1]))))
+                ->when(preg_match('/(?<!\d)(\d{1,9})$/', $buscar, $m), fn ($q) => $q->orWhere('correlativo', (int) $m[1]))))
             ->when($filtros['estado'] ?? null, fn ($q, $estado) => match ($estado) {
                 'anulada' => $q->where('estado', 'anulada'),
                 'aceptado' => $q->where('estado', 'emitida')->whereIn('estado_sunat', ['aceptado', 'observado']),

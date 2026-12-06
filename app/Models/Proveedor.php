@@ -25,7 +25,13 @@ class Proveedor extends Model
         'razon_social',
         'contacto',
         'telefono',
+        // solo con órdenes de compra (opción de la empresa): la orden los copia y el correo se propone al enviarla
+        'direccion',
+        'email',
     ];
+
+    /** Sin la opción de órdenes de compra no viajan a las pantallas (Proveedores se ve igual que siempre). */
+    protected $hidden = ['direccion', 'email'];
 
     public function empresa(): BelongsTo
     {

@@ -10,6 +10,7 @@ use App\Models\Cotizacion;
 use App\Models\Usuario;
 use App\Support\Moneda;
 use App\Support\NumeroALetras;
+use App\Support\OrdenCliente;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Barryvdh\Snappy\PdfWrapper;
 use Illuminate\Support\Facades\DB;
@@ -34,6 +35,8 @@ class CotizacionService
      * moneda? (PEN por defecto; USD solo si la empresa lo activó: cada item trae su precio en dólares) y
      * tipo_cambio_manual? (referencial, solo si hoy no hay tipo de cambio oficial) y tipo_cambio_visto? (el que
      * mostró la pantalla: si el oficial de hoy es otro, se rechaza para que se revisen los precios).
+     * orden_compra_cliente? (solo empresas con la opción): si la clave viene, se guarda (null = sin número); si no
+     * viene, la columna no se toca.
      *
      * @throws ErrorDeNegocio
      */
@@ -91,6 +94,9 @@ class CotizacionService
                 'direccion_envio' => $datos['direccion_envio'] ?? null,
                 'es_credito' => (bool) ($datos['es_credito'] ?? false),
                 'observaciones' => $datos['observaciones'] ?? null,
+                // n.º de orden de compra del cliente: la columna solo se escribe si la clave vino (la pone el
+                // controlador en empresas con la opción; null = sin número)
+                ...(array_key_exists('orden_compra_cliente', $datos) ? ['orden_compra_cliente' => OrdenCliente::normalizar($datos['orden_compra_cliente'])] : []),
                 'cliente_tipo_doc' => $cliente?->tipo_documento_codigo,
                 'cliente_numero_doc' => $cliente?->numero_documento,
                 'cliente_nombre' => $cliente?->nombre,

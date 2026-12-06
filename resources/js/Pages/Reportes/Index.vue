@@ -1,10 +1,10 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { router } from '@inertiajs/vue3'
-import { useDark } from '@vueuse/core'
+import { useDark, useMediaQuery } from '@vueuse/core'
 import { BarElement, CategoryScale, Chart as ChartJS, LinearScale, Tooltip } from 'chart.js'
 import { Bar } from 'vue-chartjs'
-import { BookOpenText, Boxes, Download, Eye, FileText, Info, ShoppingCart, TrendingUp, Users, Wallet } from '@lucide/vue'
+import { BookOpenText, Boxes, Download, Eye, FileText, Info, ShoppingCart, TrendingUp, Truck, Users, Wallet } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import DetalleProductos from '@/Components/Comprobantes/DetalleProductos.vue'
 
@@ -52,7 +52,7 @@ function cerrarVenta() {
     cargandoVenta.value = false
 }
 
-const ICONOS = { Ventas: ShoppingCart, Ganancias: TrendingUp, Clientes: Users, Caja: Wallet, Inventario: Boxes, Contabilidad: BookOpenText }
+const ICONOS = { Ventas: ShoppingCart, Ganancias: TrendingUp, Clientes: Users, Caja: Wallet, Inventario: Boxes, Compras: Truck, Contabilidad: BookOpenText }
 
 const tipo = ref(props.filtros.tipo)
 const desde = ref(props.filtros.desde)
@@ -65,6 +65,18 @@ const agruparElegido = ref('')
 
 const grupoActivo = computed(() => props.catalogo.find((g) => g.reportes.some((r) => r.valor === tipo.value)) ?? props.catalogo[0])
 const reporte = computed(() => grupoActivo.value.reportes.find((r) => r.valor === tipo.value) ?? grupoActivo.value.reportes[0])
+
+// en celular las pestañas de tema se deslizan: la del reporte abierto queda a la vista (p. ej. al entrar a Compras por un enlace)
+const pestanas = ref(null)
+function mostrarGrupoActivo() {
+    nextTick(() => {
+        const caja = pestanas.value
+        const activa = caja?.querySelector('[aria-selected="true"]')
+        if (!activa || caja.scrollWidth <= caja.clientWidth) return
+        caja.scrollLeft += activa.getBoundingClientRect().left - caja.getBoundingClientRect().left - (caja.clientWidth - activa.offsetWidth) / 2
+    })
+}
+onMounted(mostrarGrupoActivo)
 
 function elegirGrupo(grupo) {
     if (grupo.grupo !== grupoActivo.value.grupo) tipo.value = grupo.reportes[0].valor
@@ -86,6 +98,7 @@ function aplicar() {
 }
 
 watch([tipo, desde, hasta, productoId, sucursalKardex, agruparElegido], aplicar)
+watch(tipo, mostrarGrupoActivo)
 
 // ---- rangos rápidos ----
 const iso = (fecha) => `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, '0')}-${String(fecha.getDate()).padStart(2, '0')}`
@@ -135,6 +148,8 @@ const colorTexto = computed(() => (esOscuro.value ? '#a3a3a3' : '#64748B'))
 const colorGrilla = computed(() => (esOscuro.value ? 'rgba(255,255,255,0.06)' : '#E2E8F0'))
 // los nombres largos (productos, clientes) se recortan en el eje; el completo sale al pasar el cursor
 const recortar = (texto, largo = 26) => (String(texto).length > largo ? `${String(texto).slice(0, largo - 1)}…` : texto)
+// en celular las barras horizontales dejan poco sitio al nombre: se recorta más para que no se corte por la izquierda
+const esCelular = useMediaQuery('(max-width: 639px)')
 
 const datosGrafico = computed(() => ({
     labels: grafico.value?.etiquetas ?? [],
@@ -150,6 +165,7 @@ const datosGrafico = computed(() => ({
 
 const opcionesGrafico = computed(() => {
     const horizontal = !!grafico.value?.horizontal
+    const largoNombre = horizontal ? (esCelular.value ? 14 : 26) : 12
     const ejeValores = {
         grid: { color: colorGrilla.value },
         border: { display: false },
@@ -165,7 +181,7 @@ const opcionesGrafico = computed(() => {
             maxRotation: 0,
             autoSkipPadding: 10,
             autoSkip: !horizontal,
-            callback(valor) { return recortar(this.getLabelForValue(valor), horizontal ? 26 : 12) },
+            callback(valor) { return recortar(this.getLabelForValue(valor), largoNombre) },
         },
     }
     return {
@@ -199,7 +215,7 @@ const claseInput =
     <AppLayout titulo="Reportes">
         <!-- Qué reporte: primero el tema, luego el reporte -->
         <div class="mb-4 overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-            <div class="flex gap-1 overflow-x-auto border-b border-stone-200 p-2 dark:border-neutral-800" role="tablist" aria-label="Tema del reporte">
+            <div ref="pestanas" class="flex gap-1 overflow-x-auto border-b border-stone-200 p-2 dark:border-neutral-800" role="tablist" aria-label="Tema del reporte">
                 <button
                     v-for="grupo in catalogo"
                     :key="grupo.grupo"

@@ -20,6 +20,7 @@ import {
     ChevronDown,
     CreditCard,
     Compass,
+    ClipboardCheck,
     ClipboardList,
     FileText,
     Bot,
@@ -129,6 +130,8 @@ const menuBase = [
         seccion: 'Compras',
         items: [
             { label: 'Compras', href: '/compras', icon: Truck, permiso: 'compras.ver' },
+            // opción de la empresa: se enciende en Configuración → Empresa
+            { label: 'Órdenes de compra', href: '/ordenes-compra', icon: ClipboardCheck, permiso: 'ordenes_compra.ver', si: () => !!empresa.value?.ordenes_compra_activo },
             { label: 'Proveedores', href: '/proveedores', icon: Building2, permiso: 'proveedores.ver' },
             { label: 'Cuentas por pagar', href: '/cuentas-por-pagar', icon: Banknote, permiso: 'cuentas_pagar.ver' },
         ],

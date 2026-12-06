@@ -176,7 +176,13 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     Vencida
                                 </span>
                             </td>
-                            <td class="px-4 py-3 text-right">{{ soles(c.monto_total) }}</td>
+                            <td class="px-4 py-3 text-right">
+                                {{ soles(c.monto_total) }}
+                                <!-- la deuda nació por el total del comprobante más la percepción que cobró el proveedor -->
+                                <p v-if="c.percepcion" class="text-xs whitespace-nowrap text-neutral-500 dark:text-neutral-400" data-cuenta-percepcion>
+                                    Incluye {{ soles(c.percepcion) }} de percepción
+                                </p>
+                            </td>
                             <td class="px-4 py-3 text-right text-neutral-600 dark:text-neutral-300">{{ soles(c.monto_pagado) }}</td>
                             <td class="px-4 py-3 text-right font-semibold" :class="saldoDe(c) > 0 ? 'text-rose-600 dark:text-rose-400' : ''">
                                 {{ soles(saldoDe(c)) }}

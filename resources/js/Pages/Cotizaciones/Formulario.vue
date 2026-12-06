@@ -21,7 +21,12 @@ const props = defineProps({
     // cotizar en dólares (opción de la empresa): selector de moneda y tipo de cambio de hoy (null = no se pudo obtener)
     monedaUsd: { type: Boolean, default: false },
     tipoCambio: { type: Number, default: null },
+    // n.º de orden de compra del cliente (opción de la empresa): muestra el campo
+    ordenCliente: { type: Boolean, default: false },
 })
+
+// n.º de orden de compra del cliente: va fuera del formulario para que, sin la opción, no viaje nada nuevo
+const ordenCompraCliente = ref(props.ordenCliente ? (props.inicial?.orden_compra_cliente ?? '') : '')
 
 const { puede } = usePermisos()
 const redondear = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
@@ -385,6 +390,8 @@ function guardar() {
         tiempo_entrega: data.tiempo_entrega.trim() || null,
         direccion_envio: data.direccion_envio.trim() || null,
         observaciones: data.observaciones.trim() || null,
+        // el n.º de orden de compra del cliente solo viaja si la empresa tiene la opción
+        ...(props.ordenCliente ? { orden_compra_cliente: ordenCompraCliente.value.trim() || null } : {}),
         // la moneda solo viaja si la empresa cotiza en dólares (o si una cotización en dólares pasa a soles)
         ...(props.monedaUsd || dolaresApagados
             ? {
@@ -650,6 +657,24 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                 <label :class="claseLabel" for="direccion_envio">Dirección de envío</label>
                                 <input id="direccion_envio" v-model="form.direccion_envio" type="text" maxlength="250" :class="claseInput" placeholder="Dónde se entrega el pedido" />
                                 <p v-if="form.errors.direccion_envio" :class="claseError">{{ form.errors.direccion_envio }}</p>
+                            </div>
+
+                            <!-- n.º de orden de compra del cliente (opción de la empresa): viaja al POS al vender la cotización -->
+                            <div v-if="ordenCliente" class="md:col-span-2" data-orden-cliente-campo>
+                                <label :class="claseLabel" for="orden_compra_cliente">N.º de orden de compra del cliente <span class="font-normal text-[#94A3B8]">(opcional)</span></label>
+                                <input
+                                    id="orden_compra_cliente"
+                                    v-model="ordenCompraCliente"
+                                    type="text"
+                                    maxlength="20"
+                                    autocomplete="off"
+                                    :class="claseInput"
+                                    placeholder="Ej. 5100000889"
+                                    data-orden-cliente
+                                    @input="form.clearErrors('orden_compra_cliente')"
+                                />
+                                <p v-if="form.errors.orden_compra_cliente" :class="claseError" data-orden-cliente-error>{{ form.errors.orden_compra_cliente }}</p>
+                                <p v-else class="mt-1 text-xs text-[#64748B] dark:text-neutral-400">Si tu cliente te dio una orden de compra o de servicio, escribe su número: sale en el PDF y pasa a la factura al vender.</p>
                             </div>
 
                             <div class="md:col-span-2">

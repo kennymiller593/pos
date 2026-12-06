@@ -10,6 +10,8 @@ import { usePermisos } from '@/composables/permisos'
 const props = defineProps({
     proveedores: { type: Object, required: true },
     filtros: { type: Object, default: () => ({}) },
+    // con órdenes de compra (opción de la empresa): cada proveedor lleva dirección y correo
+    conDireccion: { type: Boolean, default: false },
 })
 
 const { confirmar } = useConfirmar()
@@ -32,9 +34,13 @@ const form = useForm({
     razon_social: '',
     contacto: '',
     telefono: '',
+    direccion: '',
+    email: '',
 })
 
 function abrir(proveedor = null) {
+    form.direccion = proveedor?.direccion ?? ''
+    form.email = proveedor?.email ?? ''
     proveedorEditar.value = proveedor
     form.clearErrors()
     errorConsulta.value = ''
@@ -50,11 +56,13 @@ function guardar() {
         preserveScroll: true,
         onSuccess: () => (modalAbierto.value = false),
     }
-    const transformar = (data) => ({
+    // dirección y correo solo viajan con la opción de órdenes de compra
+    const transformar = ({ direccion, email, ...data }) => ({
         ...data,
         ruc: data.ruc || null,
         contacto: data.contacto || null,
         telefono: data.telefono || null,
+        ...(props.conDireccion ? { direccion: direccion.trim() || null, email: email.trim() || null } : {}),
     })
 
     if (proveedorEditar.value) {
@@ -94,6 +102,9 @@ async function consultarRuc() {
             return
         }
         if (datos.razon_social) form.razon_social = datos.razon_social
+        if (props.conDireccion && datos.direccion && !form.direccion.trim()) {
+            form.direccion = [datos.direccion, datos.distrito, datos.provincia, datos.departamento].filter(Boolean).join(' - ').slice(0, 250)
+        }
     } catch {
         errorConsulta.value = 'No se pudo consultar. Completa los datos manualmente.'
     } finally {
@@ -165,6 +176,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     <div>
                                         <p class="font-medium">{{ p.razon_social }}</p>
                                         <p v-if="p.contacto" class="text-xs text-neutral-500 dark:text-neutral-400">{{ p.contacto }}</p>
+                                        <p v-if="conDireccion && p.email" class="text-xs text-neutral-500 dark:text-neutral-400" data-proveedor-email>{{ p.email }}</p>
                                     </div>
                                 </div>
                             </td>
@@ -286,6 +298,19 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <input id="p_telefono" v-model="form.telefono" type="text" :class="claseInput" placeholder="999 999 999" />
                             </div>
                         </div>
+                        <!-- con órdenes de compra: la orden copia la dirección y se envía al correo -->
+                        <template v-if="conDireccion">
+                            <div>
+                                <label :class="claseLabel" for="p_direccion">Dirección</label>
+                                <input id="p_direccion" v-model="form.direccion" type="text" maxlength="250" :class="claseInput" placeholder="Av. Los Olivos 123 - Lima" data-proveedor-direccion />
+                                <p v-if="form.errors.direccion" :class="claseError">{{ form.errors.direccion }}</p>
+                            </div>
+                            <div>
+                                <label :class="claseLabel" for="p_email">Correo</label>
+                                <input id="p_email" v-model="form.email" type="email" maxlength="150" :class="claseInput" placeholder="ventas@proveedor.com" data-proveedor-correo />
+                                <p v-if="form.errors.email" :class="claseError">{{ form.errors.email }}</p>
+                            </div>
+                        </template>
                     </div>
 
                     <div class="mt-5 flex justify-end gap-2">

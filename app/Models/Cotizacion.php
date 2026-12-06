@@ -36,6 +36,8 @@ class Cotizacion extends Model
         'direccion_envio',
         'es_credito',
         'observaciones',
+        // n.º de orden de compra del cliente (solo empresas con la opción); viaja al POS al vender la cotización
+        'orden_compra_cliente',
         'cliente_tipo_doc',
         'cliente_numero_doc',
         'cliente_nombre',

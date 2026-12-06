@@ -21,6 +21,7 @@ use App\Models\TipoAfectacionIgv;
 use App\Models\Usuario;
 use App\Support\DocumentoIdentidad;
 use App\Support\Moneda;
+use App\Support\OrdenCliente;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -43,6 +44,8 @@ class VentaService
         private readonly PuntosService $puntos,
         private readonly SerieService $series,
         private readonly TipoCambioService $tipoCambio,
+        private readonly DetraccionService $detracciones,
+        private readonly RetencionService $retenciones,
     ) {}
 
     /**
@@ -59,6 +62,13 @@ class VentaService
      * tipo de cambio oficial), tipo_cambio_visto? (el que mostró la pantalla: si el del servidor es otro, se rechaza)
      * y tipo_cambio_resuelto? ([valor, ¿manual?], lo pone el controlador cuando ya lo resolvió fuera de su transacción). En dólares cada item trae su precio_unitario en dólares, los pagos y el abono van
      * en dólares con medios en dólares, y a caja entra el equivalente en soles.
+     * detraccion? (solo empresas con la opción): ajuste del cajero a la detracción de una factura; ausente = se aplica
+     * sola según los productos, ['aplicar' => false] = sin detracción, ['aplicar' => true, 'codigo', 'porcentaje'] = forzar.
+     * Con detracción el cliente paga (o queda debiendo) el total menos lo detraído: pagos, abono y deuda van por ese neto.
+     * retencion? (solo empresas con la opción): ['aplicar' => false] = no aplicar la retención del IGV que saldría sola
+     * en una factura a un agente de retención; ausente = automático. Con retención también se cobra (o se fía) el neto.
+     * orden_compra_cliente? (solo empresas con la opción): el n.º de orden de compra del cliente, para cualquier tipo
+     * de comprobante; se imprime y, en factura y boleta, va al XML. Ausente = la venta queda como siempre.
      *
      * @throws ErrorDeNegocio
      */
@@ -105,16 +115,53 @@ class VentaService
             $tipoCambioManual = (bool) $tipoCambioManual;
         }
 
-        [$lineas, $totales] = $this->calcularLineas($empresaId, $datos['items'], $esRus, $moneda, $tipoCambio);
+        // detracciones (opción por empresa): solo entonces se leen del producto su código y su porcentaje
+        $conDetraccion = (bool) $usuario->empresa->detraccion_activo;
+        $ajusteDetraccion = is_array($datos['detraccion'] ?? null) && $datos['detraccion'] !== [] ? $datos['detraccion'] : null;
+
+        [$lineas, $totales] = $this->calcularLineas($empresaId, $datos['items'], $esRus, $moneda, $tipoCambio, $conDetraccion);
         $totalVenta = round($totales['total'], 2);
         $simbolo = Moneda::simbolo($moneda);
 
-        // importe que el cliente debe pagar o que queda fiado. Hoy es el total; la detracción y la retención
-        // (etapas siguientes) solo tendrán que cambiar este valor
+        // importe que el cliente debe pagar o que queda fiado: el total, menos la detracción si la factura la lleva
+        // (la retención, etapa siguiente, solo tendrá que cambiar este valor)
         $totalACobrar = $totalVenta;
 
         // las reglas tributarias y la línea de crédito se miden en soles
         $this->validarClienteParaTipo($datos['tipo_comprobante_codigo'], $cliente, Moneda::enSoles($totalVenta, $tipoCambio));
+
+        // detracción (SPOT): esa parte del total la deposita el cliente en el Banco de la Nación, no entra a caja
+        // ni queda como deuda. Sin la opción y sin ajuste pedido, ni se consulta
+        $detraccion = null;
+        $detraccionResuelta = null;
+        if ($conDetraccion || $ajusteDetraccion !== null) {
+            $detraccionResuelta = $this->detracciones->resolver($usuario->empresa, $datos['tipo_comprobante_codigo'], $lineas, $totalVenta, $tipoCambio, $moneda, $ajusteDetraccion, $usuario);
+            $detraccion = $detraccionResuelta['detraccion'];
+
+            if ($detraccion) {
+                $totalACobrar = round($totalVenta - $detraccion['monto_moneda'], 2);
+            }
+        }
+
+        // retención del IGV (opción por empresa): en una factura a un agente de retención, el 3 % se lo queda el
+        // cliente para pagarlo a SUNAT; no entra a caja ni queda como deuda. Nunca junto con la detracción.
+        // Sin la opción no se consulta nada
+        $retencion = null;
+        $retencionResuelta = null;
+        if ($usuario->empresa->retencion_activo) {
+            $ajusteRetencion = is_array($datos['retencion'] ?? null) && $datos['retencion'] !== [] ? $datos['retencion'] : null;
+            $retencionResuelta = $this->retenciones->resolver($usuario->empresa, $datos['tipo_comprobante_codigo'], $cliente, $totales, $totalVenta, $tipoCambio, $detraccion, $ajusteRetencion, $usuario);
+            $retencion = $retencionResuelta['retencion'];
+
+            if ($retencion) {
+                $totalACobrar = round($totalVenta - $retencion['monto'], 2);
+            }
+        }
+
+        // n.º de orden de compra del cliente (opción por empresa): sin la opción, o sin el dato, no se guarda nada
+        $ordenCliente = isset($datos['orden_compra_cliente']) && $usuario->empresa->orden_cliente_activo
+            ? OrdenCliente::normalizar($datos['orden_compra_cliente'])
+            : null;
 
         $this->puntos->validarCanje($usuario->empresa, $cliente, $puntosCanjeados, (float) $totales['descuentos']);
 
@@ -131,6 +178,59 @@ class VentaService
             $datos['pagos'] = [];
             $this->validarMonedaDeMedios($abono ? [$abono] : [], $moneda);
         } else {
+            // con detracción se cobra el neto: los dos errores propios de ese caso se explican aquí, con sus importes;
+            // cualquier otro lo da validarPagos con su mensaje de siempre
+            if ($detraccion) {
+                // adelanto mayor que la venta entera: el mensaje de siempre, pero con el total real (no el neto)
+                if ($adelanto > $totalVenta + 0.01) {
+                    throw new ErrorDeNegocio(sprintf(
+                        'El adelanto del pedido (S/ %s) supera el total de la venta (S/ %s). Vuelve a cargar el pedido completo o anúlalo y devuelve la diferencia.',
+                        number_format($adelanto, 2), number_format($totalVenta, 2),
+                    ));
+                }
+
+                // pedido cuyo adelanto cabía en el total pero no en el neto: el negocio ya recibió más de lo que le toca
+                if ($adelanto > $totalACobrar + 0.01 && $adelanto <= $totalVenta + 0.01) {
+                    throw new ErrorDeNegocio(sprintf(
+                        'El adelanto de este pedido (%s) es mayor que lo que el cliente te paga con la detracción (%s). Para entregarlo, emite una boleta o quita la detracción de esta factura.',
+                        Moneda::formato($adelanto, $moneda), Moneda::formato($totalACobrar, $moneda),
+                    ));
+                }
+
+                $totalPagos = round((float) collect($datos['pagos'] ?? [])->sum('monto'), 2);
+                if ($adelanto <= $totalACobrar + 0.01 && abs($totalPagos + $adelanto - $totalACobrar) > 0.01) {
+                    throw new ErrorDeNegocio(sprintf(
+                        'Esta factura lleva detracción: el cliente te paga %s (total %s menos la detracción de S/ %s, que deposita en el Banco de la Nación). Los pagos registrados no coinciden con ese importe.',
+                        Moneda::formato($totalACobrar, $moneda), Moneda::formato($totalVenta, $moneda), number_format($detraccion['monto'], 2),
+                    ));
+                }
+            }
+
+            // con retención pasa lo mismo: se cobra el neto y sus dos errores propios se explican con sus importes
+            if ($retencion) {
+                if ($adelanto > $totalVenta + 0.01) {
+                    throw new ErrorDeNegocio(sprintf(
+                        'El adelanto del pedido (S/ %s) supera el total de la venta (S/ %s). Vuelve a cargar el pedido completo o anúlalo y devuelve la diferencia.',
+                        number_format($adelanto, 2), number_format($totalVenta, 2),
+                    ));
+                }
+
+                if ($adelanto > $totalACobrar + 0.01) {
+                    throw new ErrorDeNegocio(sprintf(
+                        'El adelanto de este pedido (%s) es mayor que lo que el cliente te paga con la retención (%s). Para entregarlo, emite una boleta o no apliques la retención en esta factura.',
+                        Moneda::formato($adelanto, $moneda), Moneda::formato($totalACobrar, $moneda),
+                    ));
+                }
+
+                $totalPagos = round((float) collect($datos['pagos'] ?? [])->sum('monto'), 2);
+                if (abs($totalPagos + $adelanto - $totalACobrar) > 0.01) {
+                    throw new ErrorDeNegocio(sprintf(
+                        'Esta factura lleva retención: el cliente te paga %s (total %s menos la retención de %s, que él paga a SUNAT a tu nombre). Los pagos registrados no coinciden con ese importe.',
+                        Moneda::formato($totalACobrar, $moneda), Moneda::formato($totalVenta, $moneda), Moneda::formato($retencion['monto'], $moneda),
+                    ));
+                }
+            }
+
             $this->validarPagos($datos['pagos'] ?? [], $totalACobrar, $adelanto, $simbolo);
             $this->validarMonedaDeMedios($datos['pagos'] ?? [], $moneda);
         }
@@ -139,7 +239,7 @@ class VentaService
         $this->validarSeries($lineas);
         $this->suscripciones->verificarLimite($usuario->empresa, 'comprobantes');
 
-        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual) {
+        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual, $detraccion, $detraccionResuelta, $retencion, $retencionResuelta, $ordenCliente) {
             // dentro de la transaccion se vuelve a validar con bloqueo: dos cajas vendiendo
             // el mismo producto a la vez se serializan aqui y la segunda ve el stock real
             $this->validarStock($lineas, $sucursalId, bloquear: true);
@@ -194,6 +294,22 @@ class VentaService
                 'origen' => 'online',
                 // solo si la empresa lo usa; si no se indicó, la venta es de tienda
                 'canal_venta' => $usuario->empresa->canal_venta_activo ? ($datos['canal_venta'] ?? 'tienda') : null,
+                // solo en facturas sujetas a detracción: sin ella estas columnas ni se escriben
+                ...($detraccion ? [
+                    'detraccion_codigo' => $detraccion['codigo'],
+                    'detraccion_porcentaje' => $detraccion['porcentaje'],
+                    'detraccion_monto' => $detraccion['monto'],
+                    'detraccion_monto_moneda' => $detraccion['monto_moneda'],
+                    'detraccion_cuenta' => $detraccion['cuenta'],
+                    'detraccion_medio_pago' => $detraccion['medio_pago'],
+                ] : []),
+                // solo en facturas con retención del IGV: sin ella estas columnas ni se escriben
+                ...($retencion ? [
+                    'retencion_porcentaje' => $retencion['porcentaje'],
+                    'retencion_monto' => $retencion['monto'],
+                ] : []),
+                // solo si la venta trae el n.º de orden de compra del cliente: sin él la columna ni se escribe
+                ...($ordenCliente !== null ? ['orden_compra_cliente' => $ordenCliente] : []),
             ]);
 
             if ($esCredito) {
@@ -242,6 +358,31 @@ class VentaService
                     'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
                     'tipo_cambio' => $tipoCambio,
                     'total' => $totalVenta,
+                ]);
+            }
+
+            // el cajero quitó o cambió la detracción que aplicaba sola: queda constancia del antes y el después
+            if ($detraccionResuelta && $detraccionResuelta['ajustada']) {
+                $resumen = fn (?array $d) => $d ? ['codigo' => $d['codigo'], 'porcentaje' => $d['porcentaje']] : null;
+
+                Auditoria::registrar($usuario, 'venta.detraccion_ajustada', 'comprobante', $comprobante->id, [
+                    'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
+                    'total' => $totalVenta,
+                    'antes' => $resumen($detraccionResuelta['automatica']),
+                    'despues' => $detraccion ? [...$resumen($detraccion), 'monto' => $detraccion['monto']] : null,
+                    ...($enDolares ? ['moneda' => $moneda, 'tipo_cambio' => $tipoCambio] : []),
+                ]);
+            }
+
+            // el cajero no aplicó la retención que salía sola: queda constancia de cuánto era
+            if ($retencionResuelta && $retencionResuelta['ajustada']) {
+                Auditoria::registrar($usuario, 'venta.retencion_no_aplicada', 'comprobante', $comprobante->id, [
+                    'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
+                    'cliente' => $cliente?->nombre,
+                    'total' => $totalVenta,
+                    'porcentaje' => $retencionResuelta['automatica']['porcentaje'],
+                    'retencion' => $retencionResuelta['automatica']['monto'],
+                    ...($enDolares ? ['moneda' => $moneda, 'tipo_cambio' => $tipoCambio] : []),
                 ]);
             }
 
@@ -373,6 +514,23 @@ class VentaService
             : $comprobante->cliente;
 
         $this->validarClienteParaTipo($tipo, $cliente, $comprobante->totalEnSoles());
+
+        // la nota de venta ya se cobró completa: como factura con detracción el cliente habría pagado solo el neto
+        // (solo se consulta en empresas con la opción y al pasar a factura)
+        if ($tipo === '01' && $comprobante->empresa->detraccion_activo) {
+            $lineas = $comprobante->detalles()->with('producto:id,detraccion_codigo,detraccion_porcentaje')->get(['id', 'comprobante_id', 'producto_id']);
+
+            if ($this->detracciones->quedariaSujeta($comprobante->empresa, $tipo, $lineas, $comprobante->totalEnSoles())) {
+                throw new ErrorDeNegocio('Esta venta quedaría con detracción y ya está registrada por su total. Anúlala y emite la factura desde el POS.');
+            }
+        }
+
+        // lo mismo con la retención del IGV: a un agente de retención la factura se le cobra por el neto
+        // (solo se consulta en empresas con la opción y al pasar a factura)
+        if ($tipo === '01' && $comprobante->empresa->retencion_activo
+            && $this->retenciones->quedariaSujeta($comprobante->empresa, $tipo, $cliente, (float) $comprobante->total_igv, $comprobante->totalEnSoles())) {
+            throw new ErrorDeNegocio('Esta venta quedaría con retención y ya está registrada por su total. Anúlala y emite la factura desde el POS.');
+        }
 
         return DB::transaction(function () use ($comprobante, $usuario, $tipo, $cliente) {
             $bloqueado = Comprobante::lockForUpdate()->find($comprobante->id);
@@ -635,14 +793,15 @@ class VentaService
      *
      * @return array{0: list<array<string, mixed>>, 1: array<string, float>}
      */
-    public function calcularLineas(string $empresaId, array $items, bool $esRus = false, string $moneda = Moneda::PEN, float $tipoCambio = 1): array
+    public function calcularLineas(string $empresaId, array $items, bool $esRus = false, string $moneda = Moneda::PEN, float $tipoCambio = 1, bool $conDetraccion = false): array
     {
         $enDolares = Moneda::esDolares($moneda);
 
         $presentaciones = ProductoPresentacion::query()
             ->where('empresa_id', $empresaId)
             ->whereIn('id', collect($items)->pluck('presentacion_id'))
-            ->with('producto:id,nombre,controla_stock,controla_serie,permite_fraccion,unidad_base_codigo,tipo_afectacion_codigo')
+            // $conDetraccion (empresas con la opción): el producto trae además su código y porcentaje de detracción
+            ->with('producto:id,nombre,controla_stock,controla_serie,permite_fraccion,unidad_base_codigo,tipo_afectacion_codigo'.($conDetraccion ? ',detraccion_codigo,detraccion_porcentaje' : ''))
             ->get()
             ->keyBy('id');
 

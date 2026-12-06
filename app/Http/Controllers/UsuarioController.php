@@ -8,7 +8,10 @@ use App\Models\Auditoria;
 use App\Models\Rol;
 use App\Models\Sucursal;
 use App\Models\Usuario;
+use App\Services\DetraccionService;
 use App\Services\ImpersonacionService;
+use App\Services\OrdenCompraService;
+use App\Services\RetencionService;
 use App\Services\SuscripcionService;
 use App\Support\Permisos;
 use Illuminate\Http\RedirectResponse;
@@ -36,7 +39,14 @@ class UsuarioController extends Controller
                 ->orderBy('nombre_completo')
                 ->paginate(10),
             'roles' => Rol::orderBy('id')->get(['id', 'codigo', 'nombre']),
-            'permisosPorRol' => Permisos::resumenPorRol(),
+            // el permiso de ajustar la detracción solo se lista en empresas con la opción de detracciones
+            // (y lo mismo el de no aplicar la retención, con la opción de retenciones)
+            'permisosPorRol' => Permisos::resumenPorRol([
+                ...($request->user()->empresa->detraccion_activo ? [] : [DetraccionService::PERMISO_AJUSTE]),
+                ...($request->user()->empresa->retencion_activo ? [] : [RetencionService::PERMISO_AJUSTE]),
+                // y los de órdenes de compra, con esa opción
+                ...($request->user()->empresa->ordenes_compra_activo ? [] : OrdenCompraService::PERMISOS),
+            ]),
             'sucursales' => Sucursal::where('empresa_id', $empresaId)->where('activo', true)->orderBy('nombre')->get(['id', 'nombre']),
         ]);
     }

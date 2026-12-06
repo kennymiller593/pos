@@ -16,7 +16,9 @@ class Cliente extends Model
     protected $table = 'clientes';
 
     public const CREATED_AT = 'creado_en';
+
     public const UPDATED_AT = 'actualizado_en';
+
     public const DELETED_AT = 'eliminado_en';
 
     protected $fillable = [
@@ -28,11 +30,14 @@ class Cliente extends Model
         'telefono',
         'email',
         'limite_credito',
+        // agente de retención del IGV (designado por SUNAT): solo cuenta en empresas con la opción de retenciones
+        'agente_retencion',
     ];
 
     protected function casts(): array
     {
         return [
+            'agente_retencion' => 'boolean',
             'limite_credito' => 'decimal:2',
             // saldo del programa de puntos: solo lo mueve PuntosService (no es fillable)
             'puntos' => 'integer',

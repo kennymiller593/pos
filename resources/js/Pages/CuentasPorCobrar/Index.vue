@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
-import { AlertCircle, Banknote, Eye, HandCoins, Printer, Search, X } from '@lucide/vue'
+import { AlertCircle, Banknote, Eye, HandCoins, Plus, Printer, Search, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
@@ -65,7 +65,11 @@ const formCobro = useForm({
     medio_pago_codigo: 'efectivo',
     referencia: '',
     tipo_cambio_manual: '',
+    // solo en cuentas cuya factura lleva retención del IGV: el comprobante de retención que entregó el cliente (opcional)
+    retencion_comprobante: '',
+    retencion_fecha: '',
 })
+const hoy = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 // una deuda en dólares se cobra en dólares, con medios en dólares; a caja entra su equivalente en soles de hoy
 const cobroEnDolares = computed(() => esDolares(cuentaCobrar.value?.moneda))
 // en dólares: mismo orden y nombres cortos que el punto de venta (Efectivo, Transferencia, Depósito)
@@ -89,15 +93,34 @@ function abrirCobro(cuenta) {
     formCobro.medio_pago_codigo = esDolares(cuenta.moneda) ? 'efectivo_usd' : 'efectivo'
     formCobro.referencia = ''
     formCobro.tipo_cambio_manual = ''
+    // el comprobante de retención empieza cerrado: se abre con "+ Anotar…" (o con "Corregir" si ya lo anotaron)
+    retencionAbierta.value = false
+    formCobro.retencion_comprobante = ''
+    formCobro.retencion_fecha = ''
+}
+
+// ---- comprobante de retención dentro del cobro (solo cuentas cuya factura lleva retención) ----
+const retencionAbierta = ref(false)
+const fechaCorta = (f) => (f ? String(f).slice(0, 10).split('-').reverse().join('/') : '')
+function abrirRetencionCobro() {
+    // si ya lo anotaron antes, se muestra para poder corregirlo; si no, la fecha propuesta es hoy
+    formCobro.retencion_comprobante = cuentaCobrar.value?.retencion_comprobante ?? ''
+    formCobro.retencion_fecha = cuentaCobrar.value?.retencion_fecha?.slice(0, 10) || hoy()
+    retencionAbierta.value = true
 }
 
 // cada sucursal cobra sus propias deudas: con caja abierta en otra, el botón se apaga
 const deOtraSucursal = (c) => !!props.cajaSucursalId && !!c.comprobante?.sucursal_id && c.comprobante.sucursal_id !== props.cajaSucursalId
 
 function cobrar() {
-    formCobro.transform(({ tipo_cambio_manual, ...data }) => ({
+    formCobro.transform(({ tipo_cambio_manual, retencion_comprobante, retencion_fecha, ...data }) => ({
         ...data,
         referencia: data.referencia || null,
+        // el comprobante de retención solo viaja si la factura lleva retención, abrieron su bloque y escribieron
+        // su número (sin fecha, va hoy)
+        ...(cuentaCobrar.value?.con_retencion && retencionAbierta.value && String(retencion_comprobante ?? '').trim()
+            ? { retencion_comprobante: String(retencion_comprobante).trim(), retencion_fecha: retencion_fecha || hoy() }
+            : {}),
         // solo en deudas en dólares y solo si hoy no hay tipo de cambio oficial
         ...(cobroEnDolares.value && !props.tipoCambio ? { tipo_cambio_manual: tcManualValido.value } : {}),
         // el tipo de cambio con que esta pantalla mostró el equivalente en soles: si el de hoy ya es otro, el servidor avisa
@@ -208,7 +231,13 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <td class="px-4 py-3 font-mono text-xs">{{ numero(c) }}</td>
                             <td class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ fecha(c.comprobante?.fecha_emision) }}</td>
                             <td v-if="multisucursal" class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ c.comprobante?.sucursal?.nombre ?? '—' }}</td>
-                            <td class="px-4 py-3 text-right">{{ soles(c.monto_total, c.moneda) }}</td>
+                            <td class="px-4 py-3 text-right">
+                                {{ soles(c.monto_total, c.moneda) }}
+                                <!-- factura con detracción: la deuda nace sin lo que el cliente deposita en el Banco de la Nación -->
+                                <span v-if="c.con_detraccion" class="block text-xs whitespace-nowrap text-neutral-500 dark:text-neutral-400" data-detraccion-nota>No incluye la detracción de S/ {{ Number(c.detraccion_monto).toFixed(2) }}</span>
+                                <!-- factura con retención del IGV: la deuda nace sin lo que retiene el cliente -->
+                                <span v-if="c.con_retencion" class="block text-xs whitespace-nowrap text-neutral-500 dark:text-neutral-400" data-retencion-nota>No incluye la retención de {{ soles(c.retencion_monto, c.moneda) }}</span>
+                            </td>
                             <td class="px-4 py-3 text-right text-neutral-600 dark:text-neutral-300">{{ soles(c.monto_pagado, c.moneda) }}</td>
                             <td class="px-4 py-3 text-right font-semibold" :class="saldoDe(c) > 0 ? 'text-amber-600 dark:text-amber-400' : ''">
                                 {{ soles(saldoDe(c), c.moneda) }}
@@ -294,6 +323,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                 <div class="fixed inset-0 bg-neutral-950/60" @click="cuentaCobrar = null" />
                 <form
                     class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    :class="cuentaCobrar.con_retencion ? 'scroll-fino max-h-[calc(100dvh-2rem)] overflow-y-auto' : ''"
                     @submit.prevent="cobrar"
                 >
                     <div class="mb-4 flex items-center justify-between">
@@ -395,6 +425,51 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <label :class="claseLabel" for="cobro_ref">N° de operación / referencia</label>
                             <input id="cobro_ref" v-model="formCobro.referencia" type="text" :class="claseInput" />
                         </div>
+                        <!-- factura con retención del IGV: el comprobante de retención que entrega el cliente al pagar (opcional) -->
+                        <!-- cerrado por defecto: ya anotado (con "Corregir") o un enlace para anotarlo -->
+                        <p
+                            v-if="cuentaCobrar.con_retencion && !retencionAbierta && cuentaCobrar.retencion_comprobante"
+                            class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-neutral-600 dark:text-neutral-300"
+                            data-cobro-retencion-anotado
+                        >
+                            <span class="min-w-0 break-words">Comprobante de retención: <span class="font-medium text-neutral-900 dark:text-neutral-100">{{ cuentaCobrar.retencion_comprobante }}</span> · {{ fechaCorta(cuentaCobrar.retencion_fecha) }}</span>
+                            <button
+                                type="button"
+                                class="inline-flex min-h-10 items-center rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                data-cobro-retencion-corregir
+                                @click="abrirRetencionCobro"
+                            >
+                                Corregir
+                            </button>
+                        </p>
+                        <button
+                            v-else-if="cuentaCobrar.con_retencion && !retencionAbierta"
+                            type="button"
+                            class="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                            data-cobro-retencion-abrir
+                            @click="abrirRetencionCobro"
+                        >
+                            <Plus class="size-4" />
+                            Anotar comprobante de retención
+                        </button>
+                        <div v-if="cuentaCobrar.con_retencion && retencionAbierta" class="rounded-xl border border-stone-200 p-3 dark:border-neutral-800" data-cobro-retencion>
+                            <p class="text-sm font-medium">Comprobante de retención <span class="font-normal text-neutral-400 dark:text-neutral-500">(opcional)</span></p>
+                            <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                Este cliente retuvo {{ soles(cuentaCobrar.retencion_monto, cuentaCobrar.moneda) }} de esta factura. Si ya te dio su comprobante de retención (serie R…), anótalo aquí.
+                            </p>
+                            <div class="mt-2 grid grid-cols-2 gap-2">
+                                <div>
+                                    <label class="mb-1 block text-xs font-medium" for="cobro_ret_numero">Número</label>
+                                    <input id="cobro_ret_numero" v-model="formCobro.retencion_comprobante" type="text" maxlength="20" autocomplete="off" placeholder="R001-123" :class="claseInput" data-cobro-retencion-numero />
+                                </div>
+                                <div>
+                                    <label class="mb-1 block text-xs font-medium" for="cobro_ret_fecha">Fecha</label>
+                                    <input id="cobro_ret_fecha" v-model="formCobro.retencion_fecha" type="date" :max="hoy()" :class="claseInput" data-cobro-retencion-fecha />
+                                </div>
+                            </div>
+                            <p v-if="formCobro.errors.retencion_comprobante" :class="claseError">{{ formCobro.errors.retencion_comprobante }}</p>
+                            <p v-if="formCobro.errors.retencion_fecha" :class="claseError">{{ formCobro.errors.retencion_fecha }}</p>
+                        </div>
                     </div>
 
                     <div class="mt-5 flex justify-end gap-2">
@@ -428,6 +503,12 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
         >
             <div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] px-5 py-4 text-sm dark:border-neutral-800">
                 <p class="text-[#475569] dark:text-neutral-300">
+                    <span v-if="cuentaVer.con_detraccion" class="mb-1 block text-xs text-[#64748B] dark:text-neutral-400" data-detraccion-nota>
+                        No incluye la detracción de S/ {{ Number(cuentaVer.detraccion_monto).toFixed(2) }}: la deposita el cliente en tu cuenta del Banco de la Nación. A ti te debe {{ soles(cuentaVer.monto_total, cuentaVer.moneda) }}.
+                    </span>
+                    <span v-if="cuentaVer.con_retencion" class="mb-1 block text-xs text-[#64748B] dark:text-neutral-400" data-retencion-nota>
+                        No incluye la retención de {{ soles(cuentaVer.retencion_monto, cuentaVer.moneda) }}: tu cliente la paga a SUNAT a tu nombre. A ti te debe {{ soles(cuentaVer.monto_total, cuentaVer.moneda) }}.
+                    </span>
                     Pagado {{ soles(cuentaVer.monto_pagado, cuentaVer.moneda) }} · <span class="font-semibold text-amber-600 dark:text-amber-400">Saldo {{ soles(saldoDe(cuentaVer), cuentaVer.moneda) }}</span>
                 </p>
                 <div class="flex flex-wrap gap-2">

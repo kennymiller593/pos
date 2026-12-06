@@ -31,9 +31,16 @@ class ProveedorController extends Controller
             ->paginate(10)
             ->withQueryString();
 
+        // con órdenes de compra (opción de la empresa) cada proveedor muestra y edita su dirección y su correo
+        $conOrdenes = (bool) $request->user()->empresa->ordenes_compra_activo;
+        if ($conOrdenes) {
+            $proveedores->getCollection()->each->makeVisible(['direccion', 'email']);
+        }
+
         return Inertia::render('Proveedores/Index', [
             'proveedores' => $proveedores,
             'filtros' => $filtros,
+            ...($conOrdenes ? ['conDireccion' => true] : []),
         ]);
     }
 
@@ -92,7 +99,14 @@ class ProveedorController extends Controller
 
     private function validar(Request $request, ?Proveedor $proveedor = null): array
     {
-        return $request->validate([
+        // dirección y correo: solo con órdenes de compra (opción de la empresa); sin ella ni se miran
+        $conOrdenes = (bool) $request->user()->empresa->ordenes_compra_activo;
+
+        $datos = $request->validate([
+            ...($conOrdenes ? [
+                'direccion' => ['nullable', 'string', 'max:250'],
+                'email' => ['nullable', 'email', 'max:150'],
+            ] : []),
             'razon_social' => ['required', 'string', 'max:200'],
             'ruc' => [
                 'nullable', 'digits:11',
@@ -107,6 +121,20 @@ class ProveedorController extends Controller
             'razon_social.required' => 'Ingresa la razón social.',
             'ruc.digits' => 'El RUC debe tener 11 dígitos.',
             'ruc.unique' => 'Ya tienes un proveedor con este RUC.',
+            'direccion.max' => 'La dirección no debe pasar de 250 caracteres.',
+            'email.email' => 'El correo no es válido.',
+            'email.max' => 'El correo no debe pasar de 150 caracteres.',
         ]);
+
+        // con la opción, solo se escriben si el formulario los envía (vacío = sin dato)
+        foreach (['direccion', 'email'] as $campo) {
+            if ($conOrdenes && $request->has($campo)) {
+                $datos[$campo] = filled($datos[$campo] ?? null) ? trim((string) $datos[$campo]) : null;
+            } else {
+                unset($datos[$campo]);
+            }
+        }
+
+        return $datos;
     }
 }

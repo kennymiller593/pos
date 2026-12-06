@@ -38,8 +38,11 @@ class ExportadorExcel
      * @param  list<string>  $columnas
      * @param  iterable<array|\ArrayAccess>  $filas  cada fila, una lista de celdas en el orden de $columnas
      * @param  list<array{etiqueta: string, valor: mixed}>  $resumen
+     * @param  list<int>  $texto  índices (desde 0) de las columnas que van siempre como texto, tal cual se escriben
+     *                            (serie, número de comprobante, RUC): nunca se convierten a número ni a fecha
+     * @param  string|null  $nota  aclaración del reporte: una línea bajo el subtítulo
      */
-    public function hoja(string $nombre, string $titulo, ?string $subtitulo, array $columnas, iterable $filas, array $resumen = []): static
+    public function hoja(string $nombre, string $titulo, ?string $subtitulo, array $columnas, iterable $filas, array $resumen = [], array $texto = [], ?string $nota = null): static
     {
         $hoja = $this->hojas === 0 ? $this->libro->getActiveSheet() : $this->libro->createSheet();
         $this->hojas++;
@@ -51,6 +54,10 @@ class ExportadorExcel
         if ($subtitulo) {
             $hoja->setCellValueExplicit('A2', $subtitulo, DataType::TYPE_STRING);
             $hoja->getStyle('A2')->getFont()->getColor()->setRGB('64748B');
+        }
+        if (filled($nota)) {
+            $hoja->setCellValueExplicit('A3', $nota, DataType::TYPE_STRING);
+            $hoja->getStyle('A3')->getFont()->setItalic(true)->getColor()->setRGB('64748B');
         }
 
         $filaEncabezado = 4;
@@ -73,7 +80,14 @@ class ExportadorExcel
         foreach ($filas as $datos) {
             $fila++;
             foreach (array_values((array) $datos) as $i => $celda) {
-                $this->escribir($hoja, $i + 1, $fila, $celda);
+                if ($texto !== [] && in_array($i, $texto, true)) {
+                    // columna de texto forzado: "47691" o "7976876" siguen siendo texto, como "004873"
+                    if ($celda !== null && $celda !== '') {
+                        $hoja->setCellValueExplicit([$i + 1, $fila], trim((string) $celda), DataType::TYPE_STRING);
+                    }
+                } else {
+                    $this->escribir($hoja, $i + 1, $fila, $celda);
+                }
                 $anchos[$i] = max($anchos[$i] ?? 0, mb_strlen($this->texto($celda)) + 2);
             }
         }

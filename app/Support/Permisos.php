@@ -14,6 +14,8 @@ final class Permisos
     public const DESCRIPCIONES = [
         'pos.vender' => 'Vender en el POS',
         'pos.precio_manual' => 'Cambiar el precio de lista en una venta',
+        'pos.detraccion' => 'Cambiar o quitar la detracción de una factura al cobrar',
+        'pos.retencion' => 'No aplicar la retención del IGV de una factura al cobrar',
         'caja.operar' => 'Abrir y cerrar su caja, registrar ingresos',
         'caja.egresos' => 'Registrar egresos de caja',
         'caja.ver_todas' => 'Ver los turnos de caja de todos los usuarios',
@@ -50,6 +52,10 @@ final class Permisos
         'compras.ver' => 'Ver compras',
         'compras.gestionar' => 'Registrar compras',
         'compras.anular' => 'Anular compras',
+        // solo se listan en Usuarios en empresas con órdenes de compra (opción de la empresa)
+        'ordenes_compra.ver' => 'Ver órdenes de compra y de servicio',
+        'ordenes_compra.gestionar' => 'Crear, editar, enviar y convertir en compra las órdenes de compra y de servicio',
+        'ordenes_compra.anular' => 'Anular órdenes de compra y de servicio',
         'cuentas_pagar.ver' => 'Ver deudas con proveedores',
         'cuentas_pagar.pagar' => 'Pagar a proveedores',
         'proveedores.ver' => 'Ver proveedores',
@@ -79,7 +85,7 @@ final class Permisos
     private const POR_ROL = [
         'admin' => '*',
         'cajero' => [
-            'pos.vender', 'pos.precio_manual',
+            'pos.vender', 'pos.precio_manual', 'pos.detraccion', 'pos.retencion',
             'caja.operar', 'caja.egresos',
             'cotizaciones.ver', 'cotizaciones.gestionar',
             'pedidos.ver', 'pedidos.gestionar',
@@ -107,6 +113,7 @@ final class Permisos
             'catalogos.gestionar',
             'stock.ver', 'stock.costos', 'stock.ajustar', 'series.ver',
             'compras.ver', 'compras.gestionar',
+            'ordenes_compra.ver', 'ordenes_compra.gestionar',
             'cuentas_pagar.ver',
             'proveedores.ver', 'proveedores.gestionar',
             'transferencias.ver', 'transferencias.gestionar', 'transferencias.recibir',
@@ -131,14 +138,21 @@ final class Permisos
         return in_array($permiso, self::deRol($rol), true);
     }
 
-    /** Permisos de cada rol con su descripción, para la pantalla de usuarios. */
-    public static function resumenPorRol(): array
+    /**
+     * Permisos de cada rol con su descripción, para la pantalla de usuarios.
+     *
+     * $ocultar: permisos de opciones que la empresa no tiene activas (p. ej. 'pos.detraccion' sin detracciones).
+     * Solo dejan de listarse en esa pantalla: cómo se evalúa cada permiso no cambia.
+     *
+     * @param  list<string>  $ocultar
+     */
+    public static function resumenPorRol(array $ocultar = []): array
     {
         return collect(array_keys(self::POR_ROL))
-            ->mapWithKeys(fn ($rol) => [$rol => array_map(
+            ->mapWithKeys(fn ($rol) => [$rol => array_values(array_map(
                 fn ($p) => self::DESCRIPCIONES[$p],
-                self::deRol($rol),
-            )])
+                array_diff(self::deRol($rol), $ocultar),
+            ))])
             ->all();
     }
 }

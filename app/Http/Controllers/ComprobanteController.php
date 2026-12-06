@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\ErrorDeNegocio;
 use App\Jobs\EnviarComprobantePorCorreo;
 use App\Jobs\EnviarComprobanteSunat;
+use App\Models\Auditoria;
 use App\Models\Cliente;
 use App\Models\Comprobante;
 use App\Models\ComprobanteSunat;
@@ -17,6 +18,7 @@ use App\Services\NotaCreditoService;
 use App\Services\SerieService;
 use App\Services\SunatService;
 use App\Services\VentaService;
+use App\Support\Detracciones;
 use App\Support\ExportadorExcel;
 use App\Support\Moneda;
 use Barryvdh\Snappy\Facades\SnappyPdf;
@@ -66,6 +68,22 @@ class ComprobanteController extends Controller
                 $detalle->setAttribute('series_vendidas', ($vendidas->get($detalle->id) ?? collect())
                     ->map(fn ($s) => ['id' => $s->id, 'numero_serie' => $s->numero_serie, 'serie_alterna' => $s->serie_alterna])->values());
             }
+
+            // solo en facturas con detracción: su estado (por_depositar | depositada), el nombre del bien o servicio
+            // y lo que el cliente paga al negocio (total menos lo detraído)
+            if ($comprobante->tieneDetraccion()) {
+                $comprobante->setAttribute('detraccion_estado', $comprobante->detraccionEstado());
+                $comprobante->setAttribute('detraccion_nombre', Detracciones::etiqueta($comprobante->detraccion_codigo));
+                $comprobante->setAttribute('a_cobrar', $comprobante->totalACobrar());
+            }
+
+            // solo en facturas con retención del IGV: su estado (sin_comprobante | con_comprobante), la base
+            // y lo que el cliente paga al negocio (total menos lo retenido)
+            if ($comprobante->tieneRetencion()) {
+                $comprobante->setAttribute('retencion_estado', $comprobante->retencionEstado());
+                $comprobante->setAttribute('retencion_base', $comprobante->retencionBase());
+                $comprobante->setAttribute('a_cobrar', $comprobante->totalACobrar());
+            }
         }
 
         return Inertia::render('Comprobantes/Index', [
@@ -99,6 +117,9 @@ class ComprobanteController extends Controller
         // orden por columna (?orden=total&dir=asc); por defecto, lo mas reciente primero
         $orden = in_array($request->query('orden'), array_keys(self::ORDENES), true) ? $request->query('orden') : 'fecha';
         $dir = $request->query('dir') === 'asc' ? 'asc' : 'desc';
+        // n.º de orden de compra del cliente (opción por empresa): solo entonces el buscador también mira esa
+        // columna; sin la opción la consulta es la de siempre
+        $conOrdenCliente = (bool) $request->user()->empresa->orden_cliente_activo;
 
         $consulta = Comprobante::query()
             ->where('empresa_id', $request->user()->empresa_id)
@@ -106,19 +127,33 @@ class ComprobanteController extends Controller
             ->when($this->sucursalesConsulta($request), fn ($q, $ids) => $q->whereIn('sucursal_id', $ids))
             // las notas de credito no se listan sueltas: viajan dentro de su comprobante original
             ->where('tipo_comprobante_codigo', '!=', '07')
-            ->when($filtros['buscar'] ?? null, function ($q, $buscar) {
+            ->when($filtros['buscar'] ?? null, function ($q, $buscar) use ($conOrdenCliente) {
                 $buscar = trim($buscar);
-                $q->where(function ($w) use ($buscar) {
+                $q->where(function ($w) use ($buscar, $conOrdenCliente) {
                     // numero completo "NV01-000007" o "B001-7": serie exacta y correlativo
                     if (preg_match('/^([A-Za-z0-9]+)\s*-\s*0*(\d+)$/', $buscar, $partes)) {
-                        $w->where('serie', 'ilike', $partes[1])->where('correlativo', (int) $partes[2]);
+                        // (un correlativo de más de 9 cifras no existe y no cabe en la columna INTEGER: no se compara)
+                        if (strlen($partes[2]) <= 9) {
+                            $w->where(fn ($c) => $c->where('serie', 'ilike', $partes[1])->where('correlativo', (int) $partes[2]));
+                        } else {
+                            $w->whereRaw('false');
+                        }
+                        // un n.º de orden del cliente también puede tener esa forma ("OC-2025", "OC-5100000889")
+                        if ($conOrdenCliente) {
+                            $w->orWhere('orden_compra_cliente', 'ilike', "{$buscar}%");
+                        }
 
                         return;
                     }
                     $w->where('serie', 'ilike', "%{$buscar}%")
                         ->orWhere('cliente_nombre', 'ilike', "%{$buscar}%")
                         ->orWhere('cliente_numero_doc', 'ilike', "{$buscar}%");
-                    if (is_numeric($buscar)) {
+                    if ($conOrdenCliente) {
+                        $w->orWhere('orden_compra_cliente', 'ilike', "{$buscar}%");
+                    }
+                    // (un número que no cabe en el correlativo, como un RUC o un n.º de orden, no se compara con él:
+                    // la columna es INTEGER y la consulta fallaría)
+                    if (is_numeric($buscar) && abs((float) $buscar) <= 2147483647) {
                         $w->orWhere('correlativo', (int) $buscar);
                     }
                 });
@@ -151,11 +186,15 @@ class ComprobanteController extends Controller
         $cantidad = 0;
         // con la venta en dólares activa, dos columnas más al final: moneda y tipo de cambio de cada comprobante
         $conMoneda = (bool) $request->user()->empresa->moneda_usd_activo;
+        // con las detracciones activas, cinco columnas más al final (vacías en los comprobantes que no la llevan)
+        $conDetraccion = (bool) $request->user()->empresa->detraccion_activo;
+        // con las retenciones activas, tres columnas más al final (vacías en los comprobantes que no la llevan)
+        $conRetencion = (bool) $request->user()->empresa->retencion_activo;
 
         $filas = $consulta
             ->with(['usuario:id,nombre_completo', 'sunat:comprobante_id,estado'])
             ->lazy(500)
-            ->map(function (Comprobante $c) use ($tipos, $sunat, $conMoneda, &$total, &$cantidad) {
+            ->map(function (Comprobante $c) use ($tipos, $sunat, $conMoneda, $conDetraccion, $conRetencion, &$total, &$cantidad) {
                 if ($c->estado === 'emitido') {
                     // el total emitido se suma en soles (lo emitido en dólares, a su tipo de cambio)
                     $total += $c->totalEnSoles();
@@ -181,6 +220,19 @@ class ComprobanteController extends Controller
                     $c->usuario?->nombre_completo,
                     ['tienda' => 'Tienda', 'online' => 'Online'][$c->canal_venta] ?? '',
                     ...($conMoneda ? [$c->monedaCodigo(), (float) $c->tipo_cambio] : []),
+                    ...($conDetraccion ? ($c->tieneDetraccion() ? [
+                        Detracciones::etiqueta($c->detraccion_codigo),
+                        (float) $c->detraccion_porcentaje,
+                        (float) $c->detraccion_monto,
+                        $c->detraccion_constancia,
+                        $c->detraccion_fecha_pago?->format('d/m/Y'),
+                    ] : [null, null, null, null, null]) : []),
+                    // lo retenido va en la moneda del comprobante
+                    ...($conRetencion ? ($c->tieneRetencion() ? [
+                        (float) $c->retencion_monto,
+                        $c->retencion_comprobante,
+                        $c->retencion_fecha?->format('d/m/Y'),
+                    ] : [null, null, null]) : []),
                 ];
             });
 
@@ -196,7 +248,7 @@ class ComprobanteController extends Controller
                 'Comprobantes',
                 'Comprobantes',
                 $periodo.' · '.now()->format('d/m/Y H:i'),
-                ['Número', 'Tipo', 'Fecha', 'Hora', 'Cliente', 'Documento', 'Gravado', 'Exonerado', 'Inafecto', 'IGV', 'Descuentos', 'Total', 'Condición', 'Estado', 'SUNAT', 'Vendedor', 'Canal', ...($conMoneda ? ['Moneda', 'T.C.'] : [])],
+                ['Número', 'Tipo', 'Fecha', 'Hora', 'Cliente', 'Documento', 'Gravado', 'Exonerado', 'Inafecto', 'IGV', 'Descuentos', 'Total', 'Condición', 'Estado', 'SUNAT', 'Vendedor', 'Canal', ...($conMoneda ? ['Moneda', 'T.C.'] : []), ...($conDetraccion ? ['Detracción', 'Detracción %', 'Detracción S/', 'Constancia', 'Fecha de depósito'] : []), ...($conRetencion ? ['Retención', 'Comprobante de retención', 'Fecha de retención'] : [])],
                 $filas,
                 [
                     ['etiqueta' => 'Comprobantes emitidos', 'valor' => $cantidad],
@@ -251,6 +303,10 @@ class ComprobanteController extends Controller
         $puntos = $this->puntosDelTicket($comprobante);
         // venta fiada con abono en el momento: el ticket muestra lo pagado a cuenta y el saldo
         $abono = $comprobante->cuentaPorCobrar?->abonoInicial();
+        // factura sujeta a detracción: datos del bloque de detracción y el neto a pagar (null si no lleva)
+        $detraccion = $this->pdf->detraccion($comprobante);
+        // factura con retención del IGV: datos de su bloque y el neto a pagar (null si no lleva)
+        $retencion = $this->pdf->retencion($comprobante);
 
         // impresion directa: la misma vista como HTML que se imprime solo desde el
         // navegador (con Chrome en --kiosk-printing sale a la termica sin dialogo)
@@ -265,6 +321,8 @@ class ComprobanteController extends Controller
                 'hash' => $comprobante->hash_cpe,
                 'puntos' => $puntos,
                 'abono' => $abono,
+                'detraccion' => $detraccion,
+                'retencion' => $retencion,
                 'moneda' => $comprobante->monedaCodigo(),
                 'simbolo' => Moneda::simbolo($comprobante->moneda),
                 'imprimirDirecto' => true,
@@ -288,6 +346,12 @@ class ComprobanteController extends Controller
             + ($qr ? 30 : 0)
             + ($puntos ? 6 + ($puntos['ganados'] > 0 ? 3.5 : 0) + ($puntos['canjeados'] > 0 ? 3.5 : 0) : 0)
             + ($comprobante->esDolares() ? 8 : 0) // en dólares: líneas "Tipo de moneda" y "Tipo de cambio"
+            // bloque "Información de la detracción" y "Monto neto a pagar". Sin detracción no suma nada
+            + ($detraccion ? $this->altoExtraPorDetraccion($comprobante, $detraccion, $ancho, (bool) $abono) : 0)
+            // bloque "Información de la retención" y "Monto neto a pagar". Sin retención no suma nada
+            + ($retencion ? $this->altoExtraPorRetencion($comprobante, $ancho, (bool) $abono) : 0)
+            // línea "Orden de compra: …" (n.º de orden del cliente). Sin el dato no suma nada
+            + $this->altoExtraPorOrdenCliente($comprobante, $ancho)
         );
         // siempre mas alto que ancho: una pagina mas ancha que alta Chrome la imprime como
         // horizontal y el driver de la termica la encoge al rollo (salia a un tercio del papel)
@@ -303,6 +367,8 @@ class ComprobanteController extends Controller
             'hash' => $comprobante->hash_cpe,
             'puntos' => $puntos,
             'abono' => $abono,
+            'detraccion' => $detraccion,
+            'retencion' => $retencion,
             // moneda del comprobante para la plantilla: código y símbolo (S/ o US$)
             'moneda' => $comprobante->monedaCodigo(),
             'simbolo' => Moneda::simbolo($comprobante->moneda),
@@ -315,6 +381,89 @@ class ComprobanteController extends Controller
             ->setOption('margin-right', '4')
             ->setOption('encoding', 'utf-8')
             ->inline("ticket-{$numero}.pdf");
+    }
+
+    /**
+     * Alto extra (mm) del ticket por la línea "Orden de compra: …" (n.º de orden de compra del cliente): un renglón,
+     * o dos cuando el texto no cabe en el ancho del papel. Sin el dato no suma nada.
+     */
+    private function altoExtraPorOrdenCliente(Comprobante $comprobante, int $ancho): float
+    {
+        if (blank($comprobante->orden_compra_cliente)) {
+            return 0;
+        }
+
+        // caracteres que entran en un renglón de texto normal (calibrado contra renders reales)
+        $porRenglon = $ancho === 58 ? 30 : 42;
+        $largo = mb_strlen('Orden de compra: '.$comprobante->orden_compra_cliente);
+
+        return 3.5 * max(1, (int) ceil($largo / $porRenglon));
+    }
+
+    /**
+     * Alto extra (mm) del ticket de una factura con detracción: el bloque "Información de la detracción" con el
+     * "Monto neto a pagar" y lo que crece el recuadro de crédito. Si se queda corto, wkhtmltopdf saca una segunda
+     * página y la térmica corta el ticket a la mitad.
+     */
+    private function altoExtraPorDetraccion(Comprobante $comprobante, array $detraccion, int $ancho, bool $conAbono): float
+    {
+        $angosto = $ancho === 58;
+
+        // el bloque mide ~23 mm en 80 y ~25 mm en 58 (calibrado contra renders reales, con su holgura)
+        $extra = $angosto ? 28 : 25;
+
+        // "Bien o servicio: 010 Residuos, subproductos…": un nombre largo del catálogo ocupa un renglón más
+        if (mb_strlen((string) ($detraccion['nombre'] ?? '')) > 36) {
+            $extra += 3.5;
+        }
+
+        // en dólares y 58 mm la fila "Detracción 10 % (se deposita en soles)" se parte en dos renglones
+        if ($angosto && $comprobante->esDolares()) {
+            $extra += 3.5;
+        }
+
+        if ($comprobante->es_credito) {
+            // "SALDO POR PAGAR (sin la detracción)": fila nueva del recuadro de crédito cuando no hubo abono (dos
+            // renglones en 58 mm); con abono la fila ya existía y en 58 mm solo crece un renglón
+            $extra += $conAbono ? ($angosto ? 3.5 : 0) : ($angosto ? 7 : 3.5);
+        }
+
+        return $extra;
+    }
+
+    /**
+     * Alto extra (mm) del ticket de una factura con retención del IGV: el bloque "Información de la retención" con
+     * el "Monto neto a pagar" y lo que crece el recuadro de crédito. Si se queda corto, wkhtmltopdf saca una
+     * segunda página y la térmica corta el ticket a la mitad.
+     */
+    private function altoExtraPorRetencion(Comprobante $comprobante, int $ancho, bool $conAbono): float
+    {
+        $angosto = $ancho === 58;
+
+        // título, leyenda, base, retención y neto: el bloque mide ~15.5 mm en 80 y ~16 mm en 58 (calibrado contra
+        // renders reales, con su holgura)
+        $extra = $angosto ? 18 : 17;
+
+        if ($comprobante->es_credito && ! $angosto) {
+            // "SALDO POR PAGAR (sin la retención)": fila nueva del recuadro de crédito cuando no hubo abono; con
+            // abono la fila ya existía
+            $extra += $conAbono ? 0 : 3.5;
+        }
+
+        if ($comprobante->es_credito && $angosto) {
+            // en 58 mm el bloque es más bajo (~12 mm) y la fila "SALDO POR PAGAR (sin la retención)" cabe en lo
+            // que ya reserva el recuadro de crédito: sumando lo mismo que al contado sobraban ~31 mm en blanco.
+            // Calibrado contra renders reales para dejar ~20 mm, como el resto de tickets
+            $extra -= $conAbono ? 8 : 4.5;
+
+            // la fila se parte en dos renglones cuando el importe pasa de 10 caracteres ("S/ 1,970.00"); se mide
+            // con el neto, que nunca es más corto que el saldo
+            if (mb_strlen(Moneda::simbolo($comprobante->moneda).' '.number_format($comprobante->totalACobrar(), 2)) > 10) {
+                $extra += 3.5;
+            }
+        }
+
+        return $extra;
     }
 
     /**
@@ -619,6 +768,152 @@ class ComprobanteController extends Controller
         return back()
             ->with('ticket', route('comprobantes.ticket', $nota))
             ->with('success', "Nota de crédito {$numero} emitida por {$total}.");
+    }
+
+    /**
+     * Registra (o corrige) la constancia del depósito de la detracción de una factura: número y fecha del depósito
+     * que hizo el cliente en el Banco de la Nación. Es solo un dato de control: no mueve caja ni la deuda.
+     */
+    public function registrarConstancia(Request $request, Comprobante $comprobante): RedirectResponse
+    {
+        $usuario = $request->user();
+
+        abort_unless($comprobante->empresa_id === $usuario->empresa_id, 403);
+        // como la lista: solo comprobantes de las sucursales a las que puede entrar (null = todas las de la empresa)
+        $permitidas = $this->contextoSucursal($request)->permitidas;
+        abort_unless($permitidas === null || in_array($comprobante->sucursal_id, $permitidas, true), 403);
+
+        if (! $comprobante->tieneDetraccion()) {
+            return back()->with('error', 'Este comprobante no lleva detracción.');
+        }
+
+        if ($comprobante->estado !== 'emitido') {
+            return back()->with('error', 'Este comprobante está anulado: no se registra la constancia de su detracción.');
+        }
+
+        $datos = $request->validate([
+            'constancia' => ['required', 'string', 'max:30'],
+            'fecha_pago' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+        ], [
+            'constancia.required' => 'Escribe el número de la constancia de depósito.',
+            'constancia.max' => 'El número de constancia no debe pasar de 30 caracteres.',
+            'fecha_pago.required' => 'Indica la fecha del depósito.',
+            'fecha_pago.date_format' => 'La fecha del depósito no es válida.',
+            'fecha_pago.before_or_equal' => 'La fecha del depósito no puede ser posterior a hoy.',
+        ]);
+
+        $antes = filled($comprobante->detraccion_constancia)
+            ? ['constancia' => $comprobante->detraccion_constancia, 'fecha_pago' => $comprobante->detraccion_fecha_pago?->toDateString()]
+            : null;
+
+        $comprobante->forceFill([
+            'detraccion_constancia' => trim($datos['constancia']),
+            'detraccion_fecha_pago' => $datos['fecha_pago'],
+        ])->save();
+
+        $numero = "{$comprobante->serie}-".str_pad($comprobante->correlativo, 6, '0', STR_PAD_LEFT);
+
+        Auditoria::registrar($usuario, 'comprobante.detraccion_constancia', 'comprobante', $comprobante->id, [
+            'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
+            'detraccion' => (float) $comprobante->detraccion_monto,
+            'antes' => $antes,
+            'despues' => ['constancia' => trim($datos['constancia']), 'fecha_pago' => $datos['fecha_pago']],
+        ]);
+
+        return back()->with('success', $antes
+            ? "Constancia de la detracción de {$numero} corregida."
+            : "Constancia de la detracción de {$numero} registrada.");
+    }
+
+    /**
+     * Registra (o corrige) el comprobante de retención que el cliente entregó al pagar una factura con retención
+     * del IGV: su número y su fecha. Es solo un dato de control: no mueve caja ni la deuda.
+     */
+    public function registrarRetencion(Request $request, Comprobante $comprobante): RedirectResponse
+    {
+        $usuario = $request->user();
+
+        abort_unless($comprobante->empresa_id === $usuario->empresa_id, 403);
+        // como la lista: solo comprobantes de las sucursales a las que puede entrar (null = todas las de la empresa)
+        $permitidas = $this->contextoSucursal($request)->permitidas;
+        abort_unless($permitidas === null || in_array($comprobante->sucursal_id, $permitidas, true), 403);
+
+        if (! $comprobante->tieneRetencion()) {
+            return back()->with('error', 'Este comprobante no lleva retención.');
+        }
+
+        if ($comprobante->estado !== 'emitido') {
+            return back()->with('error', 'Este comprobante está anulado: no se registra su comprobante de retención.');
+        }
+
+        $datos = $request->validate(self::reglasComprobanteRetencion(obligatorio: true), self::MENSAJES_COMPROBANTE_RETENCION);
+
+        $antes = self::anotarComprobanteRetencion($usuario, $comprobante, $datos['comprobante'], $datos['fecha']);
+        $numero = "{$comprobante->serie}-".str_pad($comprobante->correlativo, 6, '0', STR_PAD_LEFT);
+
+        return back()->with('success', $antes
+            ? "Comprobante de retención de {$numero} corregido."
+            : "Comprobante de retención de {$numero} registrado.");
+    }
+
+    /** Mensajes de validación del comprobante de retención (los comparte el cobro de cuentas por cobrar). */
+    public const MENSAJES_COMPROBANTE_RETENCION = [
+        'comprobante.required' => 'Escribe el número del comprobante de retención.',
+        'comprobante.max' => 'El número del comprobante de retención no debe pasar de 20 caracteres.',
+        'fecha.required' => 'Indica la fecha del comprobante de retención.',
+        'fecha.date_format' => 'La fecha del comprobante de retención no es válida.',
+        'fecha.before_or_equal' => 'La fecha del comprobante de retención no puede ser posterior a hoy.',
+        'retencion_comprobante.max' => 'El número del comprobante de retención no debe pasar de 20 caracteres.',
+        'retencion_comprobante.required_with' => 'Escribe el número del comprobante de retención.',
+        'retencion_fecha.required_with' => 'Indica la fecha del comprobante de retención.',
+        'retencion_fecha.date_format' => 'La fecha del comprobante de retención no es válida.',
+        'retencion_fecha.before_or_equal' => 'La fecha del comprobante de retención no puede ser posterior a hoy.',
+    ];
+
+    /**
+     * Reglas del número y la fecha del comprobante de retención. Obligatorios en su propia pantalla ("comprobante"
+     * y "fecha"); opcionales al cobrar una cuenta ("retencion_comprobante" y "retencion_fecha": van los dos o ninguno).
+     *
+     * @return array<string, list<string>>
+     */
+    public static function reglasComprobanteRetencion(bool $obligatorio): array
+    {
+        return $obligatorio
+            ? [
+                'comprobante' => ['required', 'string', 'max:20'],
+                'fecha' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            ]
+            : [
+                'retencion_comprobante' => ['nullable', 'required_with:retencion_fecha', 'string', 'max:20'],
+                'retencion_fecha' => ['nullable', 'required_with:retencion_comprobante', 'date_format:Y-m-d', 'before_or_equal:today'],
+            ];
+    }
+
+    /**
+     * Guarda el comprobante de retención en la factura y deja constancia. Devuelve lo que había antes (null si era
+     * la primera vez).
+     *
+     * @return array{comprobante: string, fecha: ?string}|null
+     */
+    public static function anotarComprobanteRetencion(Usuario $usuario, Comprobante $comprobante, string $numeroRetencion, string $fecha): ?array
+    {
+        $antes = filled($comprobante->retencion_comprobante)
+            ? ['comprobante' => $comprobante->retencion_comprobante, 'fecha' => $comprobante->retencion_fecha?->toDateString()]
+            : null;
+
+        $comprobante->forceFill([
+            'retencion_comprobante' => trim($numeroRetencion),
+            'retencion_fecha' => $fecha,
+        ])->save();
+
+        Auditoria::registrar($usuario, 'comprobante.retencion_comprobante', 'comprobante', $comprobante->id, [
+            'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
+            'retencion' => (float) $comprobante->retencion_monto,
+            'antes' => $antes,
+            'despues' => ['comprobante' => trim($numeroRetencion), 'fecha' => $fecha],
+        ]);
+
+        return $antes;
     }
 
     public function anular(Request $request, Comprobante $comprobante): RedirectResponse

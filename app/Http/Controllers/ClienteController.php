@@ -43,6 +43,11 @@ class ClienteController extends Controller
             ->paginate(10)
             ->withQueryString();
 
+        // la marca de agente de retención solo viaja a la pantalla en empresas con la opción de retenciones
+        if (! $request->user()->empresa->retencion_activo) {
+            $clientes->getCollection()->each->makeHidden('agente_retencion');
+        }
+
         return Inertia::render('Clientes/Index', [
             'clientes' => $clientes,
             'filtros' => $filtros,
@@ -78,10 +83,15 @@ class ClienteController extends Controller
             ->toBase()
             ->first();
 
+        // con la opción de detracciones se trae además lo detraído en cada factura, para explicar la deuda (nace por el neto)
+        $conDetraccion = (bool) $request->user()->empresa->detraccion_activo;
+        // lo mismo con la opción de retenciones: lo retenido en cada factura
+        $conRetencion = (bool) $request->user()->empresa->retencion_activo;
+
         $cuentas = CuentaPorCobrar::query()
             ->where('cliente_id', $cliente->id)
             ->where('estado', '!=', 'pagado')
-            ->with('comprobante:id,serie,correlativo,fecha_emision')
+            ->with('comprobante:id,serie,correlativo,fecha_emision'.($conDetraccion ? ',detraccion_codigo,detraccion_monto,detraccion_monto_moneda' : '').($conRetencion ? ',retencion_monto' : ''))
             ->get()
             ->sortBy(fn ($c) => $c->comprobante?->fecha_emision)
             ->values();
@@ -190,6 +200,8 @@ class ClienteController extends Controller
                 'limite_credito' => $limite,
                 'puntos' => (int) $cliente->puntos,
                 'creado_en' => $cliente->creado_en?->toDateString(),
+                // solo con la opción de retenciones
+                ...($conRetencion ? ['agente_retencion' => (bool) $cliente->agente_retencion] : []),
             ],
             'resumen' => [
                 'total' => (float) $resumen->total,
@@ -211,6 +223,17 @@ class ClienteController extends Controller
                 'total' => (float) $c->monto_total,
                 'pagado' => (float) $c->monto_pagado,
                 'saldo' => round((float) $c->monto_total - (float) $c->monto_pagado, 2),
+                // solo con la opción de detracciones: si la factura la lleva y cuánto se detrajo (S/, y en la moneda de la deuda)
+                ...($conDetraccion ? [
+                    'con_detraccion' => (bool) $c->comprobante?->tieneDetraccion(),
+                    'detraccion_monto' => $c->comprobante?->tieneDetraccion() ? (float) $c->comprobante->detraccion_monto : null,
+                    'detraccion_monto_moneda' => $c->comprobante?->tieneDetraccion() ? (float) $c->comprobante->detraccion_monto_moneda : null,
+                ] : []),
+                // solo con la opción de retenciones: si la factura la lleva y cuánto se retuvo (en la moneda de la deuda)
+                ...($conRetencion ? [
+                    'con_retencion' => (bool) $c->comprobante?->tieneRetencion(),
+                    'retencion_monto' => $c->comprobante?->tieneRetencion() ? (float) $c->comprobante->retencion_monto : null,
+                ] : []),
             ]),
             'cobros' => $cobros,
             'frecuentes' => $frecuentes,
@@ -324,6 +347,8 @@ class ClienteController extends Controller
             $datos['limite_credito'] = 0;
         }
 
+        $datos = $this->conAgenteRetencion($request, $datos);
+
         $cliente = Cliente::create([
             ...$datos,
             'empresa_id' => $request->user()->empresa_id,
@@ -347,6 +372,8 @@ class ClienteController extends Controller
             $datos['limite_credito'] = $limiteAntes;
         }
 
+        $datos = $this->conAgenteRetencion($request, $datos);
+
         $cliente->update($datos);
 
         if (abs((float) $datos['limite_credito'] - $limiteAntes) >= 0.005) {
@@ -354,6 +381,23 @@ class ClienteController extends Controller
         }
 
         return back()->with('success', 'Cliente actualizado.');
+    }
+
+    /**
+     * "Es agente de retención": solo se guarda en empresas con la opción de retenciones, solo si el formulario lo
+     * envía (una pantalla que no conoce el campo no lo cambia) y solo en clientes con RUC. En cualquier otro caso
+     * el dato no se toca.
+     */
+    private function conAgenteRetencion(Request $request, array $datos): array
+    {
+        $enviado = $request->has('agente_retencion');
+        unset($datos['agente_retencion']);
+
+        if ($enviado && $request->user()->empresa->retencion_activo) {
+            $datos['agente_retencion'] = $datos['tipo_documento_codigo'] === DocumentoIdentidad::RUC && $request->boolean('agente_retencion');
+        }
+
+        return $datos;
     }
 
     /** Cambiar la linea de credito es dar plata fiada: queda constancia de quien y cuanto. */
@@ -404,6 +448,7 @@ class ClienteController extends Controller
             'telefono' => ['nullable', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:150'],
             'limite_credito' => ['nullable', 'numeric', 'min:0'],
+            'agente_retencion' => ['nullable', 'boolean'],
         ], [
             'nombre.required' => 'Ingresa el nombre.',
             'numero_documento.unique' => 'Ya tienes un cliente con este documento.',

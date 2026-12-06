@@ -8,6 +8,7 @@ import { optimizarImagenProducto } from '@/composables/imagenProducto'
 import { puedeEscanear } from '@/composables/escaner'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import SelectorBuscable from '@/Components/SelectorBuscable.vue'
+import { etiquetaDetraccion, gruposDetraccion } from '@/utils/detraccion'
 
 const props = defineProps({
     abierto: { type: Boolean, default: false },
@@ -43,6 +44,8 @@ const form = useForm({
     imagen_eliminar: false,
     presentaciones: [],
     sucursal_id: '', // a qué sucursal entra el stock inicial (solo viendo "todas")
+    detraccion_codigo: '', // '' = sin detracción (solo se usa y se envía con la opción de la empresa)
+    detraccion_porcentaje: '',
 })
 
 // stock inicial: se escribe en cada presentación, como se compró ("2 cajas a S/ 30"), solo al crear,
@@ -53,6 +56,15 @@ const stockInicialAplica = computed(() => muestraStockInicial.value && !form.con
 
 // serie / IMEI por unidad: módulo opcional de la empresa (Configuración → Empresa)
 const seriesActivo = computed(() => !!page.props.auth?.user?.empresa?.series_activo)
+
+// detracción: opción de la empresa (Configuración → Empresa). Sin ella el bloque no existe y no viaja nada
+const detraccionActiva = computed(() => !!page.props.auth?.user?.empresa?.detraccion_activo && Array.isArray(props.catalogos.detracciones))
+// al elegir el tipo se propone su porcentaje habitual; se puede corregir
+function elegirDetraccion() {
+    const tipo = props.catalogos.detracciones?.find((d) => d.codigo === form.detraccion_codigo)
+    form.detraccion_porcentaje = tipo ? Number(tipo.porcentaje) : ''
+    form.clearErrors('detraccion_codigo', 'detraccion_porcentaje')
+}
 
 const factorDe = (pres) => Number(pres.factor_conversion) || 1
 const tieneStockInicial = (pres) => Number(pres.stock_inicial) > 0
@@ -176,6 +188,8 @@ function cargar() {
     form.controla_stock = p?.controla_stock ?? true
     form.stock_minimo = p?.stock_minimo ?? ''
     form.activo = p?.activo ?? true
+    form.detraccion_codigo = p?.detraccion_codigo ? String(p.detraccion_codigo).trim() : ''
+    form.detraccion_porcentaje = p?.detraccion_codigo && p?.detraccion_porcentaje != null ? Number(p.detraccion_porcentaje) : ''
     form.imagen = null
     form.imagen_eliminar = false
     if (inputImagen.value) inputImagen.value.value = ''
@@ -281,8 +295,15 @@ const repiteNombreProducto = (pres) => {
 }
 
 function enviar() {
-    const transformar = (data) => ({
+    const transformar = ({ detraccion_codigo, detraccion_porcentaje, ...data }) => ({
         ...data,
+        // la detracción solo viaja con la opción de la empresa (si no, el servidor no la toca)
+        ...(detraccionActiva.value
+            ? {
+                  detraccion_codigo: detraccion_codigo || null,
+                  detraccion_porcentaje: detraccion_codigo && detraccion_porcentaje !== '' ? detraccion_porcentaje : null,
+              }
+            : {}),
         categoria_id: data.categoria_id || null,
         marca_id: data.marca_id || null,
         stock_minimo: data.stock_minimo === '' ? null : data.stock_minimo,
@@ -723,6 +744,45 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     <option v-for="s in accesibles" :key="s.id" :value="s.id">{{ s.nombre }}</option>
                                 </select>
                             </label>
+                        </div>
+
+                        <!-- Detracción: solo con la opción de la empresa. Va al final: casi ningún producto la lleva -->
+                        <div v-if="detraccionActiva" class="mt-6 border-t border-stone-200 pt-5 dark:border-neutral-800" data-detraccion-bloque>
+                            <h3 class="text-sm font-semibold tracking-tight">Detracción</h3>
+                            <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                                Déjalo en «Sin detracción» salvo que tu contador te haya dicho que este producto o servicio la lleva (alquileres, servicios, construcción, arena, madera…). Si la lleva, en facturas de más de S/ 700 el cliente deposita ese porcentaje en tu cuenta del Banco de la Nación y a ti te paga el resto.
+                            </p>
+                            <div class="mt-3 grid gap-4 sm:grid-cols-3">
+                                <div :class="form.detraccion_codigo ? 'sm:col-span-2' : 'sm:col-span-3'">
+                                    <label :class="claseLabel" for="detraccion_codigo">Tipo de detracción</label>
+                                    <select id="detraccion_codigo" v-model="form.detraccion_codigo" :class="claseInput" data-detraccion-codigo @change="elegirDetraccion">
+                                        <option value="">Sin detracción</option>
+                                        <optgroup v-for="g in gruposDetraccion(catalogos.detracciones)" :key="g.nombre" :label="g.nombre">
+                                            <option v-for="d in g.opciones" :key="d.codigo" :value="d.codigo">{{ etiquetaDetraccion(d) }}</option>
+                                        </optgroup>
+                                    </select>
+                                    <p v-if="form.errors.detraccion_codigo" :class="claseError">{{ form.errors.detraccion_codigo }}</p>
+                                </div>
+                                <div v-if="form.detraccion_codigo">
+                                    <label :class="claseLabel" for="detraccion_porcentaje">Porcentaje</label>
+                                    <div class="relative">
+                                        <input
+                                            id="detraccion_porcentaje"
+                                            v-model="form.detraccion_porcentaje"
+                                            type="number"
+                                            step="0.01"
+                                            min="0.01"
+                                            max="100"
+                                            inputmode="decimal"
+                                            :class="[claseInput, 'pr-9']"
+                                            data-detraccion-porcentaje
+                                        />
+                                        <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-neutral-400">%</span>
+                                    </div>
+                                    <p v-if="form.errors.detraccion_porcentaje" :class="claseError">{{ form.errors.detraccion_porcentaje }}</p>
+                                    <p v-else class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-porcentaje-ayuda>Es el habitual de este tipo. Cámbialo solo si tu contador te lo indica.</p>
+                                </div>
+                            </div>
                         </div>
                     </div>
 

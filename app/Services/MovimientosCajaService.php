@@ -175,6 +175,8 @@ class MovimientosCajaService
                     'items' => $co->detalles->map(fn ($d) => ['descripcion' => trim(($d->producto?->nombre ?? 'Producto').($d->presentacion ? " ({$d->presentacion->nombre})" : '')), 'cantidad' => (float) $d->cantidad, 'precio' => (float) $d->costo_unitario, 'total' => (float) $d->total])->values(),
                     'pagos' => $co->pagoCaja ? [['medio' => $co->pagoCaja->medioPago?->nombre ?? $co->pagoCaja->medio_pago_codigo, 'monto' => (float) $co->pagoCaja->monto, 'referencia' => $co->pagoCaja->referencia]] : [],
                     'total' => (float) $co->total,
+                    // solo si el proveedor cobró percepción: lo que salió de caja es el total más la percepción
+                    ...($co->tienePercepcion() ? ['percepcion' => ['etiqueta' => $co->etiquetaPercepcion(), 'monto' => (float) $co->percepcion_monto, 'total_a_pagar' => $co->totalAPagar()]] : []),
                     // el PDF de la compra exige compras.ver: a quien no lo tiene no se le ofrece el botón
                     'pdf' => $usuario->can('compras.ver') ? route('compras.pdf', $co) : null,
                 ] : null,

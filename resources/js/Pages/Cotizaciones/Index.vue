@@ -299,6 +299,10 @@ const claseIcono = 'rounded-lg p-2 text-neutral-500 hover:bg-stone-100 hover:tex
                                 <dt class="text-xs text-neutral-500 dark:text-neutral-400">Dirección de envío</dt>
                                 <dd class="font-medium">{{ ver.direccion_envio ?? '—' }}</dd>
                             </div>
+                            <div v-if="ver.orden_compra_cliente" class="col-span-2" data-orden-cliente-detalle>
+                                <dt class="text-xs text-neutral-500 dark:text-neutral-400">N.º de orden de compra del cliente</dt>
+                                <dd class="font-medium break-all">{{ ver.orden_compra_cliente }}</dd>
+                            </div>
                             <div v-if="ver.observaciones" class="col-span-2">
                                 <dt class="text-xs text-neutral-500 dark:text-neutral-400">Observaciones</dt>
                                 <dd class="whitespace-pre-line">{{ ver.observaciones }}</dd>

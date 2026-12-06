@@ -24,7 +24,12 @@ class CompraDetalle extends Model
         'cantidad',
         'costo_unitario',
         'total',
+        // texto de la línea de la orden de compra de la que nació (solo en esas compras)
+        'descripcion',
     ];
+
+    /** Solo lo tienen las compras que nacen de una orden: no viaja a las pantallas de siempre. */
+    protected $hidden = ['descripcion'];
 
     protected function casts(): array
     {

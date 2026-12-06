@@ -15,6 +15,7 @@ use App\Models\TipoAfectacionIgv;
 use App\Models\UnidadMedida;
 use App\Services\ImagenProductoService;
 use App\Services\InventarioService;
+use App\Support\Detracciones;
 use App\Support\ExportadorExcel;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -35,6 +36,12 @@ class ProductoController extends Controller
 
         $productos = $consulta->paginate(10)->withQueryString();
 
+        // detracción: el código y el porcentaje de cada producto solo viajan si la empresa tiene la opción
+        $conDetraccion = (bool) $request->user()->empresa->detraccion_activo;
+        if (! $conDetraccion) {
+            $productos->getCollection()->each->makeHidden(['detraccion_codigo', 'detraccion_porcentaje']);
+        }
+
         return Inertia::render('Productos/Index', [
             'productos' => $productos,
             'filtros' => $filtros,
@@ -50,6 +57,8 @@ class ProductoController extends Controller
                 'modelos' => $request->user()->empresa->variantes_activo
                     ? ProductoGrupo::where('empresa_id', $empresaId)->orderBy('nombre')->get(['id', 'nombre'])
                     : [],
+                // tipos de detracción para el formulario (solo con la opción): [{ codigo, nombre, porcentaje, minimo }]
+                ...($conDetraccion ? ['detracciones' => Detracciones::disponibles()] : []),
             ],
         ]);
     }
@@ -259,7 +268,11 @@ class ProductoController extends Controller
 
     private function guardar(ProductoRequest $request, Producto $producto): void
     {
-        $datos = $request->safe()->except(['presentaciones', 'imagen', 'imagen_eliminar', 'sucursal_id']);
+        $datos = $request->safe()->except(['presentaciones', 'imagen', 'imagen_eliminar', 'sucursal_id', 'detraccion_codigo', 'detraccion_porcentaje']);
+        // detracción: solo con la opción de la empresa y si el formulario la manda; si no, no se toca
+        if (($detraccion = $request->detraccion()) !== null) {
+            $datos = [...$datos, ...$detraccion];
+        }
 
         // al crear, el codigo lo asigna store() (P0001...): se ignora lo que envie el formulario
         if (! $producto->exists || blank($datos['codigo_interno'] ?? null)) {

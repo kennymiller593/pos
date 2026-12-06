@@ -101,6 +101,12 @@ class HandleInertiaRequests extends Middleware
                             'canal_venta_activo' => (bool) $usuario->empresa->canal_venta_activo,
                             // opción: cotizar y vender también en dólares (selector S/ | US$)
                             'moneda_usd_activo' => (bool) $usuario->empresa->moneda_usd_activo,
+                            // opción: detracciones (SPOT) en facturas
+                            'detraccion_activo' => (bool) $usuario->empresa->detraccion_activo,
+                            // opción: retenciones del IGV en facturas a agentes de retención
+                            'retencion_activo' => (bool) $usuario->empresa->retencion_activo,
+                            // opción: órdenes de compra y de servicio (menú "Órdenes de compra"); sin ella la clave no va
+                            ...($usuario->empresa->ordenes_compra_activo ? ['ordenes_compra_activo' => true] : []),
                         ],
                         'sucursal' => $usuario->sucursal ? [
                             'id' => $usuario->sucursal->id,

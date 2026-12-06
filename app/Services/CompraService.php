@@ -101,10 +101,18 @@ class CompraService
                 'motivo_anulacion' => $motivo,
             ]);
 
+            // si nació de una orden de compra, la orden vuelve a emitida (se puede convertir de nuevo o anular).
+            // Una compra de siempre no tiene orden: no se consulta nada más
+            if (filled($compra->getAttribute('orden_compra_id'))) {
+                app(OrdenCompraService::class)->reabrir($compra->orden_compra_id);
+            }
+
             Auditoria::registrar($usuario, 'compra.anulada', 'compra', $compra->id, [
                 'documento' => $compra->serie_numero,
                 'proveedor' => $compra->proveedor?->razon_social,
                 'total' => (float) $compra->total,
+                // con percepción, lo que se le debía o se le pagó al proveedor era el total más la percepción
+                ...($compra->tienePercepcion() ? ['percepcion' => (float) $compra->percepcion_monto, 'total_a_pagar' => $compra->totalAPagar()] : []),
                 'motivo' => $motivo,
             ]);
         });

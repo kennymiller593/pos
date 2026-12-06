@@ -71,6 +71,25 @@ class Comprobante extends Model
         'motivo_anulacion',
         'origen',
         'canal_venta',
+        // detracción (SPOT), solo en facturas sujetas: detraccion_monto va en soles y sin decimales;
+        // detraccion_monto_moneda es lo que se descuenta del cobro, en la moneda del comprobante
+        'detraccion_codigo',
+        'detraccion_porcentaje',
+        'detraccion_monto',
+        'detraccion_monto_moneda',
+        'detraccion_cuenta',
+        'detraccion_medio_pago',
+        'detraccion_constancia',
+        'detraccion_fecha_pago',
+        // retención del IGV, solo en facturas a un agente de retención: retencion_monto va en la moneda del
+        // comprobante; retencion_comprobante y retencion_fecha son el comprobante de retención que entrega el cliente
+        'retencion_porcentaje',
+        'retencion_monto',
+        'retencion_comprobante',
+        'retencion_fecha',
+        // n.º de orden de compra del cliente (solo empresas con la opción): se imprime y, en factura y boleta,
+        // va al XML como OrderReference
+        'orden_compra_cliente',
     ];
 
     protected function casts(): array
@@ -90,7 +109,64 @@ class Comprobante extends Model
             'anulado_en' => 'datetime',
             'creado_en' => 'datetime',
             'sunat_respuesta' => 'array',
+            'detraccion_porcentaje' => 'decimal:2',
+            'detraccion_monto' => 'decimal:2',
+            'detraccion_monto_moneda' => 'decimal:2',
+            'detraccion_fecha_pago' => 'date',
+            'retencion_porcentaje' => 'decimal:2',
+            'retencion_monto' => 'decimal:2',
+            'retencion_fecha' => 'date',
         ];
+    }
+
+    /** Factura sujeta a detracción (SPOT). */
+    public function tieneDetraccion(): bool
+    {
+        return filled($this->detraccion_codigo);
+    }
+
+    /**
+     * Lo que el cliente paga al negocio (o le queda debiendo), en la moneda del comprobante: el total menos la
+     * detracción, que deposita aparte en el Banco de la Nación. Sin detracción es el total.
+     */
+    public function totalACobrar(): float
+    {
+        // (la retención del IGV también se resta; una factura nunca lleva las dos)
+        return round((float) $this->total
+            - ($this->tieneDetraccion() ? (float) $this->detraccion_monto_moneda : 0.0)
+            - ($this->tieneRetencion() ? (float) $this->retencion_monto : 0.0), 2);
+    }
+
+    /** Factura con retención del IGV (el cliente es agente de retención). */
+    public function tieneRetencion(): bool
+    {
+        return (float) $this->retencion_monto > 0;
+    }
+
+    /** Importe de la operación gravada sobre el que se calculó la retención, en la moneda del comprobante. */
+    public function retencionBase(): float
+    {
+        return round((float) $this->total_gravado + (float) $this->total_igv, 2);
+    }
+
+    /** null si no lleva retención; si la lleva, "con_comprobante" cuando ya se anotó el comprobante de retención del cliente. */
+    public function retencionEstado(): ?string
+    {
+        if (! $this->tieneRetencion()) {
+            return null;
+        }
+
+        return filled($this->retencion_comprobante) ? 'con_comprobante' : 'sin_comprobante';
+    }
+
+    /** null si no lleva detracción; si la lleva, "depositada" cuando ya se registró la constancia del depósito. */
+    public function detraccionEstado(): ?string
+    {
+        if (! $this->tieneDetraccion()) {
+            return null;
+        }
+
+        return filled($this->detraccion_constancia) ? 'depositada' : 'por_depositar';
     }
 
     /** PEN o USD (la columna es CHAR(3): se normaliza). */

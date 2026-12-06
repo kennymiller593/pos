@@ -44,7 +44,7 @@ class PedidoController extends Controller
                 ->where('cliente_nombre', 'ilike', "%{$buscar}%")
                 ->orWhere('cliente_numero_doc', 'ilike', "{$buscar}%")
                 ->orWhere('cliente_telefono', 'ilike', "%{$buscar}%")
-                ->when(preg_match('/(\d+)$/', $buscar, $m), fn ($q) => $q->orWhere('numero', (int) $m[1]))));
+                ->when(preg_match('/(?<!\d)(\d{1,9})$/', $buscar, $m), fn ($q) => $q->orWhere('numero', (int) $m[1]))));
 
         // cuántos hay en cada pestaña (con el mismo buscador) para los contadores
         $conteos = (clone $base)->selectRaw(
