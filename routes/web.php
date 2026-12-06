@@ -380,6 +380,7 @@ Route::middleware('auth')->group(function () {
     Route::middleware('can:cotizaciones.ver')->group(function () {
         Route::get('/cotizaciones', [CotizacionController::class, 'index'])->name('cotizaciones.index');
         Route::get('/cotizaciones/{cotizacion}/pdf', [CotizacionController::class, 'pdf'])->whereUuid('cotizacion')->name('cotizaciones.pdf');
+        Route::get('/cotizaciones/{cotizacion}/ticket', [CotizacionController::class, 'ticket'])->whereUuid('cotizacion')->name('cotizaciones.ticket');
     });
     Route::middleware('can:cotizaciones.gestionar')->group(function () {
         Route::get('/cotizaciones/crear', [CotizacionController::class, 'crear'])->name('cotizaciones.crear');

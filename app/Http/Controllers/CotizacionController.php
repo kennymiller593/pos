@@ -169,6 +169,23 @@ class CotizacionController extends Controller
         return $this->cotizaciones->pdf($cotizacion)->inline("{$cotizacion->codigo()}.pdf");
     }
 
+    /**
+     * La cotización en formato de ticket térmico. Como los tickets de venta: PDF del ancho del rollo, o HTML que se
+     * imprime solo (?formato=html) cuando el negocio usa la impresión directa.
+     */
+    public function ticket(Request $request, Cotizacion $cotizacion)
+    {
+        abort_unless($cotizacion->empresa_id === $request->user()->empresa_id, 403);
+
+        $ancho = $this->cotizaciones->anchoTicket($cotizacion);
+
+        if ($request->query('formato') === 'html') {
+            return view('pdf.cotizacion-ticket', [...$this->cotizaciones->datosTicket($cotizacion, $ancho), 'imprimirDirecto' => true]);
+        }
+
+        return $this->cotizaciones->ticket($cotizacion, $ancho)->inline("ticket-{$cotizacion->codigo()}.pdf");
+    }
+
     /** PDF para el cliente final (enlace firmado que se envía por WhatsApp). */
     public function publico(Cotizacion $cotizacion)
     {
