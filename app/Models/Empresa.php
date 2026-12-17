@@ -34,6 +34,8 @@ class Empresa extends Model
         'regimen_tributario',
         'rubro_codigo',
         'logo_url',
+        // opción: logo en negro y recortado en los tickets térmicos
+        'ticket_logo_negro',
         'cuentas_bancarias',
         'pie_cotizacion',
         'cobros_qr',
@@ -104,6 +106,7 @@ class Empresa extends Model
             'puntos_minimo_canje' => 'integer',
             'mezclas_activo' => 'boolean',
             'variantes_activo' => 'boolean',
+            'ticket_logo_negro' => 'boolean',
             'series_activo' => 'boolean',
             'canal_venta_activo' => 'boolean',
             'moneda_usd_activo' => 'boolean',
@@ -150,6 +153,78 @@ class Empresa extends Model
         }
 
         return 'data:'.$disco->mimeType($ruta).';base64,'.base64_encode($disco->get($ruta));
+    }
+
+    /**
+     * Logo para los tickets térmicos. Normalmente es el mismo de los PDF; con ticket_logo_negro va en negro puro
+     * y sin bordes vacíos, porque la ticketera casi no marca los colores claros. Si no se puede convertir, el original.
+     */
+    public function logoParaTicket(): ?string
+    {
+        $original = $this->logoParaPdf();
+        if (! $this->ticket_logo_negro || ! $original || ! str_starts_with($original, 'data:')) {
+            return $original;
+        }
+
+        $contenido = (string) base64_decode(substr($original, strpos($original, ',') + 1));
+        [$ancho, $alto] = @getimagesizefromstring($contenido) ?: [0, 0];
+        if (! $ancho || ! $alto || $ancho * $alto > 16_000_000 || self::orientacionExif($contenido) !== 1) {
+            return $original;
+        }
+        $imagen = @imagecreatefromstring($contenido);
+        if (! $imagen) {
+            return $original;
+        }
+
+        // sobre fondo blanco (un PNG transparente saldría negro) y a un tamaño suficiente para 203 ppp
+        $escala = min(1, 640 / max($ancho, $alto));
+        [$w, $h] = [max(1, (int) round($ancho * $escala)), max(1, (int) round($alto * $escala))];
+        $lienzo = imagecreatetruecolor($w, $h);
+        [$blanco, $negro] = [0xFFFFFF, 0x000000];
+        imagefill($lienzo, 0, 0, $blanco);
+        imagecopyresampled($lienzo, $imagen, 0, 0, 0, 0, $w, $h, $ancho, $alto);
+
+        [$x1, $y1, $x2, $y2, $marcados] = [$w, $h, -1, -1, 0];
+        for ($y = 0; $y < $h; $y++) {
+            for ($x = 0; $x < $w; $x++) {
+                $c = imagecolorat($lienzo, $x, $y);
+                $luz = 0.299 * (($c >> 16) & 255) + 0.587 * (($c >> 8) & 255) + 0.114 * ($c & 255);
+                if ($luz >= 205) {
+                    imagesetpixel($lienzo, $x, $y, $blanco);
+
+                    continue;
+                }
+                imagesetpixel($lienzo, $x, $y, $negro);
+                [$x1, $y1, $x2, $y2] = [min($x1, $x), min($y1, $y), max($x2, $x), max($y2, $y)];
+                $marcados++;
+            }
+        }
+
+        // sin nada que marcar, o con fondo de color (saldría un bloque negro): el original
+        if ($marcados === 0 || $marcados > $w * $h * 0.7) {
+            return $original;
+        }
+
+        $recorte = imagecrop($lienzo, ['x' => $x1, 'y' => $y1, 'width' => $x2 - $x1 + 1, 'height' => $y2 - $y1 + 1]);
+        if (! $recorte) {
+            return $original;
+        }
+        ob_start();
+        imagepng($recorte);
+
+        return 'data:image/png;base64,'.base64_encode((string) ob_get_clean());
+    }
+
+    /** Alto máximo del logo en el ticket (mm); en negro va más bajo, porque ya no trae bordes vacíos. */
+    public function altoLogoTicket(int $ancho): int
+    {
+        return $this->ticket_logo_negro ? ($ancho === 58 ? 18 : 22) : ($ancho === 58 ? 24 : 30);
+    }
+
+    /** Margen superior del ticket (mm). */
+    public function margenSuperiorTicket(): int
+    {
+        return $this->ticket_logo_negro ? 1 : 3;
     }
 
     /**

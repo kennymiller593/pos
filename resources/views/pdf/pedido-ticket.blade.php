@@ -20,7 +20,7 @@
         .pie { margin-top: 10px; text-align: center; font-size: 8.5px; }
         @if (!empty($imprimirDirecto))
             /* impresion directa desde el navegador: el papel es del ancho de la caja */
-            @page { size: {{ $ancho }}mm auto; margin: 3mm 4mm; }
+            @page { size: {{ $ancho }}mm auto; margin: {{ $empresa->margenSuperiorTicket() }}mm 4mm 3mm; }
             html, body { width: {{ $ancho - 8 }}mm; }
             @media screen { body { margin: 8mm auto; } }
         @endif
@@ -43,7 +43,7 @@
 
     <div class="centro">
         @if ($logo)
-            <img src="{{ $logo }}" style="max-width: {{ $ancho === 58 ? '40mm' : '56mm' }}; max-height: {{ $ancho === 58 ? '24mm' : '30mm' }}; margin-bottom: 4px;">
+            <img src="{{ $logo }}" style="max-width: {{ $ancho === 58 ? '40mm' : '56mm' }}; max-height: {{ $empresa->altoLogoTicket($ancho) }}mm; margin-bottom: 4px;">
         @endif
         <div class="titulo">{{ $empresa->nombre_comercial ?: $empresa->razon_social }}</div>
         @if ($pedido->sucursal)

@@ -297,7 +297,7 @@ class ComprobanteController extends Controller
 
         $numero = "{$comprobante->serie}-".str_pad($comprobante->correlativo, 6, '0', STR_PAD_LEFT);
         $empresa = $request->user()->empresa;
-        $logo = $empresa->logoParaPdf();
+        $logo = $empresa->logoParaTicket();
         $ancho = (int) ($comprobante->caja?->ancho_ticket ?? 80);
         $qr = $this->pdf->qr($comprobante, $empresa);
         $puntos = $this->puntosDelTicket($comprobante);
@@ -342,7 +342,7 @@ class ComprobanteController extends Controller
             + ($abono ? 7 : 0) // filas "a cuenta" y "saldo" dentro del recuadro de credito
             + ($comprobante->estado === 'anulado' ? 10 : 0)
             + ($comprobante->comprobanteRef ? 4 : 0)
-            + ($logo ? ($ancho === 58 ? 26 : 32) : 0) // alto máximo del logo en el ticket + su margen
+            + ($logo ? $empresa->altoLogoTicket($ancho) + 2 : 0) // alto máximo del logo en el ticket + su margen
             + ($qr ? 30 : 0)
             + ($puntos ? 6 + ($puntos['ganados'] > 0 ? 3.5 : 0) + ($puntos['canjeados'] > 0 ? 3.5 : 0) : 0)
             + ($comprobante->esDolares() ? 8 : 0) // en dólares: líneas "Tipo de moneda" y "Tipo de cambio"
@@ -375,7 +375,7 @@ class ComprobanteController extends Controller
         ])
             ->setOption('page-width', "{$ancho}mm")
             ->setOption('page-height', "{$alto}mm")
-            ->setOption('margin-top', '3')
+            ->setOption('margin-top', (string) $empresa->margenSuperiorTicket())
             ->setOption('margin-bottom', '3')
             ->setOption('margin-left', '4')
             ->setOption('margin-right', '4')

@@ -342,7 +342,7 @@ class PedidoService
         $datos = [
             'pedido' => $pedido,
             'empresa' => $empresa,
-            'logo' => $empresa->logoParaPdf(),
+            'logo' => $empresa->logoParaTicket(),
             'ancho' => $ancho,
             'adelantos' => $pedido->totalAdelantos(),
             'saldo' => $pedido->saldo(),
@@ -358,14 +358,14 @@ class PedidoService
             + $pedido->detalles->count() * ($ancho === 58 ? 6.5 : 5)
             + $pedido->adelantos->count() * 4
             + (filled($pedido->observaciones) ? 6 + ceil(mb_strlen($pedido->observaciones) / ($ancho === 58 ? 36 : 50)) * 4 : 0)
-            + ($datos['logo'] ? ($ancho === 58 ? 26 : 32) : 0)
+            + ($datos['logo'] ? $empresa->altoLogoTicket($ancho) + 2 : 0)
         );
         $alto = max($alto, $ancho + 5);
 
         return SnappyPdf::loadView('pdf.pedido-ticket', $datos)
             ->setOption('page-width', "{$ancho}mm")
             ->setOption('page-height', "{$alto}mm")
-            ->setOption('margin-top', '3')
+            ->setOption('margin-top', (string) $empresa->margenSuperiorTicket())
             ->setOption('margin-bottom', '3')
             ->setOption('margin-left', '4')
             ->setOption('margin-right', '4')

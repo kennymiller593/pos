@@ -247,7 +247,7 @@ class CotizacionService
         return [
             'cotizacion' => $cotizacion,
             'empresa' => $cotizacion->empresa,
-            'logo' => $cotizacion->empresa->logoParaPdf(),
+            'logo' => $cotizacion->empresa->logoParaTicket(),
             'ancho' => $ancho,
             'letras' => NumeroALetras::enMoneda((float) $cotizacion->total, $cotizacion->monedaCodigo()),
             'moneda' => $cotizacion->monedaCodigo(),
@@ -265,7 +265,7 @@ class CotizacionService
         return SnappyPdf::loadView('pdf.cotizacion-ticket', $datos)
             ->setOption('page-width', "{$ancho}mm")
             ->setOption('page-height', "{$alto}mm")
-            ->setOption('margin-top', '3')
+            ->setOption('margin-top', (string) $cotizacion->empresa->margenSuperiorTicket())
             ->setOption('margin-bottom', '3')
             ->setOption('margin-left', '4')
             ->setOption('margin-right', '4')
@@ -335,7 +335,7 @@ class CotizacionService
 
         // el conteo por renglones se calibró contra renders reales (wkhtmltopdf dibuja la letra más pequeña de lo
         // que dicen sus píxeles); el logo y la holgura para el corte van aparte, en milímetros reales
-        $alto = $alto * 0.66 + 16 + ($conLogo ? ($ancho === 58 ? 26 : 32) : 0);
+        $alto = $alto * 0.66 + 16 + ($conLogo ? $empresa->altoLogoTicket($ancho) + 2 : 0);
 
         // siempre más alto que ancho: una página más ancha que alta Chrome la imprime en horizontal
         return (int) max(ceil($alto), $ancho + 5);
