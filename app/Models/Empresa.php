@@ -221,7 +221,26 @@ class Empresa extends Model
         return $this->ticket_logo_negro ? ($ancho === 58 ? 18 : 22) : ($ancho === 58 ? 24 : 30);
     }
 
-    /** Margen superior del ticket (mm). */
+    /**
+     * Papel y márgenes del ticket en PDF. Con ticket_logo_negro y rollo de 80 mm la página mide los 72 mm que la
+     * ticketera imprime de verdad: el visor de PDF no reduce, y una página de 80 pierde los importes de la derecha.
+     *
+     * @return array<string, string>
+     */
+    public function papelTicketPdf(int $ancho): array
+    {
+        $angosto = $this->ticket_logo_negro && $ancho === 80;
+
+        return [
+            'page-width' => ($angosto ? 72 : $ancho).'mm',
+            'margin-top' => '3',
+            'margin-bottom' => '3',
+            'margin-left' => $angosto ? '1' : '4',
+            'margin-right' => $angosto ? '1' : '4',
+        ];
+    }
+
+    /** Margen superior (mm) del ticket en impresión directa. */
     public function margenSuperiorTicket(): int
     {
         return $this->ticket_logo_negro ? 1 : 3;

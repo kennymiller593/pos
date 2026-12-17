@@ -54,6 +54,8 @@ class TicketLogoNegroTest extends TestCase
         $this->assertFalse($empresa->ticket_logo_negro);
         $this->assertSame($empresa->logoParaPdf(), $empresa->logoParaTicket());
         $this->assertSame([30, 24, 3], [$empresa->altoLogoTicket(80), $empresa->altoLogoTicket(58), $empresa->margenSuperiorTicket()]);
+        $this->assertSame(['80mm', '3', '3', '4', '4'], array_values($empresa->papelTicketPdf(80)));
+        $this->assertSame('58mm', $empresa->papelTicketPdf(58)['page-width']);
     }
 
     public function test_activo_el_logo_sale_negro_y_recortado_y_el_de_los_a4_no_cambia(): void
@@ -112,6 +114,10 @@ class TicketLogoNegroTest extends TestCase
             ->assertSee($this->empresa->fresh()->logoParaTicket(), false)
             ->assertSee('max-height: 22mm', false)
             ->assertSee('margin: 1mm 4mm 3mm', false);
-        $this->get("/cotizaciones/{$cotizacion->id}/ticket")->assertOk();
+        // el PDF mide lo que la ticketera imprime de verdad (72 mm = 204 pt), no los 80 del rollo
+        $pdf = $this->get("/cotizaciones/{$cotizacion->id}/ticket")->assertOk()->getContent();
+        preg_match('/MediaBox\s*\[\s*0 0 (\d+)/', $pdf, $m);
+        $this->assertEqualsWithDelta(204, (int) ($m[1] ?? 0), 2);
+        $this->assertSame('72mm', $this->empresa->fresh()->papelTicketPdf(80)['page-width']);
     }
 }

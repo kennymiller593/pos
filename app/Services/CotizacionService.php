@@ -263,12 +263,8 @@ class CotizacionService
         $alto = $this->altoTicket($cotizacion, $ancho, (bool) $datos['logo'], (string) $datos['letras']);
 
         return SnappyPdf::loadView('pdf.cotizacion-ticket', $datos)
-            ->setOption('page-width', "{$ancho}mm")
+            ->setOptions($cotizacion->empresa->papelTicketPdf($ancho))
             ->setOption('page-height', "{$alto}mm")
-            ->setOption('margin-top', (string) $cotizacion->empresa->margenSuperiorTicket())
-            ->setOption('margin-bottom', '3')
-            ->setOption('margin-left', '4')
-            ->setOption('margin-right', '4')
             ->setOption('encoding', 'utf-8');
     }
 

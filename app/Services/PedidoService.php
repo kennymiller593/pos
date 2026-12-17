@@ -363,12 +363,8 @@ class PedidoService
         $alto = max($alto, $ancho + 5);
 
         return SnappyPdf::loadView('pdf.pedido-ticket', $datos)
-            ->setOption('page-width', "{$ancho}mm")
+            ->setOptions($empresa->papelTicketPdf($ancho))
             ->setOption('page-height', "{$alto}mm")
-            ->setOption('margin-top', (string) $empresa->margenSuperiorTicket())
-            ->setOption('margin-bottom', '3')
-            ->setOption('margin-left', '4')
-            ->setOption('margin-right', '4')
             ->setOption('encoding', 'utf-8')
             ->inline("{$pedido->codigo()}.pdf");
     }
