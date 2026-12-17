@@ -9,6 +9,7 @@ import { puedeEscanear } from '@/composables/escaner'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import SelectorBuscable from '@/Components/SelectorBuscable.vue'
 import { etiquetaDetraccion, gruposDetraccion } from '@/utils/detraccion'
+import { gananciaDePrecio, gananciaEnSoles, precioConGanancia } from '@/utils/ganancia'
 
 const props = defineProps({
     abierto: { type: Boolean, default: false },
@@ -71,11 +72,28 @@ const tieneStockInicial = (pres) => Number(pres.stock_inicial) > 0
 // lo que entra en unidades base: 2 cajas x12 = 24 unidades a S/ 2.50 c/u
 const stockBaseDe = (pres) => Math.round(Number(pres.stock_inicial) * factorDe(pres) * 1000) / 1000
 const costoBaseDe = (pres) => (Number(pres.precio_compra) / factorDe(pres)).toFixed(2)
-// lo que gana por cada una, para ver el margen al lado del precio de venta
-const gananciaDe = (pres) => {
-    if (pres.precio_compra === '' || pres.precio_venta === '') return null
-    return Math.round((Number(pres.precio_venta) - Number(pres.precio_compra)) * 100) / 100
+// ---- costo, ganancia (% sobre el costo) y precio de venta ----
+// manda lo último que se escribió: con un % puesto el precio sigue al costo; con un precio a mano, se recalcula el %
+const gananciaDe = (pres) => gananciaEnSoles(pres.precio_compra, pres.precio_venta)
+function recalcular(pres) {
+    if (pres.ganancia_manual) {
+        const precio = precioConGanancia(pres.precio_compra, pres.ganancia)
+        if (precio !== null) pres.precio_venta = precio
+    } else {
+        pres.ganancia = gananciaDePrecio(pres.precio_compra, pres.precio_venta) ?? ''
+    }
 }
+function cambiarGanancia(pres) {
+    pres.ganancia_manual = pres.ganancia !== ''
+    if (pres.ganancia_manual) recalcular(pres)
+}
+function cambiarPrecioVenta(pres) {
+    pres.ganancia_manual = false
+    recalcular(pres)
+}
+// al editar, el costo es el último conocido (solo lectura: se cambia con compras) y solo lo ve quien ve costos
+const muestraCosto = computed(() => !props.producto || puede('stock.costos'))
+const costoFijo = (pres) => pres.costo_unidad !== null
 const stockInicialTotal = computed(() =>
     stockInicialAplica.value
         ? Math.round(form.presentaciones.filter(tieneStockInicial).reduce((s, p) => s + stockBaseDe(p), 0) * 1000) / 1000
@@ -166,6 +184,9 @@ function presentacionNueva(esDefault = false) {
         es_default: esDefault,
         stock_inicial: '',
         precio_compra: '',
+        ganancia: '', // % sobre el costo: solo ayuda a poner el precio, no se guarda
+        ganancia_manual: false,
+        costo_unidad: null, // último costo por unidad base (solo al editar)
     }
 }
 
@@ -208,7 +229,10 @@ function cargar() {
               codigo_barras: x.codigo_barras ?? '',
               es_default: x.es_default,
               stock_inicial: '',
-              precio_compra: '',
+              precio_compra: !(Number(x.ultimo_costo) > 0) ? '' : Number(x.ultimo_costo),
+              ganancia: gananciaDePrecio(x.ultimo_costo, x.precio_venta) ?? '',
+              ganancia_manual: false,
+              costo_unidad: !(Number(x.ultimo_costo) > 0) ? null : Number(x.ultimo_costo) / (Number(x.factor_conversion) || 1),
           }))
         : [presentacionNueva(true)]
 }
@@ -271,6 +295,14 @@ watch(() => form.presentaciones.map((p) => p.unidad_codigo + '|' + form.unidad_b
     form.presentaciones.forEach((p) => { if (esSuelta(p)) p.factor_conversion = 1 })
 })
 
+// al corregir la equivalencia de una presentación con costo conocido, su costo de referencia la sigue
+function cambiarFactor(pres) {
+    if (!costoFijo(pres)) return
+    pres.precio_compra = Number((pres.costo_unidad * factorDe(pres)).toFixed(4))
+    pres.ganancia = gananciaDePrecio(pres.precio_compra, pres.precio_venta) ?? ''
+    pres.ganancia_manual = false
+}
+
 // como se verá en el POS y en el ticket (la presentación "Unidad" no se agrega al nombre)
 const comoSeVera = (pres) => {
     const producto = form.nombre.trim() || 'Nombre del producto'
@@ -308,7 +340,7 @@ function enviar() {
         marca_id: data.marca_id || null,
         stock_minimo: data.stock_minimo === '' ? null : data.stock_minimo,
         sucursal_id: stockInicialAplica.value && viendoTodas.value ? data.sucursal_id || null : null,
-        presentaciones: data.presentaciones.map(({ nombre_manual, ...p }) => ({
+        presentaciones: data.presentaciones.map(({ nombre_manual, ganancia, ganancia_manual, costo_unidad, ...p }) => ({
             ...p,
             nombre: nombreDe({ ...p, nombre_manual }),
             precio_mayorista: p.precio_mayorista === '' ? null : p.precio_mayorista,
@@ -559,7 +591,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 </div>
                                 <p v-else-if="form.errors[`presentaciones.${i}.nombre`]" :class="[claseError, 'mb-3']">{{ form.errors[`presentaciones.${i}.nombre`] }}</p>
 
-                                <div class="grid gap-3 sm:grid-cols-3">
+                                <div class="grid gap-3 sm:grid-cols-2">
                                     <div>
                                         <label :class="claseLabel">Se vende por *</label>
                                         <SelectorBuscable v-model="pres.unidad_codigo" :opciones="opcionesUnidad" :clase-input="claseInput" placeholder="Elige la unidad" />
@@ -577,6 +609,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                             <span class="shrink-0 text-xs text-neutral-500 dark:text-neutral-400">1 {{ nombreUnidad(pres.unidad_codigo).toLowerCase() }} =</span>
                                             <input
                                                 v-model="pres.factor_conversion"
+                                                @input="cambiarFactor(pres)"
                                                 type="number"
                                                 step="0.0001"
                                                 min="0"
@@ -589,39 +622,87 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                         </p>
                                         <p v-if="form.errors[`presentaciones.${i}.factor_conversion`]" :class="claseError">{{ form.errors[`presentaciones.${i}.factor_conversion`] }}</p>
                                     </div>
-                                    <div>
-                                        <label :class="claseLabel">Precio venta (S/) *</label>
-                                        <input
-                                            v-model="pres.precio_venta"
-                                            type="number"
-                                            step="0.01"
-                                            min="0"
-                                            :readonly="precioBloqueado(pres)"
-                                            :class="[claseInput, precioBloqueado(pres) && claseBloqueado]"
-                                        />
+                                </div>
+
+                                <!-- Costo → ganancia → precio de venta: se escribe el % o el precio y el otro se calcula -->
+                                <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3" :data-precios="i">
+                                    <div v-if="muestraCosto">
+                                        <label :class="claseLabel" :for="`precio_compra_${i}`">{{ costoFijo(pres) ? 'Último costo' : 'Precio compra' }}</label>
+                                        <div class="relative">
+                                            <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
+                                            <input
+                                                :id="`precio_compra_${i}`"
+                                                v-model="pres.precio_compra"
+                                                type="number"
+                                                inputmode="decimal"
+                                                step="any"
+                                                min="0"
+                                                :readonly="costoFijo(pres)"
+                                                :class="[claseInput, 'pl-9 tabular-nums', costoFijo(pres) && claseBloqueado]"
+                                                placeholder="Opcional"
+                                                :data-precio-compra="i"
+                                                @input="recalcular(pres)"
+                                            />
+                                        </div>
+                                        <p v-if="form.errors[`presentaciones.${i}.precio_compra`]" :class="claseError">{{ form.errors[`presentaciones.${i}.precio_compra`] }}</p>
+                                    </div>
+                                    <div v-if="muestraCosto">
+                                        <label :class="claseLabel" :for="`ganancia_${i}`">Ganancia</label>
+                                        <div class="relative">
+                                            <input
+                                                :id="`ganancia_${i}`"
+                                                v-model="pres.ganancia"
+                                                type="number"
+                                                inputmode="decimal"
+                                                step="any"
+                                                :readonly="precioBloqueado(pres)"
+                                                :class="[claseInput, 'pr-9 tabular-nums', precioBloqueado(pres) && claseBloqueado]"
+                                                placeholder="Ej. 25"
+                                                :data-ganancia-pct="i"
+                                                @input="cambiarGanancia(pres)"
+                                            />
+                                            <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-neutral-400">%</span>
+                                        </div>
+                                    </div>
+                                    <div :class="muestraCosto ? 'col-span-2 sm:col-span-1' : 'col-span-2'">
+                                        <label :class="claseLabel" :for="`precio_venta_${i}`">Precio venta *</label>
+                                        <div class="relative">
+                                            <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
+                                            <input
+                                                :id="`precio_venta_${i}`"
+                                                v-model="pres.precio_venta"
+                                                type="number"
+                                                inputmode="decimal"
+                                                step="0.01"
+                                                min="0"
+                                                :readonly="precioBloqueado(pres)"
+                                                :class="[claseInput, 'pl-9 font-semibold tabular-nums', precioBloqueado(pres) && claseBloqueado]"
+                                                placeholder="0.00"
+                                                :data-precio-venta="i"
+                                                @input="cambiarPrecioVenta(pres)"
+                                            />
+                                        </div>
                                         <p v-if="form.errors[`presentaciones.${i}.precio_venta`]" :class="claseError">{{ form.errors[`presentaciones.${i}.precio_venta`] }}</p>
                                     </div>
                                 </div>
+                                <p
+                                    v-if="muestraCosto && Number(pres.precio_compra) > 0 && gananciaDe(pres) !== null"
+                                    class="mt-1.5 text-xs"
+                                    :class="gananciaDe(pres) < 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'"
+                                    :data-ganancia="i"
+                                >
+                                    <template v-if="gananciaDe(pres) < 0">Vendes por debajo del costo: pierdes S/ {{ Math.abs(gananciaDe(pres)).toFixed(2) }} por {{ nombreDe(pres).toLowerCase() || 'unidad' }}.</template>
+                                    <template v-else>Ganas S/ {{ gananciaDe(pres).toFixed(2) }} por {{ nombreDe(pres).toLowerCase() || 'unidad' }}.</template>
+                                </p>
+                                <p v-else-if="muestraCosto && pres.ganancia_manual" class="mt-1.5 text-xs text-amber-700 dark:text-amber-400" :data-falta-costo="i">
+                                    Escribe el precio de compra para calcular el precio de venta.
+                                </p>
+                                <p v-else-if="muestraCosto && !precioBloqueado(pres)" class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                    Escribe cuánto quieres ganar y el precio de venta se calcula solo. También puedes poner el precio directo.
+                                </p>
 
-                                <!-- Stock inicial de esta presentación: solo al crear, al lado del precio de venta para ver el margen -->
+                                <!-- Stock inicial de esta presentación: solo al crear; entra con el precio de compra de arriba -->
                                 <div v-if="stockInicialAplica" class="mt-3 grid gap-3 rounded-lg bg-stone-50 p-3 sm:grid-cols-3 dark:bg-neutral-950/40" :data-stock-inicial="i">
-                                    <div>
-                                        <label :class="claseLabel">Precio compra (S/)</label>
-                                        <input
-                                            v-model="pres.precio_compra"
-                                            type="number"
-                                            step="0.01"
-                                            min="0"
-                                            :class="claseInput"
-                                            placeholder="Opcional"
-                                            :data-precio-compra="i"
-                                        />
-                                        <p v-if="gananciaDe(pres) !== null" class="mt-1 text-[11px]" :class="gananciaDe(pres) < 0 ? 'text-amber-700 dark:text-amber-400' : 'text-neutral-400 dark:text-neutral-500'" :data-ganancia="i">
-                                            <template v-if="gananciaDe(pres) < 0">Vendes por debajo del costo.</template>
-                                            <template v-else>Ganas S/ {{ gananciaDe(pres).toFixed(2) }} por {{ nombreDe(pres).toLowerCase() || 'unidad' }}.</template>
-                                        </p>
-                                        <p v-if="form.errors[`presentaciones.${i}.precio_compra`]" :class="claseError">{{ form.errors[`presentaciones.${i}.precio_compra`] }}</p>
-                                    </div>
                                     <div>
                                         <label :class="claseLabel">Stock inicial</label>
                                         <input
@@ -638,8 +719,8 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                         </p>
                                         <p v-if="form.errors[`presentaciones.${i}.stock_inicial`]" :class="claseError">{{ form.errors[`presentaciones.${i}.stock_inicial`] }}</p>
                                     </div>
-                                    <p class="self-center text-xs text-neutral-500 dark:text-neutral-400">
-                                        Si ya tienes de este producto, indícalo y entra al inventario con su costo al guardar.
+                                    <p class="self-center text-xs text-neutral-500 sm:col-span-2 dark:text-neutral-400">
+                                        Si ya tienes de este producto, indícalo y entra al inventario con su precio de compra al guardar.
                                     </p>
                                 </div>
 

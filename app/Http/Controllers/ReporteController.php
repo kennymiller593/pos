@@ -53,7 +53,7 @@ class ReporteController extends Controller
         ]],
         ['grupo' => 'Ganancias', 'reportes' => [
             ['valor' => 'utilidad', 'label' => 'Utilidad por período', 'descripcion' => 'Cuánto vendiste, cuánto te costó y cuánto ganaste por día, semana o mes.', 'agrupar' => true],
-            ['valor' => 'margen', 'label' => 'Margen por producto', 'descripcion' => 'Qué productos te dejan más ganancia.'],
+            ['valor' => 'margen', 'label' => 'Margen por producto', 'descripcion' => 'Qué productos te dejan más ganancia. El margen % es sobre el precio de venta.'],
         ]],
         ['grupo' => 'Clientes', 'reportes' => [
             ['valor' => 'clientes', 'label' => 'Los que más compran', 'descripcion' => 'Tus mejores clientes: cuántas veces compraron, cuánto y cuándo fue la última vez.'],

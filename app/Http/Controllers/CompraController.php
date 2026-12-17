@@ -6,7 +6,6 @@ use App\Exceptions\ErrorDeNegocio;
 use App\Models\AperturaCaja;
 use App\Models\Auditoria;
 use App\Models\Compra;
-use App\Models\CompraDetalle;
 use App\Models\CuentaPorPagar;
 use App\Models\Lote;
 use App\Models\MedioPago;
@@ -25,6 +24,7 @@ use App\Services\InventarioService;
 use App\Services\OrdenCompraService;
 use App\Services\SerieService;
 use App\Services\TipoCambioService;
+use App\Services\UltimoCostoService;
 use App\Services\VarianteService;
 use App\Support\Moneda;
 use Barryvdh\Snappy\Facades\SnappyPdf;
@@ -189,23 +189,8 @@ class CompraController extends Controller
         // variantes (tallas y colores): los modelos de esos productos, para comprar con la matriz de cantidades
         $modelos = VarianteService::modelosDe($request->user()->empresa, $productos);
 
-        // el último costo pagado por cada presentación (de la compra más reciente): sale de referencia al agregar el producto
-        $ultimoCosto = CompraDetalle::query()
-            ->join('compras', 'compras.id', '=', 'compra_detalles.compra_id')
-            ->where('compras.empresa_id', $empresaId)
-            ->where('compras.estado', 'registrada')
-            ->whereNotNull('compra_detalles.presentacion_id')
-            ->selectRaw('DISTINCT ON (compra_detalles.presentacion_id) compra_detalles.presentacion_id, compra_detalles.costo_unitario')
-            ->orderBy('compra_detalles.presentacion_id')->orderByDesc('compras.fecha')->orderByDesc('compras.creado_en')
-            ->toBase()->get()->pluck('costo_unitario', 'presentacion_id');
-
-        // sin compras (stock inicial, ajuste de entrada, migración): el costo de la última capa de inventario,
-        // por unidad base; se lleva a la presentación con su factor
-        $costoCapa = DB::table('capas_costo')
-            ->where('empresa_id', $empresaId)
-            ->selectRaw('DISTINCT ON (producto_id) producto_id, costo_unitario')
-            ->orderBy('producto_id')->orderByDesc('fecha_ingreso')->orderByDesc('id')
-            ->get()->pluck('costo_unitario', 'producto_id');
+        // el último costo conocido de cada presentación: sale de referencia al agregar el producto
+        $costos = app(UltimoCostoService::class)->cargar($empresaId);
 
         // lotes vigentes de cada producto ya registrados en cualquier sucursal (los más recientes primero):
         // la misma mercadería repartida entre tiendas trae el mismo lote, así no se escribe dos veces
@@ -245,11 +230,7 @@ class CompraController extends Controller
                     'factor_conversion' => (float) $pres->factor_conversion,
                     'es_default' => $pres->es_default,
                     'codigo_barras' => $pres->codigo_barras,
-                    'ultimo_costo' => match (true) {
-                        isset($ultimoCosto[$pres->id]) => (float) $ultimoCosto[$pres->id],
-                        isset($costoCapa[$p->id]) => round((float) $costoCapa[$p->id] * (float) $pres->factor_conversion, 2),
-                        default => null,
-                    },
+                    'ultimo_costo' => $costos->de($pres),
                 ]),
             ]),
             'tiposComprobante' => TipoComprobante::whereIn('codigo', ['01', '03', '00'])->orderBy('codigo')->get(['codigo', 'nombre']),

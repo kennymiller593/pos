@@ -7,6 +7,7 @@ import AppLayout from '@/Layouts/AppLayout.vue'
 import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
 import { etiquetaDetraccion, gruposDetraccion } from '@/utils/detraccion'
+import { gananciaDePrecio, gananciaEnSoles, precioConGanancia } from '@/utils/ganancia'
 
 const props = defineProps({
     // null al crear; al editar: { id, nombre, categoria_id, marca_id, atributos[{ nombre, valores[] }], omitidas[[valor, ...]],
@@ -64,6 +65,28 @@ function elegirDetraccion() {
     const tipo = props.catalogos.detracciones?.find((d) => d.codigo === form.detraccion_codigo)
     form.detraccion_porcentaje = tipo ? Number(tipo.porcentaje) : ''
     form.clearErrors('detraccion_codigo', 'detraccion_porcentaje')
+}
+
+// ganancia (% sobre el costo): con un % puesto el precio sigue al costo; con un precio a mano, se recalcula el %.
+// Solo ayuda a poner el precio: no se guarda
+const ganancia = ref('')
+const gananciaManual = ref(false)
+const gananciaSoles = computed(() => (Number(form.costo) > 0 ? gananciaEnSoles(form.costo, form.precio_base) : null))
+function recalcularPrecio() {
+    if (gananciaManual.value) {
+        const precio = precioConGanancia(form.costo, ganancia.value)
+        if (precio !== null) form.precio_base = precio
+    } else {
+        ganancia.value = gananciaDePrecio(form.costo, form.precio_base) ?? ''
+    }
+}
+function cambiarGanancia() {
+    gananciaManual.value = ganancia.value !== ''
+    if (gananciaManual.value) recalcularPrecio()
+}
+function cambiarPrecioBase() {
+    gananciaManual.value = false
+    recalcularPrecio()
 }
 
 const opcionesUnidad = computed(() => props.catalogos.unidades.map((u) => ({
@@ -432,24 +455,43 @@ const clasePrimario =
                             <p v-if="esRus" :class="claseAyuda">Nuevo RUS: se vende sin IGV (exonerado).</p>
                             <p v-if="form.errors.tipo_afectacion_codigo" :class="claseError">{{ form.errors.tipo_afectacion_codigo }}</p>
                         </div>
-                        <div>
-                            <label :class="claseLabel" for="precio_base">Precio de venta *</label>
-                            <div :class="[claseGrupo, 'px-3']">
-                                <span class="text-sm text-neutral-500">S/</span>
-                                <input id="precio_base" v-model="form.precio_base" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-precio-base />
+                        <!-- costo → ganancia → precio de venta: se escribe el % o el precio y el otro se calcula -->
+                        <div class="sm:col-span-2" data-precios-modelo>
+                            <div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
+                                <div>
+                                    <label :class="claseLabel" for="costo">Precio de compra</label>
+                                    <div :class="[claseGrupo, 'px-3', (faltaCosto || form.errors.costo) && '!border-red-400']">
+                                        <span class="text-sm text-neutral-500">S/</span>
+                                        <input id="costo" v-model="form.costo" type="number" inputmode="decimal" step="any" min="0" placeholder="Opcional" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-costo @input="recalcularPrecio" />
+                                    </div>
+                                    <p v-if="form.errors.costo" :class="claseError">{{ form.errors.costo }}</p>
+                                    <p v-else-if="faltaCosto" :class="claseError" data-falta-costo>Falta el costo: cargaste stock inicial.</p>
+                                </div>
+                                <div>
+                                    <label :class="claseLabel" for="ganancia">Ganancia</label>
+                                    <div :class="[claseGrupo, 'px-3']">
+                                        <input id="ganancia" v-model="ganancia" type="number" inputmode="decimal" step="any" placeholder="Ej. 25" :class="[claseNumeroGrupo, 'text-left']" data-ganancia-pct @input="cambiarGanancia" />
+                                        <span class="text-sm text-neutral-500">%</span>
+                                    </div>
+                                </div>
+                                <div class="col-span-2 sm:col-span-1">
+                                    <label :class="claseLabel" for="precio_base">Precio de venta *</label>
+                                    <div :class="[claseGrupo, 'px-3']">
+                                        <span class="text-sm text-neutral-500">S/</span>
+                                        <input id="precio_base" v-model="form.precio_base" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-precio-base @input="cambiarPrecioBase" />
+                                    </div>
+                                    <p v-if="form.errors.precio_base" :class="claseError">{{ form.errors.precio_base }}</p>
+                                </div>
                             </div>
-                            <p v-if="form.errors.precio_base" :class="claseError">{{ form.errors.precio_base }}</p>
-                            <p v-else :class="claseAyuda">{{ editando ? 'El que toman las variantes que agregues.' : 'El mismo para todas; en Variantes puedes cambiar el de alguna.' }}</p>
-                        </div>
-                        <div v-if="puedeStock">
-                            <label :class="claseLabel" for="costo">Costo de compra <span class="font-normal text-neutral-400">(si cargas stock)</span></label>
-                            <div :class="[claseGrupo, 'px-3', (faltaCosto || form.errors.costo) && '!border-red-400']">
-                                <span class="text-sm text-neutral-500">S/</span>
-                                <input id="costo" v-model="form.costo" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-costo />
-                            </div>
-                            <p v-if="form.errors.costo" :class="claseError">{{ form.errors.costo }}</p>
-                            <p v-else-if="faltaCosto" :class="claseError" data-falta-costo>Falta el costo: cargaste stock inicial.</p>
-                            <p v-else :class="claseAyuda">Lo que te costó cada unidad del stock inicial.</p>
+                            <p v-if="gananciaSoles !== null" class="mt-1.5 text-xs" :class="gananciaSoles < 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'" data-ganancia>
+                                <template v-if="gananciaSoles < 0">Vendes por debajo del costo: pierdes {{ soles(Math.abs(gananciaSoles)) }} por unidad.</template>
+                                <template v-else>Ganas {{ soles(gananciaSoles) }} por unidad.</template>
+                            </p>
+                            <p v-else-if="gananciaManual" class="mt-1.5 text-xs text-amber-700 dark:text-amber-400">Escribe el precio de compra para calcular el precio de venta.</p>
+                            <p :class="claseAyuda">
+                                {{ editando ? 'Es el precio que toman las variantes que agregues.' : 'El mismo precio para todas; en Variantes puedes cambiar el de alguna.' }}
+                                <template v-if="puedeStock">El stock inicial entra con este precio de compra.</template>
+                            </p>
                         </div>
                     </div>
 

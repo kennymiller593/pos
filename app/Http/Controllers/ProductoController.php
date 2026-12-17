@@ -15,6 +15,7 @@ use App\Models\TipoAfectacionIgv;
 use App\Models\UnidadMedida;
 use App\Services\ImagenProductoService;
 use App\Services\InventarioService;
+use App\Services\UltimoCostoService;
 use App\Support\Detracciones;
 use App\Support\ExportadorExcel;
 use Illuminate\Http\RedirectResponse;
@@ -40,6 +41,13 @@ class ProductoController extends Controller
         $conDetraccion = (bool) $request->user()->empresa->detraccion_activo;
         if (! $conDetraccion) {
             $productos->getCollection()->each->makeHidden(['detraccion_codigo', 'detraccion_porcentaje']);
+        }
+
+        // último costo de cada presentación, para ver la ganancia al editar (solo quien puede ver costos)
+        if ($request->user()->can('stock.costos') && $productos->isNotEmpty()) {
+            $costos = app(UltimoCostoService::class)->cargar($empresaId, $productos->getCollection()->modelKeys());
+            $productos->getCollection()->each(fn ($p) => $p->presentaciones
+                ->each(fn ($pres) => $pres->setAttribute('ultimo_costo', $costos->de($pres, 4))));
         }
 
         return Inertia::render('Productos/Index', [
