@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
 import {
     ArrowLeft,
@@ -8,6 +8,8 @@ import {
     CalendarClock,
     CalendarPlus,
     CreditCard,
+    FileText,
+    Pencil,
     Globe,
     LogIn,
     Package,
@@ -18,6 +20,8 @@ import {
     Store,
     Users,
     UserRound,
+    Wallet,
+    X,
 } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { useConfirmar } from '@/composables/confirmar'
@@ -26,6 +30,7 @@ const props = defineProps({
     empresa: { type: Object, required: true },
     suscripcion: { type: Object, default: () => ({ estado: 'sin_plan' }) },
     historial: { type: Array, default: () => [] },
+    pagos: { type: Array, default: () => [] },
     usuarios: { type: Array, default: () => [] },
     planes: { type: Array, default: () => [] },
     agentes: { type: Array, default: () => [] },
@@ -139,8 +144,19 @@ const planInicial = (() => {
     return props.planes.find((p) => p.codigo !== 'prueba')?.codigo ?? props.planes[0]?.codigo ?? ''
 })()
 
-const formPlan = useForm({ plan: planInicial, meses: 1, nota: '' })
+// hoy en la hora local (no en UTC): por la noche en Perú toISOString ya sería mañana
+function hoyIso() {
+    const d = new Date()
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+const MEDIOS = ['Yape', 'Plin', 'Transferencia', 'Depósito', 'Efectivo']
+
+const formPlan = useForm({ plan: planInicial, meses: 1, nota: '', monto: null, fecha_pago: hoyIso(), medio: '' })
 const formExtender = useForm({ dias: 7 })
+const formVencimiento = useForm({ fecha_fin: props.suscripcion?.fecha_fin ? String(props.suscripcion.fecha_fin).slice(0, 10) : '' })
+// tras guardar llegan props nuevos: el campo muestra la fecha vigente
+watch(() => props.suscripcion?.fecha_fin, (f) => { formVencimiento.fecha_fin = f ? String(f).slice(0, 10) : '' })
 const formActivo = useForm({})
 const formTienda = useForm({})
 const formDominio = useForm({})
@@ -176,15 +192,52 @@ async function alternarTienda() {
 
 const planElegido = computed(() => props.planes.find((p) => p.codigo === formPlan.plan) ?? null)
 const totalPlan = computed(() => Number(planElegido.value?.precio_mensual ?? 0) * Number(formPlan.meses || 0))
+// el monto cobrado se propone con el precio del plan × meses; si se escribe otro (descuento), se respeta
+const montoEditado = ref(false)
+watch(totalPlan, (t) => { if (!montoEditado.value) formPlan.monto = t }, { immediate: true })
+function editarMonto(v) {
+    montoEditado.value = true
+    formPlan.monto = v === '' ? null : Number(v)
+}
 
 function activarPlan() {
     formPlan
-        .transform((d) => ({ ...d, nota: d.nota?.trim() || null }))
+        .transform((d) => ({ ...d, nota: d.nota?.trim() || null, medio: d.medio?.trim() || null }))
         .post(`/admin/empresas/${props.empresa.id}/plan`, {
             preserveScroll: true,
-            onSuccess: () => formPlan.reset('nota'),
+            onSuccess: () => {
+                formPlan.reset('nota', 'medio')
+                formPlan.fecha_pago = hoyIso()
+                montoEditado.value = false
+                formPlan.monto = totalPlan.value
+            },
         })
 }
+
+function cambiarVencimiento() {
+    formVencimiento.post(`/admin/empresas/${props.empresa.id}/vencimiento`, { preserveScroll: true })
+}
+
+// ---- pagos ----
+const pagoEditar = ref(null)
+const formPago = useForm({ monto: 0, fecha_pago: '', medio: '', nota: '' })
+function abrirPago(p) {
+    pagoEditar.value = p
+    formPago.clearErrors()
+    formPago.monto = p.monto
+    formPago.fecha_pago = p.fecha_pago
+    formPago.medio = p.medio ?? ''
+    formPago.nota = p.nota ?? ''
+}
+function guardarPago() {
+    formPago
+        .transform((d) => ({ ...d, medio: d.medio?.trim() || null, nota: d.nota?.trim() || null }))
+        .put(`/admin/empresas/${props.empresa.id}/pagos/${pagoEditar.value.id}`, {
+            preserveScroll: true,
+            onSuccess: () => (pagoEditar.value = null),
+        })
+}
+const reciboUrl = (p) => `/admin/empresas/${props.empresa.id}/pagos/${p.id}/recibo`
 
 function extender() {
     formExtender.post(`/admin/empresas/${props.empresa.id}/extender`, { preserveScroll: true })
@@ -346,6 +399,29 @@ const claseBoton =
                         </div>
                     </form>
 
+                    <!-- Cambiar vencimiento -->
+                    <form :class="claseTarjeta" data-cambiar-vencimiento @submit.prevent="cambiarVencimiento">
+                        <h3 class="flex items-center gap-2 font-semibold tracking-tight">
+                            <CalendarClock class="size-4 text-emerald-600 dark:text-emerald-400" />
+                            Cambiar vencimiento
+                        </h3>
+                        <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">Pon el día exacto en que vence, p. ej. para que pague siempre el mismo día del mes.</p>
+                        <div class="mt-3 flex items-start gap-2">
+                            <div class="flex-1">
+                                <label class="sr-only" for="a_vence">Nueva fecha de vencimiento</label>
+                                <input id="a_vence" v-model="formVencimiento.fecha_fin" type="date" :class="claseInput" />
+                                <p v-if="formVencimiento.errors.fecha_fin" :class="claseError">{{ formVencimiento.errors.fecha_fin }}</p>
+                            </div>
+                            <button
+                                type="submit"
+                                :disabled="formVencimiento.processing || !formVencimiento.fecha_fin || formVencimiento.fecha_fin === String(suscripcion?.fecha_fin ?? '').slice(0, 10)"
+                                :class="claseBoton"
+                            >
+                                {{ formVencimiento.processing ? 'Guardando...' : 'Guardar' }}
+                            </button>
+                        </div>
+                    </form>
+
                     <!-- Activar / desactivar -->
                     <section :class="claseTarjeta">
                         <h3 class="flex items-center gap-2 font-semibold tracking-tight">
@@ -392,6 +468,36 @@ const claseBoton =
                                 <input id="a_meses" v-model.number="formPlan.meses" type="number" min="1" max="36" :class="claseInput" />
                                 <p v-if="formPlan.errors.meses" :class="claseError">{{ formPlan.errors.meses }}</p>
                             </div>
+                            <div class="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label :class="claseLabel" for="a_monto">Monto cobrado</label>
+                                    <div class="relative">
+                                        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
+                                        <input
+                                            id="a_monto"
+                                            :value="formPlan.monto"
+                                            type="number"
+                                            min="0"
+                                            step="0.01"
+                                            inputmode="decimal"
+                                            :class="[claseInput, 'pl-9 tabular-nums']"
+                                            @input="editarMonto($event.target.value)"
+                                        />
+                                    </div>
+                                    <p v-if="formPlan.errors.monto" :class="claseError">{{ formPlan.errors.monto }}</p>
+                                </div>
+                                <div>
+                                    <label :class="claseLabel" for="a_fecha_pago">Fecha de pago</label>
+                                    <input id="a_fecha_pago" v-model="formPlan.fecha_pago" type="date" :max="hoyIso()" :class="claseInput" />
+                                    <p v-if="formPlan.errors.fecha_pago" :class="claseError">{{ formPlan.errors.fecha_pago }}</p>
+                                </div>
+                            </div>
+                            <div>
+                                <label :class="claseLabel" for="a_medio">Medio de pago <span class="font-normal text-neutral-400">(opcional)</span></label>
+                                <input id="a_medio" v-model="formPlan.medio" type="text" maxlength="40" list="medios-pago" placeholder="Yape, transferencia..." :class="claseInput" />
+                                <datalist id="medios-pago"><option v-for="m in MEDIOS" :key="m" :value="m" /></datalist>
+                                <p v-if="formPlan.errors.medio" :class="claseError">{{ formPlan.errors.medio }}</p>
+                            </div>
                             <div>
                                 <label :class="claseLabel" for="a_nota">Nota <span class="font-normal text-neutral-400">(opcional)</span></label>
                                 <input id="a_nota" v-model="formPlan.nota" type="text" maxlength="255" placeholder="Ej. Yape 24/09, op. 123456" :class="claseInput" />
@@ -400,7 +506,7 @@ const claseBoton =
                         </div>
                         <div class="mt-4 flex items-center justify-between gap-3">
                             <p v-if="planElegido" class="text-sm text-neutral-500 dark:text-neutral-400">
-                                Total: <span class="font-semibold text-neutral-900 tabular-nums dark:text-neutral-100">{{ soles(totalPlan) }}</span>
+                                Precio: <span class="font-semibold text-neutral-900 tabular-nums dark:text-neutral-100">{{ soles(totalPlan) }}</span>
                             </p>
                             <button type="submit" :disabled="formPlan.processing || !formPlan.plan" :class="[claseBoton, 'ml-auto']">
                                 {{ formPlan.processing ? 'Guardando...' : 'Activar plan' }}
@@ -579,6 +685,74 @@ const claseBoton =
                 </div>
             </section>
 
+            <!-- Pagos -->
+            <section class="overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-900" data-pagos>
+                <h3 class="flex items-center gap-2 border-b border-stone-200 px-5 py-4 font-semibold tracking-tight dark:border-neutral-800">
+                    <Wallet class="size-4 text-emerald-600 dark:text-emerald-400" />
+                    Pagos <span class="font-normal text-neutral-400">({{ pagos.length }})</span>
+                </h3>
+                <div class="@container relative overflow-x-auto">
+                    <table class="w-full text-left text-sm">
+                        <thead class="border-b border-stone-200 text-xs text-neutral-400 uppercase dark:border-neutral-800 dark:text-neutral-500">
+                            <tr>
+                                <th class="px-4 py-3.5 font-semibold tracking-wider">Recibo</th>
+                                <th class="px-4 py-3.5 font-semibold tracking-wider">Fecha de pago</th>
+                                <th class="px-4 py-3.5 font-semibold tracking-wider">Plan</th>
+                                <th class="px-4 py-3.5 font-semibold tracking-wider">Periodo</th>
+                                <th class="px-4 py-3.5 font-semibold tracking-wider">Medio</th>
+                                <th class="px-4 py-3.5 text-right font-semibold tracking-wider">Monto</th>
+                                <th class="px-4 py-3.5"><span class="sr-only">Acciones</span></th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-stone-100 dark:divide-neutral-800">
+                            <tr v-if="!pagos.length">
+                                <td colspan="7" class="px-4 py-10 text-center text-neutral-500 dark:text-neutral-400">
+                                    <div class="sticky left-4 max-w-[calc(100cqw-2rem)]">Sin pagos registrados.</div>
+                                </td>
+                            </tr>
+                            <tr v-for="p in pagos" :key="p.id" :data-pago="p.numero">
+                                <td class="px-4 py-3 font-mono text-xs font-semibold whitespace-nowrap">N.° {{ p.numero }}</td>
+                                <td class="px-4 py-3 whitespace-nowrap">{{ fechaCorta(p.fecha_pago) }}</td>
+                                <td class="px-4 py-3">
+                                    <span class="font-medium">{{ p.plan ?? '—' }}</span>
+                                    <p class="text-xs text-neutral-500 dark:text-neutral-400">{{ p.meses === 1 ? '1 mes' : `${p.meses} meses` }}</p>
+                                </td>
+                                <td class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ fechaCorta(p.periodo_desde) }} – {{ fechaCorta(p.periodo_hasta) }}</td>
+                                <td class="px-4 py-3 text-neutral-600 dark:text-neutral-300">
+                                    {{ p.medio || '—' }}
+                                    <p v-if="p.historial" class="text-xs text-amber-600 dark:text-amber-400" title="Copiado del historial con el precio actual del plan: revisa el monto">Del historial</p>
+                                </td>
+                                <td class="px-4 py-3 text-right font-semibold whitespace-nowrap tabular-nums">S/ {{ Number(p.monto).toFixed(2) }}</td>
+                                <td class="px-4 py-3">
+                                    <div class="flex justify-end gap-1.5">
+                                        <a
+                                            :href="reciboUrl(p)"
+                                            target="_blank"
+                                            rel="noopener"
+                                            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 text-xs font-semibold whitespace-nowrap text-neutral-700 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                                            title="Recibo en PDF"
+                                            data-recibo-pdf
+                                        >
+                                            <FileText class="size-3.5" />
+                                            PDF
+                                        </a>
+                                        <button
+                                            type="button"
+                                            class="inline-flex size-8 items-center justify-center rounded-lg border border-stone-200 text-neutral-600 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                            title="Corregir el pago"
+                                            data-editar-pago
+                                            @click="abrirPago(p)"
+                                        >
+                                            <Pencil class="size-3.5" />
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
             <!-- Usuarios -->
             <section class="overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
                 <h3 class="border-b border-stone-200 px-5 py-4 font-semibold tracking-tight dark:border-neutral-800">
@@ -634,5 +808,70 @@ const claseBoton =
                 </div>
             </section>
         </div>
+
+        <!-- Corregir un pago -->
+        <Teleport to="body">
+            <div v-if="pagoEditar" class="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4">
+                <div class="fixed inset-0 bg-neutral-950/60" @click="pagoEditar = null" />
+                <form
+                    class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    data-modal-pago
+                    @submit.prevent="guardarPago"
+                >
+                    <div class="mb-4 flex items-center justify-between">
+                        <h3 class="font-semibold tracking-tight">Pago N.° {{ pagoEditar.numero }}</h3>
+                        <button
+                            type="button"
+                            class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                            @click="pagoEditar = null"
+                        >
+                            <X class="size-5" />
+                        </button>
+                    </div>
+                    <p class="mb-4 text-sm text-neutral-500 dark:text-neutral-400">
+                        {{ pagoEditar.plan }} · {{ fechaCorta(pagoEditar.periodo_desde) }} – {{ fechaCorta(pagoEditar.periodo_hasta) }}
+                    </p>
+                    <div class="space-y-3">
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label :class="claseLabel" for="p_monto">Monto</label>
+                                <div class="relative">
+                                    <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
+                                    <input id="p_monto" v-model.number="formPago.monto" type="number" min="0" step="0.01" inputmode="decimal" :class="[claseInput, 'pl-9 tabular-nums']" />
+                                </div>
+                                <p v-if="formPago.errors.monto" :class="claseError">{{ formPago.errors.monto }}</p>
+                            </div>
+                            <div>
+                                <label :class="claseLabel" for="p_fecha">Fecha de pago</label>
+                                <input id="p_fecha" v-model="formPago.fecha_pago" type="date" :max="hoyIso()" :class="claseInput" />
+                                <p v-if="formPago.errors.fecha_pago" :class="claseError">{{ formPago.errors.fecha_pago }}</p>
+                            </div>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="p_medio">Medio de pago <span class="font-normal text-neutral-400">(opcional)</span></label>
+                            <input id="p_medio" v-model="formPago.medio" type="text" maxlength="40" list="medios-pago" :class="claseInput" />
+                            <p v-if="formPago.errors.medio" :class="claseError">{{ formPago.errors.medio }}</p>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="p_nota">Nota <span class="font-normal text-neutral-400">(opcional)</span></label>
+                            <input id="p_nota" v-model="formPago.nota" type="text" maxlength="250" placeholder="Ej. op. 123456" :class="claseInput" />
+                            <p v-if="formPago.errors.nota" :class="claseError">{{ formPago.errors.nota }}</p>
+                        </div>
+                    </div>
+                    <div class="mt-5 flex justify-end gap-2">
+                        <button
+                            type="button"
+                            class="inline-flex h-10 items-center rounded-xl border border-stone-300 px-4 text-sm font-semibold hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                            @click="pagoEditar = null"
+                        >
+                            Cancelar
+                        </button>
+                        <button type="submit" :disabled="formPago.processing" :class="claseBoton">
+                            {{ formPago.processing ? 'Guardando...' : 'Guardar' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </Teleport>
     </AppLayout>
 </template>

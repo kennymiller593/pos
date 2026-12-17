@@ -192,6 +192,7 @@ Route::middleware('auth')->group(function () {
 
     // accesible aunque la suscripcion haya vencido (ver SuscripcionVigente)
     Route::get('/suscripcion', [SuscripcionController::class, 'index'])->name('suscripcion.index');
+    Route::get('/suscripcion/pagos/{pago}/recibo', [SuscripcionController::class, 'recibo'])->whereUuid('pago')->name('suscripcion.recibo');
 
     // ---- panel de la plataforma (superadmin) ----
     Route::prefix('admin')->name('admin.')->middleware(Superadmin::class)->group(function () {
@@ -200,6 +201,9 @@ Route::middleware('auth')->group(function () {
         Route::get('/empresas/{empresa}', [AdminEmpresaController::class, 'show'])->name('empresas.show');
         Route::post('/empresas/{empresa}/plan', [AdminEmpresaController::class, 'activarPlan'])->name('empresas.plan');
         Route::post('/empresas/{empresa}/extender', [AdminEmpresaController::class, 'extender'])->name('empresas.extender');
+        Route::post('/empresas/{empresa}/vencimiento', [AdminEmpresaController::class, 'cambiarVencimiento'])->name('empresas.vencimiento');
+        Route::put('/empresas/{empresa}/pagos/{pago}', [AdminEmpresaController::class, 'actualizarPago'])->whereUuid('pago')->name('empresas.pagos.actualizar');
+        Route::get('/empresas/{empresa}/pagos/{pago}/recibo', [AdminEmpresaController::class, 'reciboPago'])->whereUuid('pago')->name('empresas.pagos.recibo');
         Route::post('/empresas/{empresa}/activo', [AdminEmpresaController::class, 'alternarActivo'])->name('empresas.activo');
         Route::post('/empresas/{empresa}/tienda', [AdminEmpresaController::class, 'alternarTienda'])->name('empresas.tienda');
         Route::post('/empresas/{empresa}/dominio', [AdminEmpresaController::class, 'alternarDominio'])->name('empresas.dominio');

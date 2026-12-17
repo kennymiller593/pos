@@ -5,12 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\Comprobante;
 use App\Models\Plan;
 use App\Models\Sucursal;
-use App\Models\Suscripcion;
+use App\Models\SuscripcionPago;
 use App\Models\Usuario;
 use App\Services\SuscripcionService;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 class SuscripcionController extends Controller
 {
@@ -42,17 +43,21 @@ class SuscripcionController extends Controller
                 ->where('codigo', '!=', 'prueba')
                 ->orderBy('orden')
                 ->get(['id', 'codigo', 'nombre', 'descripcion', 'precio_mensual', 'max_sucursales', 'max_usuarios', 'max_comprobantes_mes']),
-            'historial' => Suscripcion::query()
-                ->where('empresa_id', $empresa->id)
-                ->with('plan:id,nombre')
-                ->orderByDesc('fecha_fin')
-                ->limit(12)
-                ->get(['id', 'plan_id', 'fecha_inicio', 'fecha_fin', 'estado', 'es_prueba', 'nota']),
+            // el origen (copiado del historial) es interno de la plataforma: el cliente ve lo mismo que dice su recibo
+            'pagos' => array_map(fn (array $p) => array_diff_key($p, array_flip(['historial'])), $this->suscripciones->pagosDe($empresa)),
             'contacto' => [
                 'whatsapp' => config('app.soporte_whatsapp'),
                 'email' => config('app.soporte_email'),
             ],
             'empresa' => ['ruc' => $empresa->ruc, 'razon_social' => $empresa->razon_social],
         ]);
+    }
+
+    /** Recibo en PDF de un pago de la propia empresa. */
+    public function recibo(Request $request, SuscripcionPago $pago): SymfonyResponse
+    {
+        abort_unless($pago->empresa_id === $request->user()->empresa_id, 404);
+
+        return $this->suscripciones->reciboPdf($pago)->inline("recibo-{$pago->codigo()}.pdf");
     }
 }

@@ -9,8 +9,13 @@ use App\Models\Plan;
 use App\Models\PlataformaAjuste;
 use App\Models\Sucursal;
 use App\Models\Suscripcion;
+use App\Models\SuscripcionPago;
 use App\Models\Usuario;
 use Carbon\CarbonInterface;
+use App\Support\NumeroALetras;
+use Barryvdh\Snappy\Facades\SnappyPdf;
+use Barryvdh\Snappy\PdfWrapper;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Estado y límites de la suscripción de cada empresa. Sin pasarela de pago
@@ -97,34 +102,145 @@ class SuscripcionService
      * fecha de fin; cambiar de plan (o salir de la prueba) cierra la anterior
      * y abre una nueva desde hoy.
      */
-    public function activar(Empresa $empresa, Plan $plan, int $meses = 1, ?string $nota = null): Suscripcion
+    public function activar(Empresa $empresa, Plan $plan, int $meses = 1, ?string $nota = null, ?array $pago = null): Suscripcion
     {
-        $vigente = $this->vigente($empresa);
+        return DB::transaction(function () use ($empresa, $plan, $meses, $nota, $pago) {
+            $vigente = $this->vigente($empresa);
 
-        if ($vigente && ! $vigente->es_prueba && $vigente->plan_id === $plan->id && $vigente->fecha_fin->isFuture()) {
-            $vigente->update([
-                'fecha_fin' => $vigente->fecha_fin->copy()->addMonthsNoOverflow($meses)->toDateString(),
-                'nota' => trim(implode(' | ', array_filter([$vigente->nota, $nota]))) ?: null,
+            if ($vigente && ! $vigente->es_prueba && $vigente->plan_id === $plan->id && $vigente->fecha_fin->isFuture()) {
+                $desde = $vigente->fecha_fin->toDateString();
+                $vigente->update([
+                    'fecha_fin' => $vigente->fecha_fin->copy()->addMonthsNoOverflow($meses)->toDateString(),
+                    'nota' => trim(implode(' | ', array_filter([$vigente->nota, $nota]))) ?: null,
+                ]);
+                $suscripcion = $vigente->fresh('plan');
+            } else {
+                // la prueba (u otro plan) deja de regir en cuanto entra el nuevo
+                Suscripcion::query()
+                    ->where('empresa_id', $empresa->id)
+                    ->where('estado', 'activa')
+                    ->update(['estado' => 'vencida']);
+
+                $desde = now()->toDateString();
+                $suscripcion = Suscripcion::create([
+                    'empresa_id' => $empresa->id,
+                    'plan_id' => $plan->id,
+                    'fecha_inicio' => $desde,
+                    'fecha_fin' => now()->addMonthsNoOverflow($meses)->toDateString(),
+                    'estado' => 'activa',
+                    'es_prueba' => false,
+                    'nota' => $nota,
+                ]);
+            }
+
+            // el pago queda registrado con el periodo que cubre: de él sale el recibo en PDF
+            if ($pago !== null) {
+                SuscripcionPago::create([
+                    'empresa_id' => $empresa->id,
+                    'suscripcion_id' => $suscripcion->id,
+                    'plan_id' => $plan->id,
+                    'meses' => $meses,
+                    'monto' => round((float) ($pago['monto'] ?? ((float) $plan->precio_mensual * $meses)), 2),
+                    'fecha_pago' => $pago['fecha_pago'] ?? now()->toDateString(),
+                    'medio' => $pago['medio'] ?? null,
+                    'nota' => $nota,
+                    'periodo_desde' => $desde,
+                    'periodo_hasta' => $suscripcion->fecha_fin->toDateString(),
+                    'usuario_id' => $pago['usuario_id'] ?? null,
+                    'origen' => 'registro',
+                ]);
+            }
+
+            return $suscripcion;
+        });
+    }
+
+    /**
+     * Cambia la fecha de vencimiento de la suscripción vigente (o de la última, si ya venció), p. ej. para que el
+     * cliente pague siempre el mismo día del mes. El último pago que terminaba en la fecha anterior pasa a cubrir
+     * hasta la nueva, así su recibo dice el periodo real.
+     */
+    public function cambiarVencimiento(Empresa $empresa, string $fecha): array
+    {
+        return DB::transaction(function () use ($empresa, $fecha) {
+            $suscripcion = $this->vigente($empresa) ?? $this->ultima($empresa);
+
+            if (! $suscripcion) {
+                throw new ErrorDeNegocio('La empresa no tiene ninguna suscripción.');
+            }
+
+            $nueva = \Carbon\Carbon::parse($fecha)->startOfDay();
+
+            if ($nueva->lte($suscripcion->fecha_inicio)) {
+                throw new ErrorDeNegocio('La fecha de vencimiento debe ser posterior al inicio de la suscripción ('.$suscripcion->fecha_inicio->format('d/m/Y').').');
+            }
+
+            $anterior = $suscripcion->fecha_fin->toDateString();
+
+            // si vuelve a quedar vigente, se reactiva; solo puede haber una activa por empresa
+            if ($suscripcion->estado !== 'activa' && $nueva->gte(now()->startOfDay())) {
+                Suscripcion::query()->where('empresa_id', $empresa->id)->where('estado', 'activa')
+                    ->whereKeyNot($suscripcion->id)->update(['estado' => 'vencida']);
+            }
+
+            $suscripcion->update([
+                'fecha_fin' => $nueva->toDateString(),
+                'estado' => $nueva->gte(now()->startOfDay()) ? 'activa' : $suscripcion->estado,
             ]);
 
-            return $vigente->fresh('plan');
-        }
+            SuscripcionPago::query()
+                ->where('suscripcion_id', $suscripcion->id)
+                ->whereDate('periodo_hasta', $anterior)
+                ->whereDate('periodo_desde', '<', $nueva->toDateString())
+                ->update(['periodo_hasta' => $nueva->toDateString(), 'actualizado_en' => now()]);
 
-        // la prueba (u otro plan) deja de regir en cuanto entra el nuevo
-        Suscripcion::query()
+            return ['suscripcion' => $suscripcion->fresh('plan'), 'anterior' => $anterior];
+        });
+    }
+
+    /** Recibo en PDF de un pago (lo bajan el superadmin y la propia empresa). */
+    public function reciboPdf(SuscripcionPago $pago): PdfWrapper
+    {
+        $pago->loadMissing(['plan:id,nombre', 'empresa']);
+
+        $emisor = PlataformaAjuste::valor('recibo_emisor');
+        $emisor = (is_array($emisor) ? $emisor : []) + ['marca' => config('app.name', 'InkaPos')];
+
+        return SnappyPdf::loadView('pdf.recibo-suscripcion', [
+            'pago' => $pago,
+            'empresa' => $pago->empresa,
+            'emisor' => $emisor,
+            'letras' => NumeroALetras::enMoneda((float) $pago->monto, 'PEN'),
+        ])
+            ->setOption('page-size', 'A4')
+            ->setOption('margin-top', '14')
+            ->setOption('margin-bottom', '14')
+            ->setOption('margin-left', '16')
+            ->setOption('margin-right', '16')
+            ->setOption('encoding', 'utf-8');
+    }
+
+    /** Pagos de la empresa para las listas, del más reciente al más antiguo. */
+    public function pagosDe(Empresa $empresa): array
+    {
+        return SuscripcionPago::query()
             ->where('empresa_id', $empresa->id)
-            ->where('estado', 'activa')
-            ->update(['estado' => 'vencida']);
-
-        return Suscripcion::create([
-            'empresa_id' => $empresa->id,
-            'plan_id' => $plan->id,
-            'fecha_inicio' => now()->toDateString(),
-            'fecha_fin' => now()->addMonthsNoOverflow($meses)->toDateString(),
-            'estado' => 'activa',
-            'es_prueba' => false,
-            'nota' => $nota,
-        ]);
+            ->with('plan:id,nombre')
+            ->orderByDesc('fecha_pago')->orderByDesc('numero')
+            ->get()
+            ->map(fn (SuscripcionPago $p) => [
+                'id' => $p->id,
+                'numero' => $p->codigo(),
+                'plan' => $p->plan?->nombre,
+                'meses' => $p->meses,
+                'monto' => (float) $p->monto,
+                'fecha_pago' => $p->fecha_pago->toDateString(),
+                'medio' => $p->medio,
+                'nota' => $p->nota,
+                'periodo_desde' => $p->periodo_desde->toDateString(),
+                'periodo_hasta' => $p->periodo_hasta->toDateString(),
+                'historial' => $p->origen === 'historial',
+            ])->all();
     }
 
     /** Resumen para el frontend (banner y pantalla de suscripción). */

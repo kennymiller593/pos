@@ -12,20 +12,16 @@ ALTER TABLE suscripciones ADD COLUMN IF NOT EXISTS creado_en TIMESTAMPTZ NOT NUL
 ALTER TABLE suscripciones ADD COLUMN IF NOT EXISTS nota VARCHAR(250);
 CREATE INDEX IF NOT EXISTS idx_suscripciones_empresa_fin ON suscripciones (empresa_id, fecha_fin DESC);
 
--- Catálogo de planes (max_* NULL = sin límite). Los precios se ajustan desde aquí.
+-- Catálogo inicial de planes (max_* NULL = sin límite). Solo se crean si no existen: desde que hay Superadmin →
+-- Planes, los nombres, precios y límites se editan ahí. Este archivo se vuelve a correr en cada despliegue y antes
+-- reescribía nombre, descripción, límites y orden, deshaciendo lo editado en el panel.
 INSERT INTO planes (codigo, nombre, descripcion, precio_mensual, max_sucursales, max_usuarios, max_comprobantes_mes, orden)
 VALUES
     ('prueba',       'Prueba gratuita', '14 días con todo habilitado para conocer el sistema',           0,   2,  5,   300,  0),
     ('emprendedor',  'Emprendedor',     'Para una tienda con hasta 3 usuarios',                         49,   1,  3,   500,  1),
     ('negocio',      'Negocio',         'Hasta 3 sucursales y 10 usuarios, comprobantes ilimitados',    99,   3, 10,  NULL,  2),
     ('empresa',      'Empresa',         'Hasta 10 sucursales y 30 usuarios, comprobantes ilimitados',  199,  10, 30,  NULL,  3)
-ON CONFLICT (codigo) DO UPDATE SET
-    nombre = EXCLUDED.nombre,
-    descripcion = EXCLUDED.descripcion,
-    max_sucursales = EXCLUDED.max_sucursales,
-    max_usuarios = EXCLUDED.max_usuarios,
-    max_comprobantes_mes = EXCLUDED.max_comprobantes_mes,
-    orden = EXCLUDED.orden;
+ON CONFLICT (codigo) DO NOTHING;
 
 -- Empresas existentes sin suscripción: reciben 30 días de prueba para no quedar bloqueadas al desplegar
 INSERT INTO suscripciones (empresa_id, plan_id, fecha_inicio, fecha_fin, estado, es_prueba, nota)

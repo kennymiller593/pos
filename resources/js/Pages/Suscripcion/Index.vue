@@ -1,14 +1,14 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
-import { CheckCircle2, CreditCard, LifeBuoy, Mail, MessageCircle, Receipt, Store, TriangleAlert, Users } from '@lucide/vue'
+import { CheckCircle2, CreditCard, FileText, LifeBuoy, Mail, MessageCircle, Receipt, Store, TriangleAlert, Users, Wallet } from '@lucide/vue'
 
 const props = defineProps({
     suscripcion: { type: Object, required: true },
     uso: { type: Object, default: () => ({ usuarios: 0, sucursales: 0, comprobantes_mes: 0 }) },
     limites: { type: Object, default: null },
     planes: { type: Array, default: () => [] },
-    historial: { type: Array, default: () => [] },
+    pagos: { type: Array, default: () => [] },
     contacto: { type: Object, default: () => ({ whatsapp: null, email: null }) },
     empresa: { type: Object, default: () => ({ ruc: '', razon_social: '' }) },
 })
@@ -102,14 +102,25 @@ const canal = computed(() => {
     return null
 })
 
-// ---- historial ----
-const ESTADOS_HISTORIAL = {
-    activa: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
-    en_gracia: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
-    vencida: 'bg-stone-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400',
-    cancelada: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300',
+// ---- pestañas: planes / historial de pagos (?pestana=pagos abre la segunda) ----
+const PESTANAS = [
+    { clave: 'planes', texto: 'Planes', icon: CreditCard },
+    { clave: 'pagos', texto: 'Historial de pagos', icon: Wallet },
+]
+const pestana = ref(new URLSearchParams(window.location.search).get('pestana') === 'pagos' ? 'pagos' : 'planes')
+function elegirPestana(clave) {
+    pestana.value = clave
+    const url = new URL(window.location.href)
+    if (clave === 'pagos') url.searchParams.set('pestana', 'pagos')
+    else url.searchParams.delete('pestana')
+    window.history.replaceState(window.history.state, '', url)
 }
-const etiquetaEstado = (e) => (ESTADOS[e]?.texto ?? (e ? e.charAt(0).toUpperCase() + e.slice(1).replace('_', ' ') : '—'))
+
+// ---- pagos ----
+const soles = (n) => `S/ ${Number(n ?? 0).toFixed(2)}`
+const textoMeses = (m) => (m === 1 ? '1 mes' : `${m} meses`)
+const reciboUrl = (p) => `/suscripcion/pagos/${p.id}/recibo`
+const totalPagado = computed(() => props.pagos.reduce((t, p) => t + Number(p.monto ?? 0), 0))
 </script>
 
 <template>
@@ -204,10 +215,35 @@ const etiquetaEstado = (e) => (ESTADOS[e]?.texto ?? (e ? e.charAt(0).toUpperCase
                 </section>
             </div>
 
+            <!-- Pestañas -->
+            <div class="overflow-x-auto">
+                <div class="flex w-max min-w-full gap-1 border-b border-stone-200 dark:border-neutral-800" role="tablist">
+                    <button
+                        v-for="t in PESTANAS"
+                        :key="t.clave"
+                        type="button"
+                        role="tab"
+                        :aria-selected="pestana === t.clave"
+                        class="-mb-px inline-flex h-11 items-center gap-2 border-b-2 px-3 text-sm font-medium whitespace-nowrap transition-colors"
+                        :class="pestana === t.clave
+                            ? 'border-emerald-600 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
+                            : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-100'"
+                        :data-pestana="t.clave"
+                        @click="elegirPestana(t.clave)"
+                    >
+                        <component :is="t.icon" class="size-4" />
+                        {{ t.texto }}
+                        <span
+                            v-if="t.clave === 'pagos' && pagos.length"
+                            class="rounded-md bg-stone-100 px-1.5 text-xs font-semibold text-neutral-600 tabular-nums dark:bg-neutral-800 dark:text-neutral-300"
+                        >{{ pagos.length }}</span>
+                    </button>
+                </div>
+            </div>
+
             <!-- Planes -->
-            <section>
-                <div class="mb-3">
-                    <h2 class="text-lg font-semibold tracking-tight">Planes</h2>
+            <section v-show="pestana === 'planes'" role="tabpanel" data-panel-planes>
+                <div class="mb-4">
                     <p class="text-sm text-neutral-500 dark:text-neutral-400">
                         Aún no tenemos pago en línea. Escríbenos, te indicamos cómo pagar y activamos tu plan el mismo día.
                     </p>
@@ -275,52 +311,101 @@ const etiquetaEstado = (e) => (ESTADOS[e]?.texto ?? (e ? e.charAt(0).toUpperCase
                 </p>
             </section>
 
-            <!-- Historial -->
-            <section class="overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-                <div class="border-b border-stone-200 px-5 py-4 dark:border-neutral-800">
-                    <h2 class="font-semibold tracking-tight">Historial</h2>
+            <!-- Historial de pagos -->
+            <section
+                v-show="pestana === 'pagos'"
+                role="tabpanel"
+                class="overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-900"
+                data-panel-pagos
+            >
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-5 py-4 dark:border-neutral-800">
+                    <div>
+                        <h2 class="font-semibold tracking-tight">Historial de pagos</h2>
+                        <p class="text-sm text-neutral-500 dark:text-neutral-400">Descarga el recibo de cada pago en PDF.</p>
+                    </div>
+                    <p v-if="pagos.length" class="text-sm text-neutral-500 dark:text-neutral-400">
+                        Total pagado: <span class="font-semibold text-neutral-900 tabular-nums dark:text-neutral-100">{{ soles(totalPagado) }}</span>
+                    </p>
                 </div>
-                <div class="@container relative overflow-x-auto">
-                    <table class="w-full text-left text-sm">
-                        <thead
-                            class="border-b border-stone-200 text-xs text-neutral-400 uppercase dark:border-neutral-800 dark:text-neutral-500">
-                            <tr>
-                                <th class="px-4 py-3.5 font-semibold tracking-wider">Plan</th>
-                                <th class="px-4 py-3.5 font-semibold tracking-wider whitespace-nowrap">Periodo</th>
-                                <th class="px-4 py-3.5 font-semibold tracking-wider">Estado</th>
-                                <th class="px-4 py-3.5 font-semibold tracking-wider">Nota</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-stone-100 dark:divide-neutral-800">
-                            <tr v-if="!historial.length">
-                                <td colspan="4" class="px-4 py-10 text-center text-neutral-500 dark:text-neutral-400">
-                                    <div class="sticky left-4 max-w-[calc(100cqw-2rem)]">
-                                        Sin movimientos todavía.
-                                    </div>
-                                </td>
-                            </tr>
-                            <tr v-for="h in historial" :key="h.id" class="transition-colors hover:bg-stone-50 dark:hover:bg-neutral-800/50">
-                                <td class="px-4 py-3 font-medium whitespace-nowrap">
-                                    {{ h.plan?.nombre ?? '—' }}
-                                    <span v-if="h.es_prueba"
-                                        class="ml-1.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
-                                        Prueba
-                                    </span>
-                                </td>
-                                <td class="px-4 py-3 whitespace-nowrap text-neutral-600 tabular-nums dark:text-neutral-300">
-                                    {{ fechaCorta(h.fecha_inicio) }} → {{ fechaCorta(h.fecha_fin) }}
-                                </td>
-                                <td class="px-4 py-3 whitespace-nowrap">
-                                    <span class="rounded-md px-2 py-0.5 text-xs font-semibold"
-                                        :class="ESTADOS_HISTORIAL[h.estado] ?? 'bg-stone-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400'">
-                                        {{ etiquetaEstado(h.estado) }}
-                                    </span>
-                                </td>
-                                <td class="px-4 py-3 text-neutral-600 dark:text-neutral-300">{{ h.nota || '—' }}</td>
-                            </tr>
-                        </tbody>
-                    </table>
+
+                <div v-if="!pagos.length" class="px-5 py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
+                    <Wallet class="mx-auto mb-2 size-7 text-neutral-300 dark:text-neutral-600" />
+                    Aún no hay pagos registrados.
                 </div>
+
+                <template v-else>
+                    <!-- celular: tarjetas -->
+                    <ul class="divide-y divide-stone-100 sm:hidden dark:divide-neutral-800">
+                        <li v-for="p in pagos" :key="p.id" class="flex items-center gap-3 px-4 py-3.5" :data-pago="p.numero">
+                            <div class="min-w-0 flex-1">
+                                <p class="flex items-baseline justify-between gap-2">
+                                    <span class="font-semibold">{{ p.plan ?? '—' }} <span class="font-normal text-neutral-500 dark:text-neutral-400">· {{ textoMeses(p.meses) }}</span></span>
+                                    <span class="font-semibold whitespace-nowrap tabular-nums">{{ soles(p.monto) }}</span>
+                                </p>
+                                <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                    Pagado el {{ fechaCorta(p.fecha_pago) }}<template v-if="p.medio"> · {{ p.medio }}</template>
+                                </p>
+                                <p class="text-xs text-neutral-500 tabular-nums dark:text-neutral-400">
+                                    {{ fechaCorta(p.periodo_desde) }} → {{ fechaCorta(p.periodo_hasta) }} · N.° {{ p.numero }}
+                                </p>
+                            </div>
+                            <a
+                                :href="reciboUrl(p)"
+                                target="_blank"
+                                rel="noopener"
+                                class="inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-stone-200 text-neutral-700 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                                :aria-label="`Recibo N.° ${p.numero} en PDF`"
+                                data-recibo-pdf
+                            >
+                                <FileText class="size-4" />
+                            </a>
+                        </li>
+                    </ul>
+
+                    <!-- PC: tabla -->
+                    <div class="hidden overflow-x-auto sm:block">
+                        <table class="w-full text-left text-sm">
+                            <thead class="border-b border-stone-200 text-xs text-neutral-400 uppercase dark:border-neutral-800 dark:text-neutral-500">
+                                <tr>
+                                    <th class="px-4 py-3.5 font-semibold tracking-wider">Recibo</th>
+                                    <th class="px-4 py-3.5 font-semibold tracking-wider whitespace-nowrap">Fecha de pago</th>
+                                    <th class="px-4 py-3.5 font-semibold tracking-wider">Plan</th>
+                                    <th class="px-4 py-3.5 font-semibold tracking-wider">Periodo</th>
+                                    <th class="px-4 py-3.5 font-semibold tracking-wider">Medio</th>
+                                    <th class="px-4 py-3.5 text-right font-semibold tracking-wider">Monto</th>
+                                    <th class="px-4 py-3.5"><span class="sr-only">Recibo</span></th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-stone-100 dark:divide-neutral-800">
+                                <tr v-for="p in pagos" :key="p.id" class="transition-colors hover:bg-stone-50 dark:hover:bg-neutral-800/50" :data-pago="p.numero">
+                                    <td class="px-4 py-3 font-mono text-xs font-semibold whitespace-nowrap">N.° {{ p.numero }}</td>
+                                    <td class="px-4 py-3 whitespace-nowrap">{{ fechaCorta(p.fecha_pago) }}</td>
+                                    <td class="px-4 py-3 whitespace-nowrap">
+                                        <span class="font-medium">{{ p.plan ?? '—' }}</span>
+                                        <span class="text-neutral-500 dark:text-neutral-400"> · {{ textoMeses(p.meses) }}</span>
+                                    </td>
+                                    <td class="px-4 py-3 whitespace-nowrap text-neutral-600 tabular-nums dark:text-neutral-300">
+                                        {{ fechaCorta(p.periodo_desde) }} → {{ fechaCorta(p.periodo_hasta) }}
+                                    </td>
+                                    <td class="px-4 py-3 text-neutral-600 dark:text-neutral-300">{{ p.medio || '—' }}</td>
+                                    <td class="px-4 py-3 text-right font-semibold whitespace-nowrap tabular-nums">{{ soles(p.monto) }}</td>
+                                    <td class="px-4 py-3 text-right">
+                                        <a
+                                            :href="reciboUrl(p)"
+                                            target="_blank"
+                                            rel="noopener"
+                                            class="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 px-3 text-xs font-semibold whitespace-nowrap text-neutral-700 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                                            data-recibo-pdf
+                                        >
+                                            <FileText class="size-3.5" />
+                                            Recibo PDF
+                                        </a>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </template>
             </section>
         </div>
     </AppLayout>

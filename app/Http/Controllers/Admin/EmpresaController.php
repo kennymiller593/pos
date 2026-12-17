@@ -10,6 +10,9 @@ use App\Models\Comprobante;
 use App\Models\Empresa;
 use App\Models\Plan;
 use App\Models\Suscripcion;
+use App\Models\SuscripcionPago;
+use App\Exceptions\ErrorDeNegocio;
+use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 use App\Services\DominioTiendaService;
 use App\Services\IA\AsistenteIaService;
 use App\Services\SuscripcionService;
@@ -137,6 +140,7 @@ class EmpresaController extends Controller
                 ->with('plan:id,codigo,nombre,precio_mensual')
                 ->orderByDesc('fecha_fin')
                 ->get(['id', 'plan_id', 'fecha_inicio', 'fecha_fin', 'estado', 'es_prueba', 'nota', 'creado_en']),
+            'pagos' => $this->suscripciones->pagosDe($empresa),
             'usuarios' => $empresa->usuarios()->where('es_superadmin', false)->with('rol:id,nombre')->orderBy('nombre_completo')
                 ->get(['id', 'nombre_completo', 'email', 'rol_id', 'activo', 'email_verificado_en', 'creado_en']),
             'planes' => Plan::where('activo', true)->where('codigo', '!=', 'prueba')->orderBy('orden')
@@ -201,10 +205,20 @@ class EmpresaController extends Controller
             'plan' => ['required', Rule::exists('planes', 'codigo')->where('activo', true)],
             'meses' => ['required', 'integer', 'min:1', 'max:36'],
             'nota' => ['nullable', 'string', 'max:250'],
+            'monto' => ['nullable', 'numeric', 'min:0', 'max:99999'],
+            'fecha_pago' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:2020-01-01', 'before_or_equal:today'],
+            'medio' => ['nullable', 'string', 'max:40'],
+        ], [
+            'fecha_pago.before_or_equal' => 'La fecha de pago no puede ser futura.',
         ]);
 
         $plan = Plan::where('codigo', $datos['plan'])->firstOrFail();
-        $suscripcion = $this->suscripciones->activar($empresa, $plan, (int) $datos['meses'], $datos['nota'] ?? null);
+        $suscripcion = $this->suscripciones->activar($empresa, $plan, (int) $datos['meses'], $datos['nota'] ?? null, [
+            'monto' => $datos['monto'] ?? null,
+            'fecha_pago' => $datos['fecha_pago'] ?? null,
+            'medio' => filled($datos['medio'] ?? null) ? trim($datos['medio']) : null,
+            'usuario_id' => $request->user()->id,
+        ]);
 
         Auditoria::registrar($request->user(), 'plataforma.plan_activado', 'empresa', $empresa->id, [
             'empresa' => $empresa->razon_social,
@@ -215,6 +229,72 @@ class EmpresaController extends Controller
         ]);
 
         return back()->with('success', "Plan {$plan->nombre} activo hasta el {$suscripcion->fecha_fin->format('d/m/Y')}.");
+    }
+
+    /** Cambia la fecha de vencimiento de la suscripción, p. ej. para que pague siempre el mismo día del mes. */
+    public function cambiarVencimiento(Request $request, Empresa $empresa): RedirectResponse
+    {
+        $datos = $request->validate([
+            'fecha_fin' => ['required', 'date_format:Y-m-d', 'after_or_equal:2020-01-01', 'before:'.now()->addYears(4)->toDateString()],
+        ], [
+            'fecha_fin.required' => 'Elige la nueva fecha de vencimiento.',
+            'fecha_fin.before' => 'La fecha es demasiado lejana.',
+        ]);
+
+        try {
+            ['suscripcion' => $suscripcion, 'anterior' => $anterior] = $this->suscripciones->cambiarVencimiento($empresa, $datos['fecha_fin']);
+        } catch (ErrorDeNegocio $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        Auditoria::registrar($request->user(), 'plataforma.vencimiento_cambiado', 'empresa', $empresa->id, [
+            'empresa' => $empresa->razon_social,
+            'antes' => $anterior,
+            'hasta' => $suscripcion->fecha_fin->toDateString(),
+        ]);
+
+        return back()->with('success', "Vencimiento cambiado al {$suscripcion->fecha_fin->format('d/m/Y')}.");
+    }
+
+    /** Corrige monto, fecha, medio o nota de un pago (los copiados del historial llevan el precio actual del plan). */
+    public function actualizarPago(Request $request, Empresa $empresa, SuscripcionPago $pago): RedirectResponse
+    {
+        abort_unless($pago->empresa_id === $empresa->id, 404);
+
+        $datos = $request->validate([
+            'monto' => ['required', 'numeric', 'min:0', 'max:99999'],
+            'fecha_pago' => ['required', 'date_format:Y-m-d', 'after_or_equal:2020-01-01', 'before_or_equal:today'],
+            'medio' => ['nullable', 'string', 'max:40'],
+            'nota' => ['nullable', 'string', 'max:250'],
+        ], [
+            'fecha_pago.before_or_equal' => 'La fecha de pago no puede ser futura.',
+        ]);
+
+        $antes = $pago->only(['monto', 'fecha_pago', 'medio', 'nota']);
+        $pago->update([
+            'monto' => round((float) $datos['monto'], 2),
+            'fecha_pago' => $datos['fecha_pago'],
+            'medio' => filled($datos['medio'] ?? null) ? trim($datos['medio']) : null,
+            'nota' => filled($datos['nota'] ?? null) ? trim($datos['nota']) : null,
+        ]);
+
+        Auditoria::registrar($request->user(), 'plataforma.pago_corregido', 'empresa', $empresa->id, [
+            'empresa' => $empresa->razon_social,
+            'recibo' => $pago->codigo(),
+            'antes' => ['monto' => (float) $antes['monto'], 'fecha_pago' => $antes['fecha_pago']?->toDateString(), 'medio' => $antes['medio'], 'nota' => $antes['nota']],
+            'despues' => ['monto' => (float) $pago->monto, 'fecha_pago' => $pago->fecha_pago->toDateString(), 'medio' => $pago->medio, 'nota' => $pago->nota],
+        ]);
+
+        return back()->with('success', "Pago N.° {$pago->codigo()} actualizado.");
+    }
+
+    /** Recibo del pago en PDF (A4), para imprimir o enviar por WhatsApp. */
+    public function reciboPago(Empresa $empresa, SuscripcionPago $pago): RespuestaHttp
+    {
+        abort_unless($pago->empresa_id === $empresa->id, 404);
+
+        return $this->suscripciones->reciboPdf($pago)
+            ->inline("recibo-{$pago->codigo()}.pdf");
     }
 
     /** Alarga la prueba (o la suscripción vigente) N días, p. ej. mientras el cliente decide. */
