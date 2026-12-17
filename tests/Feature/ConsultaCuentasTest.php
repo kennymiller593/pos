@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\CuentaConsulta;
 use App\Models\Usuario;
+use App\Services\ConsultaApiService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as Pedido;
@@ -325,5 +326,105 @@ class ConsultaCuentasTest extends TestCase
         $this->superadmin()->delete("/admin/consultas/{$uno->id}")->assertSessionHas('success');
         $this->assertNull(CuentaConsulta::find($uno->id));
         $this->assertTrue($dos->refresh()->en_uso);
+    }
+
+    // ---------------------------------------------------------------- cuentas de APIsPERU
+
+    private function cuentaApisPeru(bool $enUso = true, int $orden = 1): CuentaConsulta
+    {
+        Config::set('services.apisperu.url', 'https://dniruc.apisperu.test/api/v1');
+
+        return CuentaConsulta::create(['proveedor' => 'apisperu', 'nombre' => 'APIsPERU', 'token' => 'token-de-apisperu', 'final' => 'peru', 'en_uso' => $enUso, 'orden' => $orden]);
+    }
+
+    public function test_una_cuenta_de_apisperu_responde_con_los_mismos_datos_que_decolecta(): void
+    {
+        $cuenta = $this->cuentaApisPeru();
+        Http::fake([
+            '*/dni/46027897' => Http::response(['dni' => '46027897', 'nombres' => 'ROXANA', 'apellidoPaterno' => 'QUISPE', 'apellidoMaterno' => 'RAMOS', 'codVerifica' => '3']),
+            '*/ruc/20131312955' => Http::response(['ruc' => '20131312955', 'razonSocial' => 'SUPERINTENDENCIA NACIONAL DE ADUANAS', 'nombreComercial' => null, 'telefonos' => [], 'estado' => 'ACTIVO', 'condicion' => 'HABIDO', 'direccion' => 'AV. GARCILASO DE LA VEGA 1472', 'departamento' => 'LIMA', 'provincia' => 'LIMA', 'distrito' => 'LIMA', 'ubigeo' => '150101', 'capital' => '']),
+        ]);
+
+        $this->actingAs($this->admin)->getJson('/consultas/dni/46027897')->assertOk()
+            ->assertExactJson(['dni' => '46027897', 'nombre_completo' => 'QUISPE RAMOS ROXANA', 'nombres' => 'ROXANA', 'apellidos' => 'QUISPE RAMOS']);
+        $this->actingAs($this->admin)->getJson('/consultas/ruc/20131312955')->assertOk()
+            ->assertExactJson(['ruc' => '20131312955', 'razon_social' => 'SUPERINTENDENCIA NACIONAL DE ADUANAS', 'direccion' => 'AV. GARCILASO DE LA VEGA 1472', 'distrito' => 'LIMA', 'provincia' => 'LIMA', 'departamento' => 'LIMA', 'ubigeo' => '150101', 'estado' => 'ACTIVO', 'condicion' => 'HABIDO']);
+
+        // el token va en la cabecera, nunca en la dirección
+        $this->assertSame('token-de-apisperu', $this->tokenUsado());
+        Http::assertNotSent(fn (Pedido $p) => str_contains($p->url(), 'token'));
+        $this->assertSame(2, $cuenta->refresh()->consultasDeEsteMes());
+
+        $this->superadmin()->post("/admin/consultas/{$cuenta->id}/probar")->assertSessionHas('success');
+    }
+
+    public function test_apisperu_dice_con_un_200_que_no_existe_o_que_se_acabo_el_limite(): void
+    {
+        $cuenta = $this->cuentaApisPeru();
+        $this->cuenta('Decolecta', 'token-bueno-dos', orden: 2);
+        Http::fake([
+            '*/dni/00000000' => Http::response(['success' => false, 'message' => 'No se encontraron resultados.']),
+            '*/dni/46027897' => Http::response(['success' => false, 'message' => 'Superó el límite de consultas de su plan.']),
+            '*/dni/10203040' => Http::response(['success' => false, 'message' => 'Algo raro pasó']),
+            'https://api.decolecta.test/*' => Http::response(['document_number' => '1', 'first_name' => 'ROXANA', 'first_last_name' => 'QUISPE', 'second_last_name' => 'RAMOS', 'full_name' => 'QUISPE RAMOS ROXANA']),
+        ]);
+
+        // no existe: es una respuesta válida, la cuenta sigue bien y no se gasta la de respaldo
+        $this->actingAs($this->admin)->getJson('/consultas/dni/00000000')->assertStatus(404);
+        Http::assertSentCount(1);
+        $this->assertFalse($cuenta->refresh()->enPausa());
+
+        // un mensaje que no se reconoce: responde el respaldo, el motivo queda a la vista y no se pausa
+        $this->actingAs($this->admin)->getJson('/consultas/dni/10203040')->assertOk();
+        $this->assertStringContainsString('Algo raro pasó', $cuenta->refresh()->ultimo_error);
+        $this->assertFalse($cuenta->enPausa());
+
+        // sin límite: se pausa y responde Decolecta
+        $this->actingAs($this->admin)->getJson('/consultas/dni/46027897')->assertOk()->assertJsonPath('nombre_completo', 'QUISPE RAMOS ROXANA');
+        $this->assertTrue($cuenta->refresh()->enPausa());
+        $this->assertStringContainsString('límite', $cuenta->ultimo_error);
+    }
+
+    public function test_si_un_proveedor_esta_caido_responde_el_otro(): void
+    {
+        $this->cuentaApisPeru();
+        $this->cuenta('Decolecta', 'token-bueno-dos', orden: 2);
+        Http::fake(function (Pedido $p) {
+            if (str_contains($p->url(), 'apisperu')) {
+                throw new ConnectionException('sin red');
+            }
+
+            return Http::response(['document_number' => '46027897', 'first_name' => 'ROXANA', 'first_last_name' => 'QUISPE', 'second_last_name' => 'RAMOS', 'full_name' => 'QUISPE RAMOS ROXANA']);
+        });
+
+        $this->actingAs($this->admin)->getJson('/consultas/dni/46027897')->assertOk();
+    }
+
+    public function test_el_tipo_de_cambio_no_se_pide_a_apisperu(): void
+    {
+        $this->cuentaApisPeru();
+        $api = app(ConsultaApiService::class);
+        $this->assertSame([], $api->cuentas('tipo-cambio/sunat'));
+
+        // sin cuentas de Decolecta queda el token del servidor; con alguna, se usa esa
+        Config::set('services.decolecta.token', 'token-del-archivo-env');
+        $this->assertSame(['token-del-archivo-env'], $api->cuentas('tipo-cambio/sunat'));
+        $this->cuenta('Decolecta', 'token-bueno-dos', orden: 2);
+        $this->assertSame(['Decolecta'], array_map(fn ($c) => $c->nombre, $api->cuentas('tipo-cambio/sunat')));
+        $this->assertCount(2, $api->cuentas());
+    }
+
+    public function test_el_superadmin_elige_el_proveedor_al_agregar_la_cuenta(): void
+    {
+        $this->superadmin()->post('/admin/consultas', ['proveedor' => 'apisperu', 'nombre' => 'Nueva', 'token' => 'token-de-apisperu-1'])->assertSessionHasNoErrors();
+        $cuenta = CuentaConsulta::sole();
+        $this->assertSame('apisperu', $cuenta->proveedor);
+
+        $this->superadmin()->get('/admin/consultas')->assertInertia(fn (AssertableInertia $p) => $p->where('cuentas.0.proveedor', 'apisperu')->has('proveedores', 2));
+        $this->superadmin()->post('/admin/consultas', ['proveedor' => 'otro', 'nombre' => 'X', 'token' => 'token-cualquiera-largo'])->assertSessionHasErrors('proveedor');
+
+        // al editar no cambia de proveedor, aunque se mande
+        $this->superadmin()->put("/admin/consultas/{$cuenta->id}", ['proveedor' => 'decolecta', 'nombre' => 'Nueva 2'])->assertSessionHasNoErrors();
+        $this->assertSame(['apisperu', 'Nueva 2'], [$cuenta->refresh()->proveedor, $cuenta->nombre]);
     }
 }

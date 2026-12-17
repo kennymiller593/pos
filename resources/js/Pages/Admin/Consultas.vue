@@ -6,10 +6,12 @@ import AppLayout from '@/Layouts/AppLayout.vue'
 import { useConfirmar } from '@/composables/confirmar'
 
 const props = defineProps({
-    // [{ id, nombre, final, en_uso, en_pausa, pausada_hasta, consultas_mes, ultimo_ok_en, ultimo_error, ultimo_error_en }]
+    // [{ id, proveedor, nombre, final, en_uso, en_pausa, pausada_hasta, consultas_mes, ultimo_ok_en, ultimo_error, ultimo_error_en }]
     cuentas: { type: Array, default: () => [] },
     // últimos 4 caracteres del token del .env del servidor (solo se usa si no hay cuentas), o null
     token_servidor: { type: String, default: null },
+    // [{ codigo, nombre, web }]
+    proveedores: { type: Array, default: () => [] },
     minutos_pausa: { type: Number, default: 30 },
 })
 
@@ -19,11 +21,13 @@ const { confirmar } = useConfirmar()
 const modal = ref(false)
 const editando = ref(null)
 const verToken = ref(false)
-const form = useForm({ nombre: '', token: '' })
+const form = useForm({ proveedor: 'decolecta', nombre: '', token: '' })
+const proveedorDe = (codigo) => props.proveedores.find((p) => p.codigo === codigo)
 
 function abrir(cuenta = null) {
     editando.value = cuenta
     form.clearErrors()
+    form.proveedor = cuenta?.proveedor ?? 'decolecta'
     form.nombre = cuenta?.nombre ?? (props.cuentas.length ? `Cuenta ${props.cuentas.length + 1}` : 'Cuenta 1')
     form.token = ''
     verToken.value = false
@@ -32,7 +36,8 @@ function abrir(cuenta = null) {
 
 function guardar() {
     const opciones = { preserveScroll: true, onSuccess: () => (modal.value = false) }
-    const datos = (d) => ({ nombre: d.nombre.trim(), token: d.token.trim() || null })
+    // el proveedor solo se elige al agregar: el token es de ese proveedor
+    const datos = (d) => ({ ...(editando.value ? {} : { proveedor: d.proveedor }), nombre: d.nombre.trim(), token: d.token.trim() || null })
     if (editando.value) form.transform(datos).put(`/admin/consultas/${editando.value.id}`, opciones)
     else form.transform(datos).post('/admin/consultas', opciones)
 }
@@ -98,7 +103,7 @@ const claseBoton = 'inline-flex h-10 items-center justify-center gap-1.5 rounded
                 <p class="text-xs font-semibold tracking-wider text-neutral-400 uppercase">Cuenta en uso</p>
                 <p class="mt-1 truncate text-2xl font-bold tracking-tight" data-en-uso>{{ enUso?.nombre ?? (token_servidor ? 'Token del servidor' : 'Ninguna') }}</p>
                 <p class="text-xs text-neutral-400">
-                    <template v-if="enUso">token termina en …{{ enUso.final }}</template>
+                    <template v-if="enUso">{{ proveedorDe(enUso.proveedor)?.nombre }} · token termina en …{{ enUso.final }}</template>
                     <template v-else-if="token_servidor">el del archivo .env, termina en …{{ token_servidor }}</template>
                     <template v-else>la búsqueda por DNI y RUC no funciona</template>
                 </p>
@@ -118,7 +123,8 @@ const claseBoton = 'inline-flex h-10 items-center justify-center gap-1.5 rounded
             <p class="max-w-3xl text-sm text-neutral-500 dark:text-neutral-400">
                 Las consultas de DNI y RUC de todos los negocios salen por la cuenta marcada <span class="font-medium text-neutral-700 dark:text-neutral-200">En uso</span>.
                 Si esa cuenta se queda sin cuota, se pausa {{ minutos_pausa }} minutos y las consultas pasan solas a las de respaldo. Los tokens se guardan cifrados y no se vuelven a mostrar.
-                <a href="https://decolecta.com" target="_blank" rel="noopener" class="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline dark:text-emerald-400">Ir a Decolecta <ExternalLink class="size-3.5" /></a>
+                El tipo de cambio para vender en dólares solo lo da Decolecta.
+                <a v-for="p in proveedores" :key="p.codigo" :href="p.web" target="_blank" rel="noopener" class="mr-3 inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline dark:text-emerald-400">Ir a {{ p.nombre }} <ExternalLink class="size-3.5" /></a>
             </p>
             <button type="button" class="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700" data-agregar @click="abrir()">
                 <Plus class="size-4" />
@@ -146,7 +152,7 @@ const claseBoton = 'inline-flex h-10 items-center justify-center gap-1.5 rounded
                     </div>
                     <div class="min-w-0 flex-1">
                         <h2 class="truncate font-semibold tracking-tight">{{ c.nombre }}</h2>
-                        <p class="text-xs text-neutral-500 dark:text-neutral-400">Token termina en …{{ c.final }}</p>
+                        <p class="text-xs text-neutral-500 dark:text-neutral-400" data-proveedor>{{ proveedorDe(c.proveedor)?.nombre }} · token termina en …{{ c.final }}</p>
                     </div>
                     <span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold" :class="estado(c).clase" data-estado>{{ estado(c).texto }}</span>
                 </div>
@@ -195,7 +201,7 @@ const claseBoton = 'inline-flex h-10 items-center justify-center gap-1.5 rounded
                     <div class="mb-4 flex items-start justify-between gap-3">
                         <div>
                             <h3 class="font-semibold tracking-tight">{{ editando ? 'Editar cuenta' : 'Agregar cuenta' }}</h3>
-                            <p class="text-sm text-neutral-500 dark:text-neutral-400">{{ editando ? `Token actual termina en …${editando.final}` : 'Cuenta de la API de consultas de DNI y RUC' }}</p>
+                            <p class="text-sm text-neutral-500 dark:text-neutral-400">{{ editando ? `${proveedorDe(editando.proveedor)?.nombre} · token actual termina en …${editando.final}` : 'Cuenta de la API de consultas de DNI y RUC' }}</p>
                         </div>
                         <button type="button" class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200" aria-label="Cerrar" @click="modal = false">
                             <X class="size-5" />
@@ -203,6 +209,26 @@ const claseBoton = 'inline-flex h-10 items-center justify-center gap-1.5 rounded
                     </div>
 
                     <div class="grid gap-3">
+                        <div v-if="!editando">
+                            <p :class="claseLabel">Proveedor</p>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button
+                                    v-for="p in proveedores"
+                                    :key="p.codigo"
+                                    type="button"
+                                    class="h-10 rounded-xl border text-sm font-medium transition-colors"
+                                    :class="form.proveedor === p.codigo
+                                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :aria-pressed="form.proveedor === p.codigo"
+                                    :data-elegir-proveedor="p.codigo"
+                                    @click="form.proveedor = p.codigo"
+                                >
+                                    {{ p.nombre }}
+                                </button>
+                            </div>
+                            <p v-if="form.errors.proveedor" :class="claseError">{{ form.errors.proveedor }}</p>
+                        </div>
                         <div>
                             <label :class="claseLabel" for="cuenta_nombre">Nombre</label>
                             <input id="cuenta_nombre" v-model="form.nombre" type="text" maxlength="60" autocomplete="off" placeholder="Cuenta 1, o el correo con que la creaste" :class="claseInput" />

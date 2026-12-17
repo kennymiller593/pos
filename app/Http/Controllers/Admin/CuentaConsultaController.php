@@ -9,11 +9,12 @@ use App\Services\ConsultaApiService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
 /**
- * Cuentas de la API de consultas de DNI y RUC (Decolecta) que usan todos los negocios: la plataforma las
+ * Cuentas de la API de consultas de DNI y RUC (Decolecta o APIsPERU) que usan todos los negocios: la plataforma las
  * registra, marca cuál se usa y las demás quedan de respaldo para cuando se agota la cuota.
  */
 class CuentaConsultaController extends Controller
@@ -26,6 +27,7 @@ class CuentaConsultaController extends Controller
         return Inertia::render('Admin/Consultas', [
             'cuentas' => CuentaConsulta::query()->orderByDesc('en_uso')->orderBy('orden')->orderBy('creado_en')->get()->map(fn (CuentaConsulta $c) => [
                 'id' => $c->id,
+                'proveedor' => $c->proveedor,
                 'nombre' => $c->nombre,
                 'final' => $c->final,
                 'en_uso' => $c->en_uso,
@@ -38,6 +40,7 @@ class CuentaConsultaController extends Controller
             ]),
             // el token del .env del servidor: solo se usa mientras no haya ninguna cuenta registrada
             'token_servidor' => filled(config('services.decolecta.token')) ? substr((string) config('services.decolecta.token'), -4) : null,
+            'proveedores' => collect(CuentaConsulta::PROVEEDORES)->map(fn (array $p, string $codigo) => ['codigo' => $codigo, ...$p])->values(),
             'minutos_pausa' => CuentaConsulta::MINUTOS_DE_PAUSA,
         ]);
     }
@@ -52,6 +55,7 @@ class CuentaConsultaController extends Controller
             $primera = CuentaConsulta::query()->doesntExist();
 
             return CuentaConsulta::create([
+                'proveedor' => $datos['proveedor'] ?? CuentaConsulta::DECOLECTA,
                 'nombre' => trim($datos['nombre']),
                 'token' => $token,
                 'final' => substr($token, -4),
@@ -60,7 +64,7 @@ class CuentaConsultaController extends Controller
             ]);
         });
 
-        Auditoria::registrar($request->user(), 'plataforma.consulta_cuenta', 'consulta_cuenta', $cuenta->id, ['accion' => 'agregada', 'nombre' => $cuenta->nombre, 'final' => $cuenta->final]);
+        Auditoria::registrar($request->user(), 'plataforma.consulta_cuenta', 'consulta_cuenta', $cuenta->id, ['accion' => 'agregada', 'proveedor' => $cuenta->proveedor, 'nombre' => $cuenta->nombre, 'final' => $cuenta->final]);
 
         return back()->with('success', $cuenta->en_uso
             ? "\"{$cuenta->nombre}\" agregada y en uso: las consultas de DNI y RUC ya salen por esta cuenta."
@@ -141,9 +145,12 @@ class CuentaConsultaController extends Controller
     private function validar(Request $request, bool $tokenObligatorio): array
     {
         return $request->validate([
+            // solo al agregar: el token es de un proveedor concreto, así que al editar no se cambia
+            'proveedor' => ['sometimes', 'required', Rule::in(array_keys(CuentaConsulta::PROVEEDORES))],
             'nombre' => ['required', 'string', 'max:60'],
             'token' => [$tokenObligatorio ? 'required' : 'nullable', 'string', 'min:10', 'max:500'],
         ], [
+            'proveedor.*' => 'Elige de qué proveedor es la cuenta.',
             'nombre.required' => 'Ponle un nombre a la cuenta (por ejemplo "Cuenta 1" o el correo con que la creaste).',
             'token.required' => 'Pega el token de la cuenta.',
             'token.min' => 'Ese token es demasiado corto: copia el token completo.',

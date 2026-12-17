@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Una cuenta de la API de consultas de DNI y RUC (Decolecta). La plataforma registra varias, marca cuál se
+ * Una cuenta de la API de consultas de DNI y RUC (Decolecta o APIsPERU). La plataforma registra varias, marca cuál se
  * usa y las demás quedan de respaldo para cuando a esa se le agota la cuota.
  */
 class CuentaConsulta extends Model
@@ -22,7 +22,19 @@ class CuentaConsulta extends Model
     /** Minutos que se deja de intentar con una cuenta que respondió "sin cuota" o "token inválido". */
     public const MINUTOS_DE_PAUSA = 30;
 
-    protected $fillable = ['nombre', 'token', 'final', 'en_uso', 'orden', 'consultas_mes', 'mes', 'ultimo_ok_en', 'ultimo_error', 'ultimo_error_en', 'pausada_hasta'];
+    public const DECOLECTA = 'decolecta';
+
+    public const APISPERU = 'apisperu';
+
+    /** Proveedores que se pueden registrar. */
+    public const PROVEEDORES = [
+        self::DECOLECTA => ['nombre' => 'Decolecta', 'web' => 'https://decolecta.com'],
+        self::APISPERU => ['nombre' => 'APIsPERU', 'web' => 'https://apisperu.com/servicios/dniruc/'],
+    ];
+
+    protected $attributes = ['proveedor' => self::DECOLECTA];
+
+    protected $fillable = ['proveedor', 'nombre', 'token', 'final', 'en_uso', 'orden', 'consultas_mes', 'mes', 'ultimo_ok_en', 'ultimo_error', 'ultimo_error_en', 'pausada_hasta'];
 
     protected $hidden = ['token'];
 

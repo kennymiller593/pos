@@ -33,7 +33,6 @@ import {
     ScanBarcode,
     Star,
     Trash2,
-    UserRound,
     Volume2,
     VolumeX,
     X,
@@ -44,6 +43,8 @@ import { useConfirmar } from '@/composables/confirmar'
 import { puedeEscanear } from '@/composables/escaner'
 import { usePermisos } from '@/composables/permisos'
 import PanelBilletera from '@/Components/Pos/PanelBilletera.vue'
+import SelectorCliente from '@/Components/Pos/SelectorCliente.vue'
+import { limpiarNumero } from '@/utils/numeros'
 import ElegirSeries from '@/Components/Pos/ElegirSeries.vue'
 import SeriesDeLinea from '@/Components/Pos/SeriesDeLinea.vue'
 import SelectorVariante from '@/Components/Pos/SelectorVariante.vue'
@@ -1464,28 +1465,32 @@ function abrirCobro() {
     }
 }
 
+// vuelve a un solo medio por lo que hay que cobrar ahora (con el cobro abierto)
+function reiniciarPago() {
+    if (!modalCobro.value) return
+    recibido.value = aCobrar.value.toFixed(2)
+    modoMixto.value = false
+    const anterior = pagos.value[0]
+    pagos.value = sinPagos.value
+        ? []
+        : [{ medio_pago_codigo: anterior?.medio_pago_codigo ?? medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: anterior?.referencia ?? '' }]
+}
+
 // al aparecer, cambiar o quitarse la detracción (o pasar de Factura a Boleta) cambia lo que se cobra:
 // el pago vuelve a un solo medio por el importe nuevo. Sin detracciones este valor es siempre 0 y no pasa nada.
-watch(() => detraccionVenta.value?.montoMoneda ?? 0, () => {
-    if (!modalCobro.value) return
-    recibido.value = aCobrar.value.toFixed(2)
-    modoMixto.value = false
-    const anterior = pagos.value[0]
-    pagos.value = sinPagos.value
-        ? []
-        : [{ medio_pago_codigo: anterior?.medio_pago_codigo ?? medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: anterior?.referencia ?? '' }]
-})
+watch(() => detraccionVenta.value?.montoMoneda ?? 0, reiniciarPago)
 
 // lo mismo al aparecer o quitarse la retención del IGV. Sin retenciones este valor es siempre 0 y no pasa nada.
-watch(() => retencionVenta.value?.monto ?? 0, () => {
+watch(() => retencionVenta.value?.monto ?? 0, reiniciarPago)
+
+// el cliente también se elige dentro del cobro: lo que dependía del anterior se deshace
+watch(() => clienteSeleccionado.value?.id, () => {
     if (!modalCobro.value) return
-    recibido.value = aCobrar.value.toFixed(2)
-    modoMixto.value = false
-    const anterior = pagos.value[0]
-    pagos.value = sinPagos.value
-        ? []
-        : [{ medio_pago_codigo: anterior?.medio_pago_codigo ?? medioEfectivo.value, monto: Number(aCobrar.value.toFixed(2)), referencia: anterior?.referencia ?? '' }]
+    if (condicion.value === 'credito' && !puedeFiar.value) condicion.value = 'contado'
+    ajusteRetencion.value = null
 })
+// al cambiar de cliente se quita el canje de puntos del anterior y sube lo que hay que cobrar
+watch(descuentoPuntos, reiniciarPago)
 
 const ventaExitosa = ref(null) // { mensaje, ticket, venta }
 // los navegadores de celular no muestran un PDF dentro de la página (solo un botón "Abrir"):
@@ -2114,27 +2119,16 @@ const claseInput =
             <div ref="seccionCarrito" class="scroll-mt-20 rounded-2xl border border-stone-200 bg-white xl:sticky xl:top-20 dark:border-neutral-800 dark:bg-neutral-900">
                 <!-- Cliente -->
                 <div class="border-b border-stone-200 p-4 dark:border-neutral-800">
-                    <div v-if="clienteSeleccionado" class="flex items-center justify-between gap-2">
-                        <div class="flex min-w-0 items-center gap-2.5">
-                            <div class="grid size-8 shrink-0 place-items-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
-                                <UserRound class="size-4" />
-                            </div>
-                            <div class="min-w-0">
-                                <p class="truncate text-sm font-medium">{{ clienteSeleccionado.nombre }}</p>
-                                <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                                    {{ clienteSeleccionado.numero_documento ?? 'Sin documento' }}
-                                    <!-- solo con la opción de retenciones: una marca discreta junto al documento -->
-                                    <span v-if="clienteEsAgente" class="font-medium text-emerald-700 dark:text-emerald-400" data-agente-retencion-marca>· Agente de retención</span>
-                                </p>
-                            </div>
-                        </div>
-                        <button
-                            class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                            @click="clienteSeleccionado = null"
-                        >
-                            <X class="size-4" />
-                        </button>
-                    </div>
+                    <SelectorCliente
+                        v-model:busqueda="buscarCliente"
+                        :cliente="clienteSeleccionado"
+                        :resultados="modalCobro ? [] : resultadosCliente"
+                        :es-agente="clienteEsAgente"
+                        :puede-crear="puede('clientes.gestionar')"
+                        @elegir="elegirCliente"
+                        @quitar="clienteSeleccionado = null"
+                        @nuevo="abrirModalCliente"
+                    />
 
                     <!-- Puntos del cliente: cuántos tiene, cuántos gana y el canje como descuento -->
                     <div
@@ -2171,39 +2165,6 @@ const claseInput =
                             @click="canjeActivo = !canjeActivo"
                         >
                             {{ canjeActivo ? 'No canjear' : 'Canjear' }}
-                        </button>
-                    </div>
-                    <div v-if="!clienteSeleccionado" class="flex gap-2">
-                        <div class="relative flex-1">
-                            <UserRound class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-neutral-400" />
-                            <input
-                                v-model="buscarCliente"
-                                type="text"
-                                placeholder="Cliente (opcional) — Público general"
-                                class="h-10 w-full rounded-xl border border-stone-200 bg-stone-50 pr-3 pl-9 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:placeholder-neutral-500 dark:focus:bg-neutral-950"
-                            />
-                            <div
-                                v-if="resultadosCliente.length"
-                                class="absolute top-11 right-0 left-0 z-10 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
-                            >
-                                <button
-                                    v-for="c in resultadosCliente"
-                                    :key="c.id"
-                                    class="block w-full px-3.5 py-2.5 text-left text-sm hover:bg-stone-50 dark:hover:bg-neutral-700"
-                                    @click="elegirCliente(c)"
-                                >
-                                    <span class="font-medium">{{ c.nombre }}</span>
-                                    <span v-if="c.numero_documento" class="ml-2 text-xs text-neutral-500 dark:text-neutral-400">{{ c.numero_documento }}</span>
-                                </button>
-                            </div>
-                        </div>
-                        <button
-                            v-if="puede('clientes.gestionar')"
-                            class="grid size-10 shrink-0 place-items-center rounded-xl border border-stone-200 text-neutral-500 hover:border-emerald-400 hover:text-emerald-600 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-emerald-600 dark:hover:text-emerald-400"
-                            title="Nuevo cliente"
-                            @click="abrirModalCliente"
-                        >
-                            <Plus class="size-4" />
                         </button>
                     </div>
                 </div>
@@ -2935,7 +2896,8 @@ const claseInput =
 
         <!-- ============ Modal cliente rápido ============ -->
         <Teleport to="body">
-            <div v-if="modalCliente" class="fixed inset-0 z-50 grid place-items-center p-4">
+            <!-- por encima del cobro: también se abre desde ahí -->
+            <div v-if="modalCliente" class="fixed inset-0 z-[60] grid place-items-center p-4">
                 <div class="fixed inset-0 bg-neutral-950/60" @click="modalCliente = false" />
                 <form
                     class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
@@ -3044,7 +3006,7 @@ const claseInput =
         <Teleport to="body">
             <div v-if="modalCobro" class="fixed inset-0 z-50 grid place-items-center p-3 sm:p-4">
                 <div class="fixed inset-0 bg-neutral-950/60" @click="modalCobro = false" />
-                <div class="scroll-fino relative max-h-[94vh] w-full max-w-md min-w-0 overflow-y-auto rounded-2xl border border-stone-200 bg-white p-5 supports-[height:100dvh]:max-h-[94dvh] sm:p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100">
+                <div class="scroll-fino relative max-h-[94vh] w-full max-w-md min-w-0 overflow-y-auto md:max-w-[860px] rounded-2xl border border-stone-200 bg-white p-5 supports-[height:100dvh]:max-h-[94dvh] sm:p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100">
                     <div class="mb-4 flex items-center justify-between" :class="(detraccionVenta || retencionVenta) && !pedidoEnVenta ? 'gap-3' : ''">
                         <!-- con detracción se cobra el neto: la cabecera lo dice y explica de dónde sale -->
                         <div v-if="detraccionVenta && !pedidoEnVenta" class="min-w-0" data-cobro-cabecera-detraccion>
@@ -3073,740 +3035,759 @@ const claseInput =
                         </button>
                     </div>
 
-                    <!-- Pedido: total, adelanto ya recibido y saldo que entra hoy -->
-                    <div v-if="pedidoEnVenta" class="mb-4 rounded-xl bg-emerald-50 p-4 text-sm dark:bg-emerald-950/40" data-pos-pedido-resumen>
-                        <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300">
-                            <span>Total</span>
-                            <span class="tabular-nums">{{ dinero(total) }}</span>
-                        </div>
-                        <div v-if="adelantoAplicado > 0" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-adelanto>
-                            <span>Adelanto ya recibido</span>
-                            <span class="tabular-nums">− {{ dinero(adelantoAplicado) }}</span>
-                        </div>
-                        <div v-if="detraccionVenta" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-pedido-detraccion>
-                            <span>Detracción (la deposita el cliente)</span>
-                            <span class="tabular-nums">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
-                        </div>
-                        <div v-if="retencionVenta" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-pedido-retencion>
-                            <span>Retención (tu cliente la paga a SUNAT)</span>
-                            <span class="tabular-nums">− {{ dinero(retencionVenta.monto) }}</span>
-                        </div>
-                        <div v-if="!adelantoExcedeNeto" class="mt-2 flex justify-between gap-3 border-t border-emerald-200 pt-2 text-base font-semibold dark:border-emerald-900/60" data-pos-saldo>
-                            <span>Saldo a cobrar</span>
-                            <!-- nunca un saldo negativo: con más adelanto que neto el aviso de abajo explica qué hacer -->
-                            <span class="tabular-nums text-emerald-800 dark:text-emerald-300">{{ dinero(Math.max(0, aCobrar)) }}</span>
-                        </div>
-                        <!-- más adelanto que lo que el cliente paga con la detracción: así no se puede entregar -->
-                        <p
-                            v-if="avisoAdelantoExcedeNeto"
-                            class="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-medium text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
-                            data-pos-adelanto-excede
-                        >
-                            {{ avisoAdelantoExcedeNeto }}
-                        </p>
-                        <p v-else-if="adelantoAplicado > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
-                            El adelanto ya entró a caja el día que lo dejaron; hoy solo entra el saldo.
-                        </p>
-                    </div>
+                    <!-- en PC, dos columnas para no hacerlo tan alto: la venta a la izquierda y el pago a la derecha -->
+                    <div :class="condicion === 'credito' || sinSaldo || !sinPagos ? 'md:grid md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]' : ''" data-cobro-columnas>
+                        <div class="min-w-0 md:pr-6">
+                            <!-- Pedido: total, adelanto ya recibido y saldo que entra hoy -->
+                            <div v-if="pedidoEnVenta" class="mb-4 rounded-xl bg-emerald-50 p-4 text-sm dark:bg-emerald-950/40" data-pos-pedido-resumen>
+                                <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300">
+                                    <span>Total</span>
+                                    <span class="tabular-nums">{{ dinero(total) }}</span>
+                                </div>
+                                <div v-if="adelantoAplicado > 0" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-adelanto>
+                                    <span>Adelanto ya recibido</span>
+                                    <span class="tabular-nums">− {{ dinero(adelantoAplicado) }}</span>
+                                </div>
+                                <div v-if="detraccionVenta" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-pedido-detraccion>
+                                    <span>Detracción (la deposita el cliente)</span>
+                                    <span class="tabular-nums">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
+                                </div>
+                                <div v-if="retencionVenta" class="mt-1 flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-pos-pedido-retencion>
+                                    <span>Retención (tu cliente la paga a SUNAT)</span>
+                                    <span class="tabular-nums">− {{ dinero(retencionVenta.monto) }}</span>
+                                </div>
+                                <div v-if="!adelantoExcedeNeto" class="mt-2 flex justify-between gap-3 border-t border-emerald-200 pt-2 text-base font-semibold dark:border-emerald-900/60" data-pos-saldo>
+                                    <span>Saldo a cobrar</span>
+                                    <!-- nunca un saldo negativo: con más adelanto que neto el aviso de abajo explica qué hacer -->
+                                    <span class="tabular-nums text-emerald-800 dark:text-emerald-300">{{ dinero(Math.max(0, aCobrar)) }}</span>
+                                </div>
+                                <!-- más adelanto que lo que el cliente paga con la detracción: así no se puede entregar -->
+                                <p
+                                    v-if="avisoAdelantoExcedeNeto"
+                                    class="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-medium text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+                                    data-pos-adelanto-excede
+                                >
+                                    {{ avisoAdelantoExcedeNeto }}
+                                </p>
+                                <p v-else-if="adelantoAplicado > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
+                                    El adelanto ya entró a caja el día que lo dejaron; hoy solo entra el saldo.
+                                </p>
+                            </div>
 
-                    <!-- Canal de venta (opción de la empresa) -->
-                    <template v-if="usaCanalVenta">
-                        <p class="mb-1.5 text-sm font-medium">Canal de venta</p>
-                        <div class="mb-3 grid grid-cols-2 gap-2" data-canal-venta>
-                            <button
-                                v-for="c in [{ valor: 'tienda', texto: 'Tienda' }, { valor: 'online', texto: 'Online' }]"
-                                :key="c.valor"
-                                type="button"
-                                class="h-10 rounded-xl border text-sm font-medium transition-colors"
-                                :class="canalVenta === c.valor
-                                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                                    : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                                :aria-pressed="canalVenta === c.valor"
-                                @click="canalVenta = c.valor"
-                            >
-                                {{ c.texto }}
-                            </button>
-                        </div>
-                    </template>
+                            <!-- Cliente: se puede elegir, cambiar o crear sin cerrar el cobro -->
+                            <p class="mb-1.5 text-sm font-medium">Cliente <span v-if="tipoComprobante !== '01'" class="font-normal text-neutral-400">(opcional)</span></p>
+                            <div class="mb-3" data-cobro-cliente>
+                                <SelectorCliente
+                                    en-cobro
+                                    v-model:busqueda="buscarCliente"
+                                    :cliente="clienteSeleccionado"
+                                    :resultados="resultadosCliente"
+                                    :es-agente="clienteEsAgente"
+                                    :puede-crear="puede('clientes.gestionar')"
+                                    @elegir="elegirCliente"
+                                    @quitar="clienteSeleccionado = null"
+                                    @nuevo="abrirModalCliente"
+                                />
+                            </div>
 
-                    <!-- Tipo de comprobante -->
-                    <p class="mb-1.5 text-sm font-medium">Comprobante</p>
-                    <div class="grid gap-2" :class="!facturacionElectronica ? 'grid-cols-1' : esRus ? 'grid-cols-2' : 'grid-cols-3'">
-                        <button
-                            class="h-10 rounded-xl border text-sm font-medium transition-colors"
-                            :class="tipoComprobante === '00'
-                                ? 'border-emerald-600 bg-emerald-600 text-white'
-                                : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                            @click="tipoComprobante = '00'"
-                        >
-                            Nota de venta
-                        </button>
-                        <button
-                            v-if="facturacionElectronica"
-                            class="h-10 rounded-xl border text-sm font-medium transition-colors"
-                            :class="tipoComprobante === '03'
-                                ? 'border-emerald-600 bg-emerald-600 text-white'
-                                : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                            @click="tipoComprobante = '03'"
-                        >
-                            Boleta
-                        </button>
-                        <button
-                            v-if="facturacionElectronica && !esRus"
-                            class="h-10 rounded-xl border text-sm font-medium transition-colors"
-                            :class="tipoComprobante === '01'
-                                ? 'border-emerald-600 bg-emerald-600 text-white'
-                                : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                            @click="tipoComprobante = '01'"
-                        >
-                            Factura
-                        </button>
-                    </div>
-                    <p
-                        v-if="facturaSinRuc"
-                        class="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
-                    >
-                        La factura necesita un cliente con RUC. Búscalo o créalo antes de cobrar.
-                    </p>
-
-                    <!-- N.º de orden de compra del cliente (opción de la empresa): sale impreso y, en factura y boleta, va a SUNAT -->
-                    <div v-if="ordenCliente" class="mt-3" data-pos-orden-cliente-campo>
-                        <label class="mb-1 block text-sm font-medium" for="pos_orden_compra_cliente">
-                            N.º de orden de compra del cliente
-                            <span class="font-normal text-neutral-400">(opcional)</span>
-                        </label>
-                        <input
-                            id="pos_orden_compra_cliente"
-                            v-model="ordenCompraCliente"
-                            type="text"
-                            maxlength="20"
-                            autocomplete="off"
-                            :class="[claseInput, ordenClienteInvalida ? 'border-red-400 focus:border-red-500 focus:ring-red-400/30 dark:border-red-500/60' : '']"
-                            placeholder="Ej. 5100000889"
-                            :aria-invalid="ordenClienteInvalida"
-                            data-pos-orden-cliente
-                        />
-                        <p v-if="ordenClienteInvalida" class="mt-1 text-xs text-red-600 dark:text-red-400" data-pos-orden-cliente-error>
-                            Usa solo letras, números, espacio, punto, guion, guion bajo o barra, y empieza por una letra o un número.
-                        </p>
-                    </div>
-
-                    <!-- Detracción (opción de la empresa; solo en facturas): cuánto deposita el cliente en el banco y cuánto paga al negocio -->
-                    <template v-if="esFacturaConDetraccion">
-                        <!-- dos tipos en la misma factura: hay que elegir uno -->
-                        <div
-                            v-if="mezclaPendiente"
-                            class="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
-                            data-detraccion-mezcla
-                        >
-                            <!-- quien no puede ajustar no tiene nada que elegir: se le dice qué hacer -->
-                            <p v-if="!puedeAjustarDetraccion" class="font-medium">
-                                Esta factura mezcla dos tipos de detracción. Haz dos facturas, o pide a un administrador que elija cuál aplicar.
-                            </p>
-                            <template v-else>
-                                <p class="font-semibold">Esta factura mezcla dos tipos de detracción</p>
-                                <p class="mt-0.5 text-xs">SUNAT acepta solo uno por factura. Toca el que corresponde, o cierra y haz dos facturas.</p>
-                                <div class="mt-2 grid gap-2">
+                            <!-- Canal de venta (opción de la empresa) -->
+                            <template v-if="usaCanalVenta">
+                                <p class="mb-1.5 text-sm font-medium">Canal de venta</p>
+                                <div class="mb-3 grid grid-cols-2 gap-2" data-canal-venta>
                                     <button
-                                        v-for="opcion in mezclaDetraccion"
-                                        :key="opcion.codigo"
+                                        v-for="c in [{ valor: 'tienda', texto: 'Tienda' }, { valor: 'online', texto: 'Online' }]"
+                                        :key="c.valor"
                                         type="button"
-                                        class="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left text-sm font-medium text-neutral-800 hover:border-emerald-500 dark:border-amber-900/60 dark:bg-neutral-900 dark:text-neutral-100"
-                                        :data-detraccion-elegir="opcion.codigo"
-                                        @click="elegirDetraccionDeMezcla(opcion)"
+                                        class="h-10 rounded-xl border text-sm font-medium transition-colors"
+                                        :class="canalVenta === c.valor
+                                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                                            : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                        :aria-pressed="canalVenta === c.valor"
+                                        @click="canalVenta = c.valor"
                                     >
-                                        <span class="min-w-0">{{ nombreDetraccion(opcion.codigo) }}</span>
-                                        <span class="flex shrink-0 items-center gap-1 tabular-nums">
-                                            {{ porcentajeTexto(opcion.porcentaje) }}
-                                            <ChevronRight class="size-4 text-neutral-400" />
-                                        </span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="inline-flex min-h-10 items-center justify-self-start rounded-xl px-2 text-sm font-semibold text-amber-800 underline hover:text-amber-950 dark:text-amber-300 dark:hover:text-amber-100"
-                                        data-detraccion-quitar
-                                        @click="quitarDetraccion"
-                                    >
-                                        Cobrar sin detracción
+                                        {{ c.texto }}
                                     </button>
                                 </div>
                             </template>
-                        </div>
 
-                        <!-- la venta lleva detracción -->
-                        <div
-                            v-else-if="detraccionVenta"
-                            class="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-neutral-700 dark:bg-neutral-950/60"
-                            data-detraccion-resumen
-                        >
-                            <div class="flex min-h-10 items-center justify-between gap-2">
-                                <p class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
-                                    <Landmark class="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
-                                    Detracción
+                            <!-- Tipo de comprobante -->
+                            <p class="mb-1.5 text-sm font-medium">Comprobante</p>
+                            <div class="grid gap-2" :class="!facturacionElectronica ? 'grid-cols-1' : esRus ? 'grid-cols-2' : 'grid-cols-3'">
+                                <button
+                                    class="h-10 rounded-xl border text-sm font-medium transition-colors"
+                                    :class="tipoComprobante === '00'
+                                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    @click="tipoComprobante = '00'"
+                                >
+                                    Nota de venta
+                                </button>
+                                <button
+                                    v-if="facturacionElectronica"
+                                    class="h-10 rounded-xl border text-sm font-medium transition-colors"
+                                    :class="tipoComprobante === '03'
+                                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    @click="tipoComprobante = '03'"
+                                >
+                                    Boleta
+                                </button>
+                                <button
+                                    v-if="facturacionElectronica && !esRus"
+                                    class="h-10 rounded-xl border text-sm font-medium transition-colors"
+                                    :class="tipoComprobante === '01'
+                                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    @click="tipoComprobante = '01'"
+                                >
+                                    Factura
+                                </button>
+                            </div>
+                            <p
+                                v-if="facturaSinRuc"
+                                class="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
+                            >
+                                La factura necesita un cliente con RUC. Búscalo o créalo antes de cobrar.
+                            </p>
+
+                            <!-- N.º de orden de compra del cliente (opción de la empresa): sale impreso y, en factura y boleta, va a SUNAT -->
+                            <div v-if="ordenCliente" class="mt-3" data-pos-orden-cliente-campo>
+                                <label class="mb-1 block text-sm font-medium" for="pos_orden_compra_cliente">
+                                    N.º de orden de compra del cliente
+                                    <span class="font-normal text-neutral-400">(opcional)</span>
+                                </label>
+                                <input
+                                    id="pos_orden_compra_cliente"
+                                    v-model="ordenCompraCliente"
+                                    type="text"
+                                    maxlength="20"
+                                    autocomplete="off"
+                                    :class="[claseInput, ordenClienteInvalida ? 'border-red-400 focus:border-red-500 focus:ring-red-400/30 dark:border-red-500/60' : '']"
+                                    placeholder="Ej. 5100000889"
+                                    :aria-invalid="ordenClienteInvalida"
+                                    data-pos-orden-cliente
+                                />
+                                <p v-if="ordenClienteInvalida" class="mt-1 text-xs text-red-600 dark:text-red-400" data-pos-orden-cliente-error>
+                                    Usa solo letras, números, espacio, punto, guion, guion bajo o barra, y empieza por una letra o un número.
                                 </p>
-                                <div v-if="puedeAjustarDetraccion && !editorDetraccion" class="flex shrink-0 gap-2">
-                                    <button
-                                        type="button"
-                                        class="inline-flex min-h-10 items-center rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                                        data-detraccion-cambiar
-                                        @click="abrirEditorDetraccion"
+                            </div>
+
+                            <!-- Detracción (opción de la empresa; solo en facturas): cuánto deposita el cliente en el banco y cuánto paga al negocio -->
+                            <template v-if="esFacturaConDetraccion">
+                                <!-- dos tipos en la misma factura: hay que elegir uno -->
+                                <div
+                                    v-if="mezclaPendiente"
+                                    class="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+                                    data-detraccion-mezcla
+                                >
+                                    <!-- quien no puede ajustar no tiene nada que elegir: se le dice qué hacer -->
+                                    <p v-if="!puedeAjustarDetraccion" class="font-medium">
+                                        Esta factura mezcla dos tipos de detracción. Haz dos facturas, o pide a un administrador que elija cuál aplicar.
+                                    </p>
+                                    <template v-else>
+                                        <p class="font-semibold">Esta factura mezcla dos tipos de detracción</p>
+                                        <p class="mt-0.5 text-xs">SUNAT acepta solo uno por factura. Toca el que corresponde, o cierra y haz dos facturas.</p>
+                                        <div class="mt-2 grid gap-2">
+                                            <button
+                                                v-for="opcion in mezclaDetraccion"
+                                                :key="opcion.codigo"
+                                                type="button"
+                                                class="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left text-sm font-medium text-neutral-800 hover:border-emerald-500 dark:border-amber-900/60 dark:bg-neutral-900 dark:text-neutral-100"
+                                                :data-detraccion-elegir="opcion.codigo"
+                                                @click="elegirDetraccionDeMezcla(opcion)"
+                                            >
+                                                <span class="min-w-0">{{ nombreDetraccion(opcion.codigo) }}</span>
+                                                <span class="flex shrink-0 items-center gap-1 tabular-nums">
+                                                    {{ porcentajeTexto(opcion.porcentaje) }}
+                                                    <ChevronRight class="size-4 text-neutral-400" />
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="inline-flex min-h-10 items-center justify-self-start rounded-xl px-2 text-sm font-semibold text-amber-800 underline hover:text-amber-950 dark:text-amber-300 dark:hover:text-amber-100"
+                                                data-detraccion-quitar
+                                                @click="quitarDetraccion"
+                                            >
+                                                Cobrar sin detracción
+                                            </button>
+                                        </div>
+                                    </template>
+                                </div>
+
+                                <!-- la venta lleva detracción -->
+                                <div
+                                    v-else-if="detraccionVenta"
+                                    class="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-neutral-700 dark:bg-neutral-950/60"
+                                    data-detraccion-resumen
+                                >
+                                    <div class="flex min-h-10 items-center justify-between gap-2">
+                                        <p class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
+                                            <Landmark class="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
+                                            Detracción
+                                        </p>
+                                        <div v-if="puedeAjustarDetraccion && !editorDetraccion" class="flex shrink-0 gap-2">
+                                            <button
+                                                type="button"
+                                                class="inline-flex min-h-10 items-center rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                                data-detraccion-cambiar
+                                                @click="abrirEditorDetraccion"
+                                            >
+                                                Cambiar
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="inline-flex min-h-10 items-center rounded-xl px-3 text-sm font-semibold text-neutral-600 hover:bg-stone-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                                data-detraccion-quitar
+                                                @click="quitarDetraccion"
+                                            >
+                                                No aplicar
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <p class="truncate font-medium" :title="detraccionVenta.nombre" data-detraccion-tipo>{{ detraccionVenta.nombre }}</p>
+                                    <!-- la cuenta, como una resta: total − lo que deposita el cliente = lo que paga al negocio -->
+                                    <div class="mt-2 space-y-1.5 border-t border-stone-200 pt-2 dark:border-neutral-700">
+                                        <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-detraccion-total>
+                                            <span>Total de la factura</span>
+                                            <span class="shrink-0 tabular-nums">{{ dinero(total) }}</span>
+                                        </div>
+                                        <div class="text-neutral-600 dark:text-neutral-300" data-detraccion-deposito>
+                                            <div class="flex justify-between gap-3">
+                                                <span class="min-w-0">Detracción {{ porcentajeTexto(detraccionVenta.porcentaje) }} · la deposita el cliente en tu cuenta del Banco de la Nación</span>
+                                                <span class="shrink-0 tabular-nums">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
+                                            </div>
+                                            <!-- en dólares: el depósito se hace siempre en soles -->
+                                            <p v-if="enDolares" class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-deposito-soles>
+                                                El cliente deposita {{ soles(detraccionVenta.monto) }} en soles (cambio S/ {{ Number(tcVenta).toFixed(3) }})
+                                            </p>
+                                        </div>
+                                        <div class="flex items-baseline justify-between gap-3 border-t border-stone-200 pt-1.5 dark:border-neutral-700" data-detraccion-neto>
+                                            <span class="font-semibold">{{ condicion === 'credito' ? 'El cliente te queda debiendo' : 'El cliente te paga a ti' }}</span>
+                                            <span class="shrink-0 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{{ dinero(detraccionVenta.neto) }}</span>
+                                        </div>
+                                    </div>
+                                    <p class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-nota>
+                                        No es un descuento: esos {{ soles(detraccionVenta.monto) }} también son tuyos, llegan a tu cuenta del Banco de la Nación.
+                                    </p>
+                                    <p
+                                        v-if="detraccionSinCuenta"
+                                        class="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
+                                        data-detraccion-sin-cuenta
                                     >
-                                        Cambiar
-                                    </button>
+                                        Falta tu cuenta de detracciones del Banco de la Nación: sin ella no se puede emitir esta factura.
+                                        <Link v-if="puede('empresa.gestionar')" href="/empresa" class="font-semibold underline">Regístrala en Configuración → Empresa</Link>
+                                        <template v-else>Pide al administrador que la registre en Configuración → Empresa.</template>
+                                    </p>
+                                </div>
+
+                                <!-- el cajero la quitó -->
+                                <p
+                                    v-else-if="detraccionQuitada"
+                                    class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-stone-200 py-1 pr-1 pl-3 text-sm text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
+                                    data-detraccion-quitada
+                                >
+                                    <!-- (si al quitarla la factura queda con retención del IGV, ya no se cobra el total: lo explica su bloque) -->
+                                    <span>{{ retencionVenta ? 'Sin detracción: ahora aplica la retención.' : 'Sin detracción: se cobra el total.' }}</span>
                                     <button
                                         type="button"
-                                        class="inline-flex min-h-10 items-center rounded-xl px-3 text-sm font-semibold text-neutral-600 hover:bg-stone-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                        data-detraccion-quitar
-                                        @click="quitarDetraccion"
+                                        class="inline-flex min-h-10 items-center rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                        data-detraccion-restablecer
+                                        @click="restablecerDetraccion"
+                                    >
+                                        Volver a aplicarla
+                                    </button>
+                                </p>
+
+                                <!-- ningún producto la lleva: se puede agregar a mano (con retención, el enlace va dentro de su bloque) -->
+                                <button
+                                    v-else-if="puedeAgregarDetraccion && !editorDetraccion && !retencionVenta"
+                                    type="button"
+                                    class="mt-2 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                    data-detraccion-agregar
+                                    @click="abrirEditorDetraccion"
+                                >
+                                    <Plus class="size-4" />
+                                    Agregar detracción a esta factura
+                                </button>
+
+                                <!-- elegir tipo y porcentaje -->
+                                <div
+                                    v-if="editorDetraccionAbierto"
+                                    class="mt-2 rounded-xl border border-stone-200 p-3 dark:border-neutral-700"
+                                    data-detraccion-editor
+                                >
+                                    <label class="mb-1 block text-sm font-medium" for="detraccion_tipo">Tipo de detracción</label>
+                                    <select
+                                        id="detraccion_tipo"
+                                        v-model="editorDetraccion.codigo"
+                                        :class="claseInput"
+                                        data-detraccion-editor-codigo
+                                        @change="alElegirTipoDetraccion"
+                                    >
+                                        <option value="" disabled>Elige el tipo</option>
+                                        <optgroup v-for="g in gruposCatalogoDetraccion" :key="g.nombre" :label="g.nombre">
+                                            <option v-for="d in g.opciones" :key="d.codigo" :value="d.codigo">{{ etiquetaDetraccion(d) }}</option>
+                                        </optgroup>
+                                    </select>
+                                    <div class="mt-2 flex items-end gap-2">
+                                        <div class="w-28 shrink-0">
+                                            <label class="mb-1 block text-sm font-medium" for="detraccion_pct">Porcentaje</label>
+                                            <div class="relative">
+                                                <input
+                                                    id="detraccion_pct"
+                                                    v-model="editorDetraccion.porcentaje"
+                                                    type="number"
+                                                    inputmode="decimal"
+                                                    step="0.01"
+                                                    min="0.01"
+                                                    max="100"
+                                                    :class="[claseInput, 'sin-flechas pr-8 text-right']"
+                                                    data-detraccion-editor-porcentaje
+                                                />
+                                                <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-neutral-400">%</span>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="h-10 min-w-0 flex-1 rounded-xl border border-emerald-600 bg-white px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-transparent dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                            :disabled="!editorDetraccionValido"
+                                            data-detraccion-editor-aplicar
+                                            @click="aplicarEditorDetraccion"
+                                        >
+                                            Aplicar
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="h-10 shrink-0 rounded-xl border border-stone-300 px-3 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                                            data-detraccion-editor-cancelar
+                                            @click="editorDetraccion = null"
+                                        >
+                                            Cancelar
+                                        </button>
+                                    </div>
+                                    <!-- lo que resultaría con lo elegido, antes de aplicarlo -->
+                                    <p v-if="vistaEditorDetraccion && vistaEditorDetraccion.neto > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-editor-vista>
+                                        Con este tipo el cliente te paga {{ dinero(vistaEditorDetraccion.neto) }} y deposita {{ soles(vistaEditorDetraccion.monto) }}
+                                    </p>
+                                    <p v-else-if="vistaEditorDetraccion" class="mt-2 text-xs text-red-600 dark:text-red-400" data-detraccion-editor-vista>
+                                        Con ese porcentaje la detracción iguala o supera el total de la factura.
+                                    </p>
+                                </div>
+                            </template>
+
+                            <!-- Retención del IGV (opción de la empresa; solo en facturas a un agente de retención y nunca junto a la
+                                 detracción): cuánto retiene el cliente y cuánto paga al negocio -->
+                            <div
+                                v-if="retencionVenta"
+                                class="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-neutral-700 dark:bg-neutral-950/60"
+                                data-retencion-resumen
+                            >
+                                <div class="flex min-h-10 items-center justify-between gap-2">
+                                    <p class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
+                                        <BadgePercent class="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
+                                        Retención
+                                    </p>
+                                    <button
+                                        v-if="puedeAjustarRetencion"
+                                        type="button"
+                                        class="inline-flex min-h-10 shrink-0 items-center rounded-xl px-3 text-sm font-semibold text-neutral-600 hover:bg-stone-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        data-retencion-quitar
+                                        @click="quitarRetencion"
                                     >
                                         No aplicar
                                     </button>
                                 </div>
-                            </div>
-                            <p class="truncate font-medium" :title="detraccionVenta.nombre" data-detraccion-tipo>{{ detraccionVenta.nombre }}</p>
-                            <!-- la cuenta, como una resta: total − lo que deposita el cliente = lo que paga al negocio -->
-                            <div class="mt-2 space-y-1.5 border-t border-stone-200 pt-2 dark:border-neutral-700">
-                                <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-detraccion-total>
-                                    <span>Total de la factura</span>
-                                    <span class="shrink-0 tabular-nums">{{ dinero(total) }}</span>
-                                </div>
-                                <div class="text-neutral-600 dark:text-neutral-300" data-detraccion-deposito>
-                                    <div class="flex justify-between gap-3">
-                                        <span class="min-w-0">Detracción {{ porcentajeTexto(detraccionVenta.porcentaje) }} · la deposita el cliente en tu cuenta del Banco de la Nación</span>
-                                        <span class="shrink-0 tabular-nums">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
+                                <p class="truncate font-medium" data-retencion-tipo>Tu cliente es agente de retención</p>
+                                <!-- la cuenta, como una resta: total − lo que retiene el cliente = lo que paga al negocio -->
+                                <div class="mt-2 space-y-1.5 border-t border-stone-200 pt-2 dark:border-neutral-700">
+                                    <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-retencion-total>
+                                        <span>Total de la factura</span>
+                                        <span class="shrink-0 tabular-nums">{{ dinero(total) }}</span>
                                     </div>
-                                    <!-- en dólares: el depósito se hace siempre en soles -->
-                                    <p v-if="enDolares" class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-deposito-soles>
-                                        El cliente deposita {{ soles(detraccionVenta.monto) }} en soles (cambio S/ {{ Number(tcVenta).toFixed(3) }})
-                                    </p>
+                                    <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-retencion-monto>
+                                        <span class="min-w-0">Retención {{ porcentajeTexto(retencionVenta.porcentaje) }} · tu cliente la paga a SUNAT a tu nombre</span>
+                                        <span class="shrink-0 tabular-nums">− {{ dinero(retencionVenta.monto) }}</span>
+                                    </div>
+                                    <div class="flex items-baseline justify-between gap-3 border-t border-stone-200 pt-1.5 dark:border-neutral-700" data-retencion-neto>
+                                        <span class="font-semibold">{{ condicion === 'credito' ? 'El cliente te queda debiendo' : 'El cliente te paga a ti' }}</span>
+                                        <span class="shrink-0 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{{ dinero(retencionVenta.neto) }}</span>
+                                    </div>
                                 </div>
-                                <div class="flex items-baseline justify-between gap-3 border-t border-stone-200 pt-1.5 dark:border-neutral-700" data-detraccion-neto>
-                                    <span class="font-semibold">{{ condicion === 'credito' ? 'El cliente te queda debiendo' : 'El cliente te paga a ti' }}</span>
-                                    <span class="shrink-0 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{{ dinero(detraccionVenta.neto) }}</span>
-                                </div>
+                                <p class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400" data-retencion-nota>
+                                    No es un descuento: esos {{ dinero(retencionVenta.monto) }} se restan del IGV que pagas a SUNAT. Tu cliente te dará un comprobante de retención.
+                                </p>
+                                <!-- la factura lleva detracción y ningún producto la trae: se cambia la retención por la detracción -->
+                                <button
+                                    v-if="puedeAgregarDetraccion && !editorDetraccion"
+                                    type="button"
+                                    class="mt-2 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                    data-detraccion-agregar
+                                    @click="abrirEditorDetraccion"
+                                >
+                                    <Plus class="size-4" />
+                                    ¿Lleva detracción? Cambiar por detracción
+                                </button>
                             </div>
-                            <p class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-nota>
-                                No es un descuento: esos {{ soles(detraccionVenta.monto) }} también son tuyos, llegan a tu cuenta del Banco de la Nación.
-                            </p>
+
+                            <!-- el cajero decidió no aplicarla -->
                             <p
-                                v-if="detraccionSinCuenta"
-                                class="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
-                                data-detraccion-sin-cuenta
+                                v-else-if="retencionQuitada"
+                                class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-stone-200 py-1 pr-1 pl-3 text-sm text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
+                                data-retencion-quitada
                             >
-                                Falta tu cuenta de detracciones del Banco de la Nación: sin ella no se puede emitir esta factura.
-                                <Link v-if="puede('empresa.gestionar')" href="/empresa" class="font-semibold underline">Regístrala en Configuración → Empresa</Link>
-                                <template v-else>Pide al administrador que la registre en Configuración → Empresa.</template>
+                                <span>Sin retención: se cobra el total.</span>
+                                <button
+                                    type="button"
+                                    class="inline-flex min-h-10 items-center rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                    data-retencion-restablecer
+                                    @click="restablecerRetencion"
+                                >
+                                    Volver a aplicarla
+                                </button>
+                            </p>
+
+                            <!-- Condición -->
+                            <p class="mt-4 mb-1.5 text-sm font-medium">Condición</p>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button
+                                    class="h-10 rounded-xl border text-sm font-medium transition-colors"
+                                    :class="condicion === 'contado'
+                                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    @click="condicion = 'contado'"
+                                >
+                                    Contado
+                                </button>
+                                <button
+                                    class="h-10 rounded-xl border text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                                    :class="condicion === 'credito'
+                                        ? 'border-amber-500 bg-amber-500 text-white'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :disabled="!puedeFiar || adelantoAplicado > 0"
+                                    :title="adelantoAplicado > 0 ? 'Un pedido con adelanto se entrega al contado' : !clienteSeleccionado ? 'Elige un cliente' : !puedeFiar ? 'El cliente no tiene línea de crédito' : undefined"
+                                    data-condicion-credito
+                                    @click="condicion = 'credito'"
+                                >
+                                    Crédito (fiado)
+                                </button>
+                            </div>
+                            <p v-if="adelantoAplicado > 0" class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
+                                Un pedido con adelanto se entrega al contado.
+                            </p>
+                            <p v-else-if="!clienteSeleccionado" class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
+                                Para fiar, primero elige un cliente.
+                            </p>
+                            <p v-else-if="!puedeFiar" class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500" data-sin-linea-credito>
+                                Este cliente no tiene línea de crédito.
                             </p>
                         </div>
+                        <div v-if="condicion === 'credito' || sinSaldo || !sinPagos" class="min-w-0 md:border-l md:border-stone-200 md:pl-6 md:dark:border-neutral-800">
+                            <!-- Crédito: abono opcional y resumen -->
+                            <div v-if="condicion === 'credito'" class="mt-4 rounded-xl bg-amber-50 p-4 text-sm md:mt-0 dark:bg-amber-950/40" data-credito-resumen>
+                                <div class="flex justify-between gap-3">
+                                    <span class="text-neutral-600 dark:text-neutral-300">Crédito disponible</span>
+                                    <span class="shrink-0 font-semibold">{{ soles(creditoDisponible) }}</span>
+                                </div>
+                                <!-- la línea de crédito está en soles: la deuda en dólares se compara por su equivalente -->
+                                <p v-if="enDolares" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-credito-equivalente>
+                                    La deuda de {{ dinero(Math.max(0, saldoCredito)) }} equivale a {{ soles(Math.max(0, saldoCreditoSoles)) }} al tipo de cambio de hoy (S/ {{ Number(tcVenta).toFixed(3) }}).
+                                </p>
 
-                        <!-- el cajero la quitó -->
-                        <p
-                            v-else-if="detraccionQuitada"
-                            class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-stone-200 py-1 pr-1 pl-3 text-sm text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
-                            data-detraccion-quitada
-                        >
-                            <!-- (si al quitarla la factura queda con retención del IGV, ya no se cobra el total: lo explica su bloque) -->
-                            <span>{{ retencionVenta ? 'Sin detracción: ahora aplica la retención.' : 'Sin detracción: se cobra el total.' }}</span>
-                            <button
-                                type="button"
-                                class="inline-flex min-h-10 items-center rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                                data-detraccion-restablecer
-                                @click="restablecerDetraccion"
-                            >
-                                Volver a aplicarla
-                            </button>
-                        </p>
+                                <!-- ¿paga algo ahora? toda la fila es pulsable: en el celular el interruptor solo es chico -->
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    :aria-checked="abono.activo"
+                                    class="mt-3 flex h-11 w-full items-center justify-between gap-3 rounded-xl border border-amber-200 bg-white px-3 text-left dark:border-amber-900/60 dark:bg-neutral-900"
+                                    data-abono-toggle
+                                    @click="alternarAbono"
+                                >
+                                    <span class="font-medium">¿Paga algo ahora?</span>
+                                    <span
+                                        class="relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors"
+                                        :class="abono.activo ? 'bg-amber-500' : 'bg-stone-300 dark:bg-neutral-700'"
+                                    >
+                                        <span class="absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform" :class="abono.activo ? 'translate-x-5' : ''" />
+                                    </span>
+                                </button>
 
-                        <!-- ningún producto la lleva: se puede agregar a mano (con retención, el enlace va dentro de su bloque) -->
-                        <button
-                            v-else-if="puedeAgregarDetraccion && !editorDetraccion && !retencionVenta"
-                            type="button"
-                            class="mt-2 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                            data-detraccion-agregar
-                            @click="abrirEditorDetraccion"
-                        >
-                            <Plus class="size-4" />
-                            Agregar detracción a esta factura
-                        </button>
-
-                        <!-- elegir tipo y porcentaje -->
-                        <div
-                            v-if="editorDetraccionAbierto"
-                            class="mt-2 rounded-xl border border-stone-200 p-3 dark:border-neutral-700"
-                            data-detraccion-editor
-                        >
-                            <label class="mb-1 block text-sm font-medium" for="detraccion_tipo">Tipo de detracción</label>
-                            <select
-                                id="detraccion_tipo"
-                                v-model="editorDetraccion.codigo"
-                                :class="claseInput"
-                                data-detraccion-editor-codigo
-                                @change="alElegirTipoDetraccion"
-                            >
-                                <option value="" disabled>Elige el tipo</option>
-                                <optgroup v-for="g in gruposCatalogoDetraccion" :key="g.nombre" :label="g.nombre">
-                                    <option v-for="d in g.opciones" :key="d.codigo" :value="d.codigo">{{ etiquetaDetraccion(d) }}</option>
-                                </optgroup>
-                            </select>
-                            <div class="mt-2 flex items-end gap-2">
-                                <div class="w-28 shrink-0">
-                                    <label class="mb-1 block text-sm font-medium" for="detraccion_pct">Porcentaje</label>
+                                <template v-if="abono.activo">
+                                    <label class="mt-3 mb-1 block text-sm font-medium" for="abono_monto">Paga ahora</label>
                                     <div class="relative">
+                                        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">{{ simbolo }}</span>
                                         <input
-                                            id="detraccion_pct"
-                                            v-model="editorDetraccion.porcentaje"
+                                            id="abono_monto"
+                                            ref="inputAbono"
+                                            v-model="abono.monto"
                                             type="number"
                                             inputmode="decimal"
                                             step="0.01"
-                                            min="0.01"
-                                            max="100"
-                                            :class="[claseInput, 'sin-flechas pr-8 text-right']"
-                                            data-detraccion-editor-porcentaje
+                                            min="0"
+                                            :max="totalNeto"
+                                            placeholder="0.00"
+                                            class="sin-flechas h-11 w-full rounded-xl border border-stone-300 bg-white pr-3 text-right text-base font-semibold focus:border-amber-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                            :class="enDolares ? 'pl-12' : 'pl-9'"
+                                            data-abono-monto
+                                            @focus="$event.target.select()"
+                                            @blur="normalizarMontoAbono"
                                         />
-                                        <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-neutral-400">%</span>
+                                    </div>
+                                </template>
+
+                                <!-- resumen: cuánto paga y cuánto queda fiado, pegado al monto para verlo sin hacer scroll -->
+                                <div class="mt-3 space-y-1 border-t border-amber-200 pt-3 dark:border-amber-900/60">
+                                    <div class="flex justify-between text-neutral-600 dark:text-neutral-300">
+                                        <span>{{ detraccionVenta || retencionVenta ? 'Total de la factura' : 'Total de la venta' }}</span>
+                                        <span>{{ dinero(total) }}</span>
+                                    </div>
+                                    <div v-if="detraccionVenta" class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-credito-detraccion>
+                                        <span class="min-w-0">Detracción · la deposita el cliente en el banco</span>
+                                        <span class="shrink-0">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
+                                    </div>
+                                    <div v-if="retencionVenta" class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-credito-retencion>
+                                        <span class="min-w-0">Retención · tu cliente la paga a SUNAT</span>
+                                        <span class="shrink-0">− {{ dinero(retencionVenta.monto) }}</span>
+                                    </div>
+                                    <div v-if="abono.activo" class="flex justify-between text-neutral-600 dark:text-neutral-300" data-abono-acuenta>
+                                        <span>A cuenta ({{ medioDe(abono.medio_pago_codigo)?.nombre }})</span>
+                                        <span>− {{ dinero(montoAbono) }}</span>
+                                    </div>
+                                    <div class="flex justify-between text-base font-semibold" data-abono-saldo>
+                                        <span>Queda como deuda</span>
+                                        <span :class="saldoCreditoSoles <= creditoDisponible + 0.001 ? 'text-amber-800 dark:text-amber-300' : 'text-red-700 dark:text-red-400'">{{ dinero(Math.max(0, saldoCredito)) }}</span>
                                     </div>
                                 </div>
-                                <button
-                                    type="button"
-                                    class="h-10 min-w-0 flex-1 rounded-xl border border-emerald-600 bg-white px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-transparent dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                                    :disabled="!editorDetraccionValido"
-                                    data-detraccion-editor-aplicar
-                                    @click="aplicarEditorDetraccion"
+                                <!-- falta el monto: ayuda neutra; lo demás sí es un error -->
+                                <p v-if="abonoAyuda" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400" data-abono-ayuda>{{ abonoAyuda }}</p>
+                                <p
+                                    v-else-if="abonoErrorMensaje || saldoCreditoSoles > creditoDisponible + 0.001"
+                                    class="mt-2 rounded-xl bg-red-100 px-3 py-2 text-xs font-semibold text-red-800 dark:bg-red-500/15 dark:text-red-300"
+                                    data-abono-error
                                 >
-                                    Aplicar
-                                </button>
-                                <button
-                                    type="button"
-                                    class="h-10 shrink-0 rounded-xl border border-stone-300 px-3 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
-                                    data-detraccion-editor-cancelar
-                                    @click="editorDetraccion = null"
-                                >
-                                    Cancelar
-                                </button>
-                            </div>
-                            <!-- lo que resultaría con lo elegido, antes de aplicarlo -->
-                            <p v-if="vistaEditorDetraccion && vistaEditorDetraccion.neto > 0" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400" data-detraccion-editor-vista>
-                                Con este tipo el cliente te paga {{ dinero(vistaEditorDetraccion.neto) }} y deposita {{ soles(vistaEditorDetraccion.monto) }}
-                            </p>
-                            <p v-else-if="vistaEditorDetraccion" class="mt-2 text-xs text-red-600 dark:text-red-400" data-detraccion-editor-vista>
-                                Con ese porcentaje la detracción iguala o supera el total de la factura.
-                            </p>
-                        </div>
-                    </template>
+                                    {{ abonoErrorMensaje ?? `La deuda de ${dinero(saldoCredito)} excede el crédito disponible.` }}
+                                </p>
 
-                    <!-- Retención del IGV (opción de la empresa; solo en facturas a un agente de retención y nunca junto a la
-                         detracción): cuánto retiene el cliente y cuánto paga al negocio -->
-                    <div
-                        v-if="retencionVenta"
-                        class="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-neutral-700 dark:bg-neutral-950/60"
-                        data-retencion-resumen
-                    >
-                        <div class="flex min-h-10 items-center justify-between gap-2">
-                            <p class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
-                                <BadgePercent class="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
-                                Retención
-                            </p>
-                            <button
-                                v-if="puedeAjustarRetencion"
-                                type="button"
-                                class="inline-flex min-h-10 shrink-0 items-center rounded-xl px-3 text-sm font-semibold text-neutral-600 hover:bg-stone-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                data-retencion-quitar
-                                @click="quitarRetencion"
-                            >
-                                No aplicar
-                            </button>
-                        </div>
-                        <p class="truncate font-medium" data-retencion-tipo>Tu cliente es agente de retención</p>
-                        <!-- la cuenta, como una resta: total − lo que retiene el cliente = lo que paga al negocio -->
-                        <div class="mt-2 space-y-1.5 border-t border-stone-200 pt-2 dark:border-neutral-700">
-                            <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-retencion-total>
-                                <span>Total de la factura</span>
-                                <span class="shrink-0 tabular-nums">{{ dinero(total) }}</span>
-                            </div>
-                            <div class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-retencion-monto>
-                                <span class="min-w-0">Retención {{ porcentajeTexto(retencionVenta.porcentaje) }} · tu cliente la paga a SUNAT a tu nombre</span>
-                                <span class="shrink-0 tabular-nums">− {{ dinero(retencionVenta.monto) }}</span>
-                            </div>
-                            <div class="flex items-baseline justify-between gap-3 border-t border-stone-200 pt-1.5 dark:border-neutral-700" data-retencion-neto>
-                                <span class="font-semibold">{{ condicion === 'credito' ? 'El cliente te queda debiendo' : 'El cliente te paga a ti' }}</span>
-                                <span class="shrink-0 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{{ dinero(retencionVenta.neto) }}</span>
-                            </div>
-                        </div>
-                        <p class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400" data-retencion-nota>
-                            No es un descuento: esos {{ dinero(retencionVenta.monto) }} se restan del IGV que pagas a SUNAT. Tu cliente te dará un comprobante de retención.
-                        </p>
-                        <!-- la factura lleva detracción y ningún producto la trae: se cambia la retención por la detracción -->
-                        <button
-                            v-if="puedeAgregarDetraccion && !editorDetraccion"
-                            type="button"
-                            class="mt-2 inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                            data-detraccion-agregar
-                            @click="abrirEditorDetraccion"
-                        >
-                            <Plus class="size-4" />
-                            ¿Lleva detracción? Cambiar por detracción
-                        </button>
-                    </div>
+                                <template v-if="abono.activo">
+                                    <p class="mt-3 mb-1.5 text-sm font-medium">¿Con qué paga?</p>
+                                    <div class="grid grid-cols-3 gap-2" :class="enDolares ? '' : 'sm:grid-cols-5'" data-abono-medios>
+                                        <button
+                                            v-for="m in mediosOrdenados"
+                                            :key="m.codigo"
+                                            type="button"
+                                            class="flex h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-1 text-xs font-medium transition-colors"
+                                            :class="abono.medio_pago_codigo === m.codigo
+                                                ? 'border-amber-500 bg-amber-100 text-amber-900 ring-1 ring-amber-500 dark:bg-amber-900/40 dark:text-amber-200'
+                                                : 'border-stone-300 bg-white text-neutral-600 hover:bg-stone-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white'"
+                                            :data-abono-medio="m.codigo"
+                                            @click="elegirMedioAbono(m.codigo)"
+                                        >
+                                            <component :is="ICONO_MEDIO[m.codigo] ?? Banknote" class="size-4" />
+                                            <span class="w-full truncate text-center">{{ NOMBRE_ABONO[m.codigo] ?? m.nombre }}</span>
+                                        </button>
+                                    </div>
 
-                    <!-- el cajero decidió no aplicarla -->
-                    <p
-                        v-else-if="retencionQuitada"
-                        class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-stone-200 py-1 pr-1 pl-3 text-sm text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
-                        data-retencion-quitada
-                    >
-                        <span>Sin retención: se cobra el total.</span>
-                        <button
-                            type="button"
-                            class="inline-flex min-h-10 items-center rounded-xl px-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                            data-retencion-restablecer
-                            @click="restablecerRetencion"
-                        >
-                            Volver a aplicarla
-                        </button>
-                    </p>
-
-                    <!-- Condición -->
-                    <p class="mt-4 mb-1.5 text-sm font-medium">Condición</p>
-                    <div class="grid grid-cols-2 gap-2">
-                        <button
-                            class="h-10 rounded-xl border text-sm font-medium transition-colors"
-                            :class="condicion === 'contado'
-                                ? 'border-emerald-600 bg-emerald-600 text-white'
-                                : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                            @click="condicion = 'contado'"
-                        >
-                            Contado
-                        </button>
-                        <button
-                            class="h-10 rounded-xl border text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                            :class="condicion === 'credito'
-                                ? 'border-amber-500 bg-amber-500 text-white'
-                                : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                            :disabled="!puedeFiar || adelantoAplicado > 0"
-                            :title="adelantoAplicado > 0 ? 'Un pedido con adelanto se entrega al contado' : !clienteSeleccionado ? 'Elige un cliente en el carrito' : !puedeFiar ? 'El cliente no tiene línea de crédito' : undefined"
-                            data-condicion-credito
-                            @click="condicion = 'credito'"
-                        >
-                            Crédito (fiado)
-                        </button>
-                    </div>
-                    <p v-if="adelantoAplicado > 0" class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
-                        Un pedido con adelanto se entrega al contado.
-                    </p>
-                    <p v-else-if="!clienteSeleccionado" class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
-                        Para fiar, primero elige un cliente en el carrito.
-                    </p>
-
-                    <!-- Crédito: abono opcional y resumen -->
-                    <div v-if="condicion === 'credito'" class="mt-4 rounded-xl bg-amber-50 p-4 text-sm dark:bg-amber-950/40" data-credito-resumen>
-                        <div class="flex justify-between gap-3">
-                            <span class="text-neutral-600 dark:text-neutral-300">Crédito disponible</span>
-                            <span class="shrink-0 font-semibold">{{ soles(creditoDisponible) }}</span>
-                        </div>
-                        <!-- la línea de crédito está en soles: la deuda en dólares se compara por su equivalente -->
-                        <p v-if="enDolares" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-credito-equivalente>
-                            La deuda de {{ dinero(Math.max(0, saldoCredito)) }} equivale a {{ soles(Math.max(0, saldoCreditoSoles)) }} al tipo de cambio de hoy (S/ {{ Number(tcVenta).toFixed(3) }}).
-                        </p>
-
-                        <!-- ¿paga algo ahora? toda la fila es pulsable: en el celular el interruptor solo es chico -->
-                        <button
-                            type="button"
-                            role="switch"
-                            :aria-checked="abono.activo"
-                            class="mt-3 flex h-11 w-full items-center justify-between gap-3 rounded-xl border border-amber-200 bg-white px-3 text-left dark:border-amber-900/60 dark:bg-neutral-900"
-                            data-abono-toggle
-                            @click="alternarAbono"
-                        >
-                            <span class="font-medium">¿Paga algo ahora?</span>
-                            <span
-                                class="relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors"
-                                :class="abono.activo ? 'bg-amber-500' : 'bg-stone-300 dark:bg-neutral-700'"
-                            >
-                                <span class="absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform" :class="abono.activo ? 'translate-x-5' : ''" />
-                            </span>
-                        </button>
-
-                        <template v-if="abono.activo">
-                            <label class="mt-3 mb-1 block text-sm font-medium" for="abono_monto">Paga ahora</label>
-                            <div class="relative">
-                                <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">{{ simbolo }}</span>
-                                <input
-                                    id="abono_monto"
-                                    ref="inputAbono"
-                                    v-model="abono.monto"
-                                    type="number"
-                                    inputmode="decimal"
-                                    step="0.01"
-                                    min="0"
-                                    :max="totalNeto"
-                                    placeholder="0.00"
-                                    class="sin-flechas h-11 w-full rounded-xl border border-stone-300 bg-white pr-3 text-right text-base font-semibold focus:border-amber-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
-                                    :class="enDolares ? 'pl-12' : 'pl-9'"
-                                    data-abono-monto
-                                    @focus="$event.target.select()"
-                                    @blur="normalizarMontoAbono"
-                                />
-                            </div>
-                        </template>
-
-                        <!-- resumen: cuánto paga y cuánto queda fiado, pegado al monto para verlo sin hacer scroll -->
-                        <div class="mt-3 space-y-1 border-t border-amber-200 pt-3 dark:border-amber-900/60">
-                            <div class="flex justify-between text-neutral-600 dark:text-neutral-300">
-                                <span>{{ detraccionVenta || retencionVenta ? 'Total de la factura' : 'Total de la venta' }}</span>
-                                <span>{{ dinero(total) }}</span>
-                            </div>
-                            <div v-if="detraccionVenta" class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-credito-detraccion>
-                                <span class="min-w-0">Detracción · la deposita el cliente en el banco</span>
-                                <span class="shrink-0">− {{ dinero(detraccionVenta.montoMoneda) }}</span>
-                            </div>
-                            <div v-if="retencionVenta" class="flex justify-between gap-3 text-neutral-600 dark:text-neutral-300" data-credito-retencion>
-                                <span class="min-w-0">Retención · tu cliente la paga a SUNAT</span>
-                                <span class="shrink-0">− {{ dinero(retencionVenta.monto) }}</span>
-                            </div>
-                            <div v-if="abono.activo" class="flex justify-between text-neutral-600 dark:text-neutral-300" data-abono-acuenta>
-                                <span>A cuenta ({{ medioDe(abono.medio_pago_codigo)?.nombre }})</span>
-                                <span>− {{ dinero(montoAbono) }}</span>
-                            </div>
-                            <div class="flex justify-between text-base font-semibold" data-abono-saldo>
-                                <span>Queda como deuda</span>
-                                <span :class="saldoCreditoSoles <= creditoDisponible + 0.001 ? 'text-amber-800 dark:text-amber-300' : 'text-red-700 dark:text-red-400'">{{ dinero(Math.max(0, saldoCredito)) }}</span>
-                            </div>
-                        </div>
-                        <!-- falta el monto: ayuda neutra; lo demás sí es un error -->
-                        <p v-if="abonoAyuda" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400" data-abono-ayuda>{{ abonoAyuda }}</p>
-                        <p
-                            v-else-if="abonoErrorMensaje || saldoCreditoSoles > creditoDisponible + 0.001"
-                            class="mt-2 rounded-xl bg-red-100 px-3 py-2 text-xs font-semibold text-red-800 dark:bg-red-500/15 dark:text-red-300"
-                            data-abono-error
-                        >
-                            {{ abonoErrorMensaje ?? `La deuda de ${dinero(saldoCredito)} excede el crédito disponible.` }}
-                        </p>
-
-                        <template v-if="abono.activo">
-                            <p class="mt-3 mb-1.5 text-sm font-medium">¿Con qué paga?</p>
-                            <div class="grid grid-cols-3 gap-2" :class="enDolares ? '' : 'sm:grid-cols-5'" data-abono-medios>
-                                <button
-                                    v-for="m in mediosOrdenados"
-                                    :key="m.codigo"
-                                    type="button"
-                                    class="flex h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-1 text-xs font-medium transition-colors"
-                                    :class="abono.medio_pago_codigo === m.codigo
-                                        ? 'border-amber-500 bg-amber-100 text-amber-900 ring-1 ring-amber-500 dark:bg-amber-900/40 dark:text-amber-200'
-                                        : 'border-stone-300 bg-white text-neutral-600 hover:bg-stone-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white'"
-                                    :data-abono-medio="m.codigo"
-                                    @click="elegirMedioAbono(m.codigo)"
-                                >
-                                    <component :is="ICONO_MEDIO[m.codigo] ?? Banknote" class="size-4" />
-                                    <span class="w-full truncate text-center">{{ NOMBRE_ABONO[m.codigo] ?? m.nombre }}</span>
-                                </button>
-                            </div>
-
-                            <!-- billetera: QR para que el cliente escanee el abono -->
-                            <div v-if="abonoEsBilletera" class="mt-3">
-                                <PanelBilletera
-                                    :codigo="abono.medio_pago_codigo"
-                                    :nombre="medioDe(abono.medio_pago_codigo)?.nombre ?? ''"
-                                    :datos="cobrosQr[abono.medio_pago_codigo] ?? null"
-                                    :monto="montoAbono"
-                                >
-                                    <template #vacio>
-                                        Confirma el abono en tu celular y registra la venta.
-                                    </template>
-                                </PanelBilletera>
-                            </div>
-                            <input
-                                v-if="medioDe(abono.medio_pago_codigo)?.requiere_referencia"
-                                v-model="abono.referencia"
-                                type="text"
-                                :placeholder="referenciaObligatoria(abono.medio_pago_codigo) ? 'N° de operación / referencia' : 'N° de operación (opcional)'"
-                                class="mt-2 h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-amber-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
-                                data-abono-referencia
-                            />
-                        </template>
-                    </div>
-
-                    <!-- Pedido cubierto por el adelanto: no hay nada que cobrar -->
-                    <p
-                        v-if="condicion === 'contado' && sinSaldo"
-                        class="mt-4 rounded-xl bg-emerald-100 px-4 py-2.5 text-sm font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300"
-                        data-pos-sin-saldo
-                    >
-                        ✓ El adelanto cubre el total: no hay nada que cobrar hoy.
-                    </p>
-
-                    <!-- Pagos (solo contado) -->
-                    <template v-if="condicion === 'contado' && !sinPagos">
-                        <p class="mt-4 mb-1.5 text-sm font-medium">Método de pago</p>
-                        <div class="grid grid-cols-3 gap-2" data-medios-pago>
-                            <button
-                                v-for="m in mediosOrdenados"
-                                :key="m.codigo"
-                                type="button"
-                                class="flex h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1 text-xs font-medium transition-colors"
-                                :class="medioUnico === m.codigo
-                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                    : 'border-stone-300 text-neutral-600 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white'"
-                                :data-medio="m.codigo"
-                                @click="elegirMedio(m.codigo)"
-                            >
-                                <component :is="ICONO_MEDIO[m.codigo] ?? Banknote" class="size-5" />
-                                <span class="w-full truncate text-center">{{ NOMBRE_CORTO[m.codigo] ?? m.nombre }}</span>
-                            </button>
-                            <button
-                                type="button"
-                                class="flex h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1 text-xs font-medium transition-colors"
-                                :class="modoMixto
-                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                    : 'border-stone-300 text-neutral-600 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white'"
-                                data-medio="mixto"
-                                @click="activarMixto"
-                            >
-                                <Split class="size-5" />
-                                <span class="w-full truncate text-center">Pago mixto</span>
-                            </button>
-                        </div>
-
-                        <!-- Billetera: el QR del negocio para que el cliente escanee -->
-                        <div v-if="esBilletera" class="mt-3">
-                            <PanelBilletera
-                                :codigo="medioUnico"
-                                :nombre="medioDe(medioUnico)?.nombre ?? ''"
-                                :datos="cobrosQr[medioUnico] ?? null"
-                                :monto="aCobrar"
-                            >
-                                <template #vacio>
-                                    Confirma el pago en tu celular y registra la venta.
-                                    <Link v-if="puede('empresa.gestionar')" href="/empresa/cobros-qr" class="font-semibold text-emerald-700 underline dark:text-emerald-400">Sube tu QR</Link>
-                                    <template v-else>Pide al administrador que suba el QR.</template>
-                                </template>
-                            </PanelBilletera>
-                            <input
-                                v-model="pagos[0].referencia"
-                                type="text"
-                                placeholder="N° de operación (opcional)"
-                                class="mt-2 h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
-                            />
-                        </div>
-
-                        <!-- Tarjeta, transferencia: solo la referencia -->
-                        <div v-else-if="medioUnico && !esEfectivoSimple" class="mt-3">
-                            <label class="mb-1 block text-sm font-medium" for="referencia_pago">
-                                N° de operación
-                                <span v-if="!referenciaObligatoria(medioUnico)" class="font-normal text-neutral-400">(opcional)</span>
-                            </label>
-                            <input
-                                id="referencia_pago"
-                                v-model="pagos[0].referencia"
-                                type="text"
-                                placeholder="N° de operación / referencia"
-                                :class="claseInput"
-                            />
-                        </div>
-
-                        <div v-if="modoMixto" class="mt-3 flex items-center justify-between">
-                            <p class="text-sm font-medium">Pagos</p>
-                            <button
-                                v-if="pagos.length < 4"
-                                class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                                @click="agregarPago"
-                            >
-                                <Plus class="size-3.5" />
-                                Agregar medio
-                            </button>
-                        </div>
-
-                        <div v-if="modoMixto" class="mt-2 space-y-2">
-                            <div
-                                v-for="(p, i) in pagos"
-                                :key="i"
-                                class="rounded-xl border border-stone-200 p-3 dark:border-neutral-700"
-                            >
-                                <div class="flex gap-2">
-                                    <select
-                                        v-model="p.medio_pago_codigo"
-                                        class="h-10 min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
-                                    >
-                                        <option v-for="m in mediosVenta" :key="m.codigo" :value="m.codigo">{{ m.nombre }}</option>
-                                    </select>
+                                    <!-- billetera: QR para que el cliente escanee el abono -->
+                                    <div v-if="abonoEsBilletera" class="mt-3">
+                                        <PanelBilletera
+                                            :codigo="abono.medio_pago_codigo"
+                                            :nombre="medioDe(abono.medio_pago_codigo)?.nombre ?? ''"
+                                            :datos="cobrosQr[abono.medio_pago_codigo] ?? null"
+                                            :monto="montoAbono"
+                                        >
+                                            <template #vacio>
+                                                Confirma el abono en tu celular y registra la venta.
+                                            </template>
+                                        </PanelBilletera>
+                                    </div>
                                     <input
-                                        v-model="p.monto"
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        placeholder="0.00"
-                                        @input="completarResto(i)"
-                                        class="sin-flechas h-10 w-24 shrink-0 rounded-xl sm:w-28 border border-stone-300 bg-white px-3 text-right text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                        v-if="medioDe(abono.medio_pago_codigo)?.requiere_referencia"
+                                        v-model="abono.referencia"
+                                        type="text"
+                                        :placeholder="referenciaObligatoria(abono.medio_pago_codigo) ? 'N° de operación / referencia' : 'N° de operación (opcional)'"
+                                        class="mt-2 h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-amber-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                        data-abono-referencia
                                     />
+                                </template>
+                            </div>
+
+                            <!-- Pedido cubierto por el adelanto: no hay nada que cobrar -->
+                            <p
+                                v-if="condicion === 'contado' && sinSaldo"
+                                class="mt-4 rounded-xl bg-emerald-100 px-4 py-2.5 text-sm font-semibold md:mt-0 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                data-pos-sin-saldo
+                            >
+                                ✓ El adelanto cubre el total: no hay nada que cobrar hoy.
+                            </p>
+
+                            <!-- Pagos (solo contado) -->
+                            <template v-if="condicion === 'contado' && !sinPagos">
+                                <p class="mt-4 mb-1.5 text-sm font-medium md:mt-0">Método de pago</p>
+                                <div class="grid grid-cols-3 gap-2" data-medios-pago>
                                     <button
-                                        v-if="pagos.length > 1"
-                                        class="grid size-10 shrink-0 place-items-center rounded-xl text-neutral-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                                        title="Quitar"
-                                        @click="quitarPago(i)"
+                                        v-for="m in mediosOrdenados"
+                                        :key="m.codigo"
+                                        type="button"
+                                        class="flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1 text-xs font-medium transition-colors"
+                                        :class="medioUnico === m.codigo
+                                            ? 'border-emerald-600 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                            : 'border-stone-300 text-neutral-600 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white'"
+                                        :data-medio="m.codigo"
+                                        @click="elegirMedio(m.codigo)"
                                     >
-                                        <Trash2 class="size-4" />
+                                        <component :is="ICONO_MEDIO[m.codigo] ?? Banknote" class="size-5" />
+                                        <span class="w-full truncate text-center">{{ NOMBRE_CORTO[m.codigo] ?? m.nombre }}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1 text-xs font-medium transition-colors"
+                                        :class="modoMixto
+                                            ? 'border-emerald-600 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                            : 'border-stone-300 text-neutral-600 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white'"
+                                        data-medio="mixto"
+                                        @click="activarMixto"
+                                    >
+                                        <Split class="size-5" />
+                                        <span class="w-full truncate text-center">Pago mixto</span>
                                     </button>
                                 </div>
-                                <input
-                                    v-if="medioDe(p.medio_pago_codigo)?.requiere_referencia"
-                                    v-model="p.referencia"
-                                    type="text"
-                                    :placeholder="referenciaObligatoria(p.medio_pago_codigo) ? 'N° de operación / referencia' : 'N° de operación (opcional)'"
-                                    class="mt-2 h-9 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
-                                />
+
+                                <!-- Billetera: el QR del negocio para que el cliente escanee -->
+                                <div v-if="esBilletera" class="mt-3">
+                                    <PanelBilletera
+                                        :codigo="medioUnico"
+                                        :nombre="medioDe(medioUnico)?.nombre ?? ''"
+                                        :datos="cobrosQr[medioUnico] ?? null"
+                                        :monto="aCobrar"
+                                    >
+                                        <template #vacio>
+                                            Confirma el pago en tu celular y registra la venta.
+                                            <Link v-if="puede('empresa.gestionar')" href="/empresa/cobros-qr" class="font-semibold text-emerald-700 underline dark:text-emerald-400">Sube tu QR</Link>
+                                            <template v-else>Pide al administrador que suba el QR.</template>
+                                        </template>
+                                    </PanelBilletera>
+                                    <input
+                                        v-model="pagos[0].referencia"
+                                        type="text"
+                                        placeholder="N° de operación (opcional)"
+                                        class="mt-2 h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                    />
+                                </div>
+
+                                <!-- Tarjeta, transferencia: solo la referencia -->
+                                <div v-else-if="medioUnico && !esEfectivoSimple" class="mt-3">
+                                    <label class="mb-1 block text-sm font-medium" for="referencia_pago">
+                                        N° de operación
+                                        <span v-if="!referenciaObligatoria(medioUnico)" class="font-normal text-neutral-400">(opcional)</span>
+                                    </label>
+                                    <input
+                                        id="referencia_pago"
+                                        v-model="pagos[0].referencia"
+                                        type="text"
+                                        placeholder="N° de operación / referencia"
+                                        :class="claseInput"
+                                    />
+                                </div>
+
+                                <div v-if="modoMixto" class="mt-3 flex items-center justify-between">
+                                    <p class="text-sm font-medium">Pagos</p>
+                                    <button
+                                        v-if="pagos.length < 4"
+                                        class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                        @click="agregarPago"
+                                    >
+                                        <Plus class="size-3.5" />
+                                        Agregar medio
+                                    </button>
+                                </div>
+
+                                <div v-if="modoMixto" class="mt-2 space-y-2">
+                                    <div
+                                        v-for="(p, i) in pagos"
+                                        :key="i"
+                                        class="rounded-xl border border-stone-200 p-3 dark:border-neutral-700"
+                                    >
+                                        <div class="flex gap-2">
+                                            <select
+                                                v-model="p.medio_pago_codigo"
+                                                class="h-10 min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                            >
+                                                <option v-for="m in mediosVenta" :key="m.codigo" :value="m.codigo">{{ m.nombre }}</option>
+                                            </select>
+                                            <input
+                                                v-model="p.monto"
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                placeholder="0.00"
+                                                @input="completarResto(i)"
+                                                class="sin-flechas h-10 w-24 shrink-0 rounded-xl sm:w-28 border border-stone-300 bg-white px-3 text-right text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                            />
+                                            <button
+                                                v-if="pagos.length > 1"
+                                                class="grid size-10 shrink-0 place-items-center rounded-xl text-neutral-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                                                title="Quitar"
+                                                @click="quitarPago(i)"
+                                            >
+                                                <Trash2 class="size-4" />
+                                            </button>
+                                        </div>
+                                        <input
+                                            v-if="medioDe(p.medio_pago_codigo)?.requiere_referencia"
+                                            v-model="p.referencia"
+                                            type="text"
+                                            :placeholder="referenciaObligatoria(p.medio_pago_codigo) ? 'N° de operación / referencia' : 'N° de operación (opcional)'"
+                                            class="mt-2 h-9 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                        />
+                                    </div>
+                                </div>
+
+                                <!-- descuadre (solo en modo mixto) -->
+                                <p
+                                    v-if="modoMixto && Math.abs(restante) >= 0.005"
+                                    class="mt-2 rounded-xl bg-red-100 px-4 py-2.5 text-sm font-semibold text-red-800 dark:bg-red-500/15 dark:text-red-300"
+                                >
+                                    {{ restante > 0 ? `Falta asignar ${dinero(restante)}` : `Sobran ${dinero(-restante)}` }}
+                                </p>
+                                <p
+                                    v-else-if="modoMixto && pagos.length > 1"
+                                    class="mt-2 rounded-xl bg-emerald-100 px-4 py-2.5 text-sm font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                >
+                                    ✓ Pagos completos
+                                </p>
+                            </template>
+
+                            <!-- Efectivo simple: recibido y vuelto -->
+                            <div v-if="condicion === 'contado' && !sinPagos && esEfectivoSimple" class="mt-4">
+                                <label class="mb-1 block text-sm font-medium" for="recibido">{{ enDolares ? 'Monto recibido (US$)' : 'Monto recibido' }}</label>
+                                <div class="md:flex md:items-start md:gap-2">
+                                    <input
+                                        id="recibido"
+                                        ref="inputRecibido"
+                                        v-model="recibido"
+                                        type="text"
+                                        inputmode="decimal"
+                                        autocomplete="off"
+                                        :class="[claseInput, 'font-semibold tabular-nums md:w-36 md:shrink-0']"
+                                        :placeholder="aCobrar.toFixed(2)"
+                                        @input="recibido = limpiarNumero(recibido)"
+                                        @focus="$event.target.select()"
+                                    />
+                                    <div class="mt-2 flex flex-wrap gap-1.5 md:mt-0">
+                                        <button
+                                            v-for="monto in [aCobrar, Math.ceil(aCobrar / 10) * 10, Math.ceil(aCobrar / 20) * 20, Math.ceil(aCobrar / 50) * 50, Math.ceil(aCobrar / 100) * 100].filter((v, idx, arr) => arr.indexOf(v) === idx)"
+                                            :key="monto"
+                                            class="rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium hover:bg-stone-50 md:h-10 md:rounded-xl dark:border-neutral-700 dark:hover:bg-neutral-800"
+                                            @click="recibido = monto.toFixed(2)"
+                                        >
+                                            {{ dinero(monto) }}
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
-
-                        <!-- descuadre (solo en modo mixto) -->
-                        <p
-                            v-if="modoMixto && Math.abs(restante) >= 0.005"
-                            class="mt-2 rounded-xl bg-red-100 px-4 py-2.5 text-sm font-semibold text-red-800 dark:bg-red-500/15 dark:text-red-300"
-                        >
-                            {{ restante > 0 ? `Falta asignar ${dinero(restante)}` : `Sobran ${dinero(-restante)}` }}
-                        </p>
-                        <p
-                            v-else-if="modoMixto && pagos.length > 1"
-                            class="mt-2 rounded-xl bg-emerald-100 px-4 py-2.5 text-sm font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300"
-                        >
-                            ✓ Pagos completos
-                        </p>
-                    </template>
-
-                    <!-- Efectivo simple: recibido y vuelto -->
-                    <div v-if="condicion === 'contado' && !sinPagos && esEfectivoSimple" class="mt-4">
-                        <label class="mb-1 block text-sm font-medium" for="recibido">{{ enDolares ? 'Monto recibido (US$)' : 'Monto recibido' }}</label>
-                        <input
-                            id="recibido"
-                            ref="inputRecibido"
-                            v-model="recibido"
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            :class="claseInput"
-                            :placeholder="aCobrar.toFixed(2)"
-                            @focus="$event.target.select()"
-                        />
-                        <div class="mt-2 flex flex-wrap gap-1.5">
-                            <button
-                                v-for="monto in [aCobrar, Math.ceil(aCobrar / 10) * 10, Math.ceil(aCobrar / 20) * 20, Math.ceil(aCobrar / 50) * 50, Math.ceil(aCobrar / 100) * 100].filter((v, idx, arr) => arr.indexOf(v) === idx)"
-                                :key="monto"
-                                class="rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
-                                @click="recibido = monto.toFixed(2)"
-                            >
-                                {{ dinero(monto) }}
-                            </button>
-                        </div>
-                        <p
-                            v-if="vuelto !== null"
-                            class="mt-3 rounded-xl px-4 py-2.5 text-sm font-semibold"
-                            :class="vuelto >= 0
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
-                                : 'bg-red-100 text-red-800 dark:bg-red-500/15 dark:text-red-300'"
-                        >
-                            {{ vuelto === 0 ? 'Monto exacto · sin vuelto' : vuelto > 0 ? `${enDolares ? 'Vuelto en dólares' : 'Vuelto'}: ${dinero(vuelto)}` : `Falta: ${dinero(Math.abs(vuelto))}` }}
-                        </p>
                     </div>
 
-                    <div class="sticky -bottom-5 z-10 -mx-5 mt-2 -mb-5 bg-white px-5 pt-3 pb-5 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6 dark:bg-neutral-900">
+                    <div class="sticky -bottom-5 z-10 -mx-5 mt-2 -mb-5 bg-white px-5 pt-3 pb-5 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6 md:mt-5 md:border-t md:border-stone-200 md:pt-4 dark:bg-neutral-900 md:dark:border-neutral-800">
                         <!-- detracción a medio decidir: por qué el botón está apagado -->
                         <p v-if="editorDetraccionAbierto" class="mb-1.5 text-center text-xs text-amber-700 dark:text-amber-400" data-detraccion-pendiente="editor">
                             Toca Aplicar o Cancelar en la detracción para continuar
@@ -3814,29 +3795,42 @@ const claseInput =
                         <p v-else-if="mezclaPendiente && puedeAjustarDetraccion" class="mb-1.5 text-center text-xs text-amber-700 dark:text-amber-400" data-detraccion-pendiente="mezcla">
                             Elige el tipo de detracción para continuar
                         </p>
-                        <button
-                            class="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-base font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                            :class="condicion === 'credito' ? 'bg-amber-500 hover:bg-amber-600' : 'bg-emerald-600 hover:bg-emerald-700'"
-                            :disabled="!puedeCobrar"
-                            data-pos-confirmar
-                            @click="cobrar"
-                        >
-                            {{ procesando
-                                ? 'Registrando venta...'
-                                : condicion === 'credito'
-                                    ? abono.activo && abonoValido
-                                        ? `Fiar ${dinero(saldoCredito)} · a cuenta ${dinero(montoAbono)}`
-                                        : `Fiar · ${dinero(totalNeto)}`
-                                    : sinSaldo
-                                        ? 'Entregar · pagado con el adelanto'
-                                        : esBilletera
-                                            ? `Ya pagó · Confirmar ${dinero(aCobrar)}`
-                                            : adelantoExcedeNeto
-                                                ? 'Entregar pedido'
-                                                : pedidoEnVenta
-                                                    ? `Entregar y cobrar · ${dinero(aCobrar)}`
-                                                : `Confirmar venta · ${dinero(aCobrar)}` }}
-                        </button>
+                        <div class="flex flex-col gap-2 md:flex-row md:gap-4">
+                            <!-- efectivo: el vuelto, siempre a la vista junto al botón -->
+                            <p
+                                v-if="condicion === 'contado' && !sinPagos && vuelto !== null"
+                                class="flex items-center rounded-xl px-4 py-2.5 text-sm font-semibold md:h-12 md:w-80 md:shrink-0 md:py-0 md:text-base"
+                                :class="vuelto >= 0
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                    : 'bg-red-100 text-red-800 dark:bg-red-500/15 dark:text-red-300'"
+                                data-cobro-vuelto
+                            >
+                                {{ vuelto === 0 ? 'Monto exacto · sin vuelto' : vuelto > 0 ? `${enDolares ? 'Vuelto en dólares' : 'Vuelto'}: ${dinero(vuelto)}` : `Falta: ${dinero(Math.abs(vuelto))}` }}
+                            </p>
+                            <button
+                                class="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-base font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                                :class="condicion === 'credito' ? 'bg-amber-500 hover:bg-amber-600' : 'bg-emerald-600 hover:bg-emerald-700'"
+                                :disabled="!puedeCobrar"
+                                data-pos-confirmar
+                                @click="cobrar"
+                            >
+                                {{ procesando
+                                    ? 'Registrando venta...'
+                                    : condicion === 'credito'
+                                        ? abono.activo && abonoValido
+                                            ? `Fiar ${dinero(saldoCredito)} · a cuenta ${dinero(montoAbono)}`
+                                            : `Fiar · ${dinero(totalNeto)}`
+                                        : sinSaldo
+                                            ? 'Entregar · pagado con el adelanto'
+                                            : esBilletera
+                                                ? `Ya pagó · Confirmar ${dinero(aCobrar)}`
+                                                : adelantoExcedeNeto
+                                                    ? 'Entregar pedido'
+                                                    : pedidoEnVenta
+                                                        ? `Entregar y cobrar · ${dinero(aCobrar)}`
+                                                    : `Confirmar venta · ${dinero(aCobrar)}` }}
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>

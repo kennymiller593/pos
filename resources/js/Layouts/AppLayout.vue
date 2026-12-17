@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { Head, Link, router, usePage } from '@inertiajs/vue3'
 import { onClickOutside, useDark, useStorage, useToggle } from '@vueuse/core'
 import DialogoConfirmacion from '@/Components/DialogoConfirmacion.vue'
+import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 import RecorridoGuiado from '@/Components/RecorridoGuiado.vue'
 import { usePermisos } from '@/composables/permisos'
 import { useSonido } from '@/composables/sonido'
@@ -731,6 +732,8 @@ function cambiarLogo(evento) {
                 </span>
 
                 <div class="ml-auto flex items-center gap-2">
+                    <!-- la marca: donde hay ancho; en pantallas chicas la barra ya va justa -->
+                    <LogoInkaPos class="mr-2 hidden h-8 w-auto shrink-0 xl:block" data-marca />
                     <!-- Estado de facturación electrónica -->
                     <component
                         :is="puede('empresa.gestionar') ? Link : 'span'"

@@ -8,6 +8,7 @@ import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
 import { etiquetaDetraccion, gruposDetraccion } from '@/utils/detraccion'
 import { gananciaDePrecio, gananciaEnSoles, precioConGanancia } from '@/utils/ganancia'
+import { limpiarNumero } from '@/utils/numeros'
 
 const props = defineProps({
     // null al crear; al editar: { id, nombre, categoria_id, marca_id, atributos[{ nombre, valores[] }], omitidas[[valor, ...]],
@@ -81,10 +82,16 @@ function recalcularPrecio() {
     }
 }
 function cambiarGanancia() {
+    ganancia.value = limpiarNumero(ganancia.value, 2, true)
     gananciaManual.value = ganancia.value !== ''
     if (gananciaManual.value) recalcularPrecio()
 }
+function cambiarCosto() {
+    form.costo = limpiarNumero(form.costo, 6)
+    recalcularPrecio()
+}
 function cambiarPrecioBase() {
+    form.precio_base = limpiarNumero(form.precio_base)
     gananciaManual.value = false
     recalcularPrecio()
 }
@@ -462,7 +469,7 @@ const clasePrimario =
                                     <label :class="claseLabel" for="costo">Precio de compra</label>
                                     <div :class="[claseGrupo, 'px-3', (faltaCosto || form.errors.costo) && '!border-red-400']">
                                         <span class="text-sm text-neutral-500">S/</span>
-                                        <input id="costo" v-model="form.costo" type="number" inputmode="decimal" step="any" min="0" placeholder="Opcional" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-costo @input="recalcularPrecio" />
+                                        <input id="costo" v-model="form.costo" type="text" inputmode="decimal" autocomplete="off" placeholder="Opcional" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-costo @input="cambiarCosto" />
                                     </div>
                                     <p v-if="form.errors.costo" :class="claseError">{{ form.errors.costo }}</p>
                                     <p v-else-if="faltaCosto" :class="claseError" data-falta-costo>Falta el costo: cargaste stock inicial.</p>
@@ -470,7 +477,7 @@ const clasePrimario =
                                 <div>
                                     <label :class="claseLabel" for="ganancia">Ganancia</label>
                                     <div :class="[claseGrupo, 'px-3']">
-                                        <input id="ganancia" v-model="ganancia" type="number" inputmode="decimal" step="any" placeholder="Ej. 25" :class="[claseNumeroGrupo, 'text-left']" data-ganancia-pct @input="cambiarGanancia" />
+                                        <input id="ganancia" v-model="ganancia" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej. 25" :class="[claseNumeroGrupo, 'text-left']" data-ganancia-pct @input="cambiarGanancia" />
                                         <span class="text-sm text-neutral-500">%</span>
                                     </div>
                                 </div>
@@ -478,7 +485,7 @@ const clasePrimario =
                                     <label :class="claseLabel" for="precio_base">Precio de venta *</label>
                                     <div :class="[claseGrupo, 'px-3']">
                                         <span class="text-sm text-neutral-500">S/</span>
-                                        <input id="precio_base" v-model="form.precio_base" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-precio-base @input="cambiarPrecioBase" />
+                                        <input id="precio_base" v-model="form.precio_base" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00" :class="[claseNumeroGrupo, 'pl-2 text-left']" data-precio-base @input="cambiarPrecioBase" />
                                     </div>
                                     <p v-if="form.errors.precio_base" :class="claseError">{{ form.errors.precio_base }}</p>
                                 </div>

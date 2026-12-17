@@ -10,6 +10,7 @@ import EscanerCamara from '@/Components/EscanerCamara.vue'
 import SelectorBuscable from '@/Components/SelectorBuscable.vue'
 import { etiquetaDetraccion, gruposDetraccion } from '@/utils/detraccion'
 import { gananciaDePrecio, gananciaEnSoles, precioConGanancia } from '@/utils/ganancia'
+import { limpiarNumero } from '@/utils/numeros'
 
 const props = defineProps({
     abierto: { type: Boolean, default: false },
@@ -84,10 +85,16 @@ function recalcular(pres) {
     }
 }
 function cambiarGanancia(pres) {
+    pres.ganancia = limpiarNumero(pres.ganancia, 2, true)
     pres.ganancia_manual = pres.ganancia !== ''
     if (pres.ganancia_manual) recalcular(pres)
 }
+function cambiarCosto(pres) {
+    pres.precio_compra = limpiarNumero(pres.precio_compra, 6)
+    recalcular(pres)
+}
 function cambiarPrecioVenta(pres) {
+    pres.precio_venta = limpiarNumero(pres.precio_venta)
     pres.ganancia_manual = false
     recalcular(pres)
 }
@@ -625,7 +632,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 </div>
 
                                 <!-- Costo → ganancia → precio de venta: se escribe el % o el precio y el otro se calcula -->
-                                <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3" :data-precios="i">
+                                <div class="mt-3 grid grid-cols-2 gap-3" :class="stockInicialAplica && muestraCosto ? 'sm:grid-cols-4' : 'sm:grid-cols-3'" :data-precios="i">
                                     <div v-if="muestraCosto">
                                         <label :class="claseLabel" :for="`precio_compra_${i}`">{{ costoFijo(pres) ? 'Último costo' : 'Precio compra' }}</label>
                                         <div class="relative">
@@ -633,15 +640,14 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                             <input
                                                 :id="`precio_compra_${i}`"
                                                 v-model="pres.precio_compra"
-                                                type="number"
+                                                type="text"
                                                 inputmode="decimal"
-                                                step="any"
-                                                min="0"
+                                                autocomplete="off"
                                                 :readonly="costoFijo(pres)"
                                                 :class="[claseInput, 'pl-9 tabular-nums', costoFijo(pres) && claseBloqueado]"
                                                 placeholder="Opcional"
                                                 :data-precio-compra="i"
-                                                @input="recalcular(pres)"
+                                                @input="cambiarCosto(pres)"
                                             />
                                         </div>
                                         <p v-if="form.errors[`presentaciones.${i}.precio_compra`]" :class="claseError">{{ form.errors[`presentaciones.${i}.precio_compra`] }}</p>
@@ -652,9 +658,9 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                             <input
                                                 :id="`ganancia_${i}`"
                                                 v-model="pres.ganancia"
-                                                type="number"
+                                                type="text"
                                                 inputmode="decimal"
-                                                step="any"
+                                                autocomplete="off"
                                                 :readonly="precioBloqueado(pres)"
                                                 :class="[claseInput, 'pr-9 tabular-nums', precioBloqueado(pres) && claseBloqueado]"
                                                 placeholder="Ej. 25"
@@ -664,17 +670,16 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                             <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-neutral-400">%</span>
                                         </div>
                                     </div>
-                                    <div :class="muestraCosto ? 'col-span-2 sm:col-span-1' : 'col-span-2'">
+                                    <div :class="!stockInicialAplica && (muestraCosto ? 'col-span-2 sm:col-span-1' : 'col-span-2')">
                                         <label :class="claseLabel" :for="`precio_venta_${i}`">Precio venta *</label>
                                         <div class="relative">
                                             <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
                                             <input
                                                 :id="`precio_venta_${i}`"
                                                 v-model="pres.precio_venta"
-                                                type="number"
+                                                type="text"
                                                 inputmode="decimal"
-                                                step="0.01"
-                                                min="0"
+                                                autocomplete="off"
                                                 :readonly="precioBloqueado(pres)"
                                                 :class="[claseInput, 'pl-9 font-semibold tabular-nums', precioBloqueado(pres) && claseBloqueado]"
                                                 placeholder="0.00"
@@ -683,6 +688,25 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                             />
                                         </div>
                                         <p v-if="form.errors[`presentaciones.${i}.precio_venta`]" :class="claseError">{{ form.errors[`presentaciones.${i}.precio_venta`] }}</p>
+                                    </div>
+                                    <!-- solo al crear; entra con el precio de compra de esta misma fila -->
+                                    <div v-if="stockInicialAplica" :data-stock-inicial="i">
+                                        <label :class="claseLabel" :for="`stock_inicial_${i}`">Stock inicial</label>
+                                        <input
+                                            :id="`stock_inicial_${i}`"
+                                            v-model="pres.stock_inicial"
+                                            type="text"
+                                            :inputmode="form.permite_fraccion || !esSuelta(pres) ? 'decimal' : 'numeric'"
+                                            autocomplete="off"
+                                            :class="[claseInput, 'tabular-nums']"
+                                            placeholder="Ej. 10"
+                                            :data-stock-inicial-cantidad="i"
+                                            @input="pres.stock_inicial = limpiarNumero(pres.stock_inicial, 3)"
+                                        />
+                                        <p v-if="tieneStockInicial(pres) && !esSuelta(pres)" class="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500" :data-equivalencia-stock="i">
+                                            Entran {{ stockBaseDe(pres) }} {{ unidadesBase(stockBaseDe(pres)) }}<template v-if="Number(pres.precio_compra) > 0"> a S/ {{ costoBaseDe(pres) }} c/u</template>.
+                                        </p>
+                                        <p v-if="form.errors[`presentaciones.${i}.stock_inicial`]" :class="claseError">{{ form.errors[`presentaciones.${i}.stock_inicial`] }}</p>
                                     </div>
                                 </div>
                                 <p
@@ -700,29 +724,9 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <p v-else-if="muestraCosto && !precioBloqueado(pres)" class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                                     Escribe cuánto quieres ganar y el precio de venta se calcula solo. También puedes poner el precio directo.
                                 </p>
-
-                                <!-- Stock inicial de esta presentación: solo al crear; entra con el precio de compra de arriba -->
-                                <div v-if="stockInicialAplica" class="mt-3 grid gap-3 rounded-lg bg-stone-50 p-3 sm:grid-cols-3 dark:bg-neutral-950/40" :data-stock-inicial="i">
-                                    <div>
-                                        <label :class="claseLabel">Stock inicial</label>
-                                        <input
-                                            v-model="pres.stock_inicial"
-                                            type="number"
-                                            :step="form.permite_fraccion || !esSuelta(pres) ? '0.001' : '1'"
-                                            min="0"
-                                            :class="claseInput"
-                                            :placeholder="`Ej. 10 ${esSuelta(pres) ? unidadBasePlural.toLowerCase() : pluralUnidad(nombreUnidad(pres.unidad_codigo)).toLowerCase()}`"
-                                            :data-stock-inicial-cantidad="i"
-                                        />
-                                        <p v-if="tieneStockInicial(pres) && !esSuelta(pres)" class="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500" :data-equivalencia-stock="i">
-                                            Entran {{ stockBaseDe(pres) }} {{ unidadesBase(stockBaseDe(pres)) }}<template v-if="Number(pres.precio_compra) > 0"> a S/ {{ costoBaseDe(pres) }} c/u</template>.
-                                        </p>
-                                        <p v-if="form.errors[`presentaciones.${i}.stock_inicial`]" :class="claseError">{{ form.errors[`presentaciones.${i}.stock_inicial`] }}</p>
-                                    </div>
-                                    <p class="self-center text-xs text-neutral-500 sm:col-span-2 dark:text-neutral-400">
-                                        Si ya tienes de este producto, indícalo y entra al inventario con su precio de compra al guardar.
-                                    </p>
-                                </div>
+                                <p v-if="stockInicialAplica" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                                    Stock inicial: lo que ya tienes de este producto; entra al inventario con su precio de compra.
+                                </p>
 
                                 <div class="mt-3 grid gap-3 sm:grid-cols-3">
                                     <div>

@@ -46,4 +46,9 @@ return [
         'url' => env('DECOLECTA_URL', 'https://api.decolecta.com/v1'),
     ],
 
+    // otra API de DNI y RUC: sus cuentas solo se registran desde el superadmin
+    'apisperu' => [
+        'url' => env('APISPERU_URL', 'https://dniruc.apisperu.com/api/v1'),
+    ],
+
 ];
