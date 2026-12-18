@@ -729,13 +729,6 @@ function cambiarLogo(evento) {
                 </button>
 
                 <h1 class="truncate text-xl font-semibold tracking-tight">{{ titulo }}</h1>
-                <!-- en qué sucursal está lo que se ve: sale en todas las pantallas cuando hay más de una -->
-                <span v-if="mostrarSelector"
-                    class="hidden shrink-0 items-center gap-1 rounded-full bg-[#F1F5F9] px-2.5 py-1 text-xs font-medium text-[#64748B] md:inline-flex dark:bg-neutral-800 dark:text-neutral-300"
-                    data-sucursal-contexto>
-                    <MapPin class="size-3 text-[#4F46E5] dark:text-emerald-400" />
-                    {{ etiquetaSelector }}
-                </span>
 
                 <div class="ml-auto flex items-center gap-2">
                     <!-- la marca: en la barra solo donde hay ancho; en pantallas más chicas va al pie del menú lateral -->
