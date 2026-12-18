@@ -31,7 +31,7 @@ class AuthController extends Controller
             'password.required' => 'Ingresa tu contraseña.',
         ]);
 
-        if (! Auth::attempt([...$credenciales, 'activo' => true])) {
+        if (! Auth::attempt([...$credenciales, 'activo' => true, 'es_invitado' => false])) {
             throw ValidationException::withMessages([
                 'email' => 'Las credenciales no coinciden con nuestros registros.',
             ]);

@@ -8,12 +8,11 @@ use App\Services\EmpresasVinculadasService;
 use App\Services\ImpersonacionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rules\Password;
 use Inertia\Inertia;
 use Inertia\Response;
 use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 
-/** "Mis empresas": vincular las cuentas que una persona tiene en otras empresas y pasar de una a otra. */
+/** "Mis empresas": aceptar invitaciones de otras empresas y pasar de una a otra sin cerrar sesión. */
 class MisEmpresasController extends Controller
 {
     public function __construct(
@@ -32,8 +31,6 @@ class MisEmpresasController extends Controller
                 'ruc' => $usuario->empresa->ruc,
                 'logo_url' => $usuario->empresa->logo_url,
                 'cuenta' => $usuario->email,
-                // sin contraseña propia (se la puso el administrador) todavía no se vinculan empresas
-                'password_propia' => $usuario->password_propia_en !== null,
             ],
             'vinculadas' => $this->soloLectura($request) ? [] : $this->vinculos->otras($usuario, soloDisponibles: false)->map(fn (Usuario $u) => [
                 'usuario_id' => $u->id,
@@ -41,58 +38,37 @@ class MisEmpresasController extends Controller
                 'ruc' => $u->empresa->ruc,
                 'logo_url' => $u->empresa->logo_url,
                 'cuenta' => $u->email,
+                // la cuenta principal no se quita; de las empresas a las que se entró por invitación se puede salir
+                'invitado' => (bool) $u->es_invitado,
                 'disponible' => $u->activo && $u->empresa->activo,
                 'motivo' => ! $u->empresa->activo ? 'La empresa está desactivada' : (! $u->activo ? 'Tu usuario en esa empresa está desactivado' : null),
             ])->all(),
+            // empresas que invitaron a este correo y esperan respuesta
+            'invitaciones' => $this->soloLectura($request) ? [] : $this->vinculos->invitaciones(email: $usuario->email)->map(fn ($i) => collect($i)->only(['id', 'empresa', 'ruc', 'logo_url', 'rol', 'invitado_por', 'fecha'])->all())->values(),
             // el soporte que entró a la cuenta no toca las empresas del cliente
             'soloLectura' => $this->soloLectura($request),
         ]);
     }
 
-    public function store(Request $request): RedirectResponse
+    public function aceptar(Request $request, string $invitacion): RedirectResponse
     {
         $this->exigirDueno($request);
 
-        $datos = $request->validate([
-            'email' => ['required', 'email', 'max:150'],
-            'password' => ['required', 'string', 'max:200'],
-        ], [
-            'email.required' => 'Escribe el correo con el que entras a la otra empresa.',
-            'email.email' => 'El correo no es válido.',
-            'password.required' => 'Escribe la contraseña de esa cuenta.',
-        ]);
-
         try {
-            $otra = $this->vinculos->vincular($request->user(), $datos['email'], $datos['password']);
+            $invitado = $this->vinculos->aceptar($request->user(), $invitacion);
         } catch (ErrorDeNegocio $e) {
-            return back()->withErrors(['email' => $e->getMessage()]);
+            return back()->with('error', $e->getMessage());
         }
 
-        return back()->with('success', 'Listo: ya puedes pasar a '.$this->vinculos->nombreEmpresa($otra).' desde el menú, sin cerrar sesión.');
+        return back()->with('success', 'Listo: ya puedes pasar a '.$this->vinculos->nombreEmpresa($invitado).' desde el menú, sin cerrar sesión.');
     }
 
-    /** El usuario cambia la contraseña que le dieron por una propia: es el requisito para vincular empresas. */
-    public function password(Request $request): RedirectResponse
+    public function rechazar(Request $request, string $invitacion): RedirectResponse
     {
         $this->exigirDueno($request);
+        $this->vinculos->rechazar($request->user(), $invitacion);
 
-        $datos = $request->validate([
-            'password_actual' => ['required', 'string', 'max:200'],
-            'password' => ['required', 'confirmed', Password::defaults()],
-        ], [
-            'password_actual.required' => 'Escribe tu contraseña actual.',
-            'password.required' => 'Escribe la contraseña nueva.',
-            'password.confirmed' => 'Las contraseñas nuevas no coinciden.',
-            'password.min' => 'La contraseña debe tener al menos 8 caracteres.',
-        ]);
-
-        try {
-            $this->vinculos->crearPasswordPropia($request->user(), $datos['password_actual'], $datos['password']);
-        } catch (ErrorDeNegocio $e) {
-            return back()->withErrors(['password_actual' => $e->getMessage()]);
-        }
-
-        return back()->with('success', 'Contraseña creada. Desde ahora entras con ella, y ya puedes agregar tus otras empresas.');
+        return back()->with('success', 'Invitación rechazada.');
     }
 
     public function destroy(Request $request, string $usuario): RedirectResponse
@@ -105,7 +81,7 @@ class MisEmpresasController extends Controller
             return back()->with('error', $e->getMessage());
         }
 
-        return back()->with('success', $this->vinculos->nombreEmpresa($otra).' ya no está en tu lista. Esa cuenta sigue entrando con su correo y contraseña.');
+        return back()->with('success', 'Saliste de '.$this->vinculos->nombreEmpresa($otra).'. Para volver, su administrador te tiene que invitar otra vez.');
     }
 
     /** Pasa a la otra empresa: la página se carga completa para que no quede nada de la anterior en pantalla. */

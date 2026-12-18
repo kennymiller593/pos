@@ -1,40 +1,19 @@
 <script setup>
 import { ref } from 'vue'
-import { router, useForm } from '@inertiajs/vue3'
-import { ArrowRightLeft, Building2, CheckCircle2, Eye, EyeOff, KeyRound, LoaderCircle, Lock, Mail, Plus, ShieldCheck, Trash2 } from '@lucide/vue'
+import { router } from '@inertiajs/vue3'
+import { ArrowRightLeft, Building2, Check, CheckCircle2, LoaderCircle, LogOut, MailPlus, ShieldCheck, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 
 defineProps({
-    // { empresa, ruc, logo_url, cuenta, password_propia }
+    // { empresa, ruc, logo_url, cuenta }
     actual: { type: Object, required: true },
-    // [{ usuario_id, empresa, ruc, logo_url, cuenta, disponible, motivo }]
+    // [{ usuario_id, empresa, ruc, logo_url, cuenta, invitado, disponible, motivo }]
     vinculadas: { type: Array, default: () => [] },
+    // empresas que invitaron a este correo: [{ id, empresa, ruc, logo_url, rol, invitado_por, fecha }]
+    invitaciones: { type: Array, default: () => [] },
     // el soporte dentro de la cuenta solo mira
     soloLectura: { type: Boolean, default: false },
 })
-
-const form = useForm({ email: '', password: '' })
-const verPassword = ref(false)
-
-function vincular() {
-    form.post('/mis-empresas', {
-        preserveScroll: true,
-        onSuccess: () => form.reset(),
-        onError: () => form.reset('password'),
-    })
-}
-
-// contraseña propia: la que puso el administrador no sirve para vincular (él la conoce)
-const formPassword = useForm({ password_actual: '', password: '', password_confirmation: '' })
-const verPasswordPropia = ref(false)
-
-function crearPassword() {
-    formPassword.post('/mis-empresas/password', {
-        preserveScroll: true,
-        onSuccess: () => formPassword.reset(),
-        onError: () => formPassword.reset('password_actual'),
-    })
-}
 
 // id de la cuenta a la que se está entrando o que se está quitando (bloquea los botones mientras tanto)
 const entrandoA = ref(null)
@@ -57,8 +36,19 @@ function quitar(id) {
     })
 }
 
-const claseInput =
-    'h-11 w-full rounded-xl border border-stone-200 bg-white pr-3 pl-10 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-400/20 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:placeholder-neutral-500'
+// invitación que se está respondiendo
+const respondiendo = ref(null)
+
+function aceptar(id) {
+    respondiendo.value = id
+    router.post(`/mis-empresas/invitaciones/${id}/aceptar`, {}, { preserveScroll: true, onFinish: () => (respondiendo.value = null) })
+}
+
+function rechazar(id) {
+    respondiendo.value = id
+    router.delete(`/mis-empresas/invitaciones/${id}`, { preserveScroll: true, onFinish: () => (respondiendo.value = null) })
+}
+
 const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 dark:border-neutral-800 dark:bg-neutral-900'
 </script>
 
@@ -74,7 +64,7 @@ const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 da
                     <div>
                         <h1 class="font-semibold tracking-tight">Trabaja en varias empresas con una sola sesión</h1>
                         <p class="mt-0.5 text-sm text-neutral-500 dark:text-neutral-400">
-                            Si también tienes cuenta en otra empresa, agrégala aquí. Después pasas de una a otra desde el menú, sin cerrar sesión ni volver a escribir tu contraseña.
+                            Cuando otra empresa te da acceso, aparece aquí para que la aceptes. Después pasas de una a otra desde el menú, sin cerrar sesión ni usar otro correo.
                         </p>
                     </div>
                 </div>
@@ -82,7 +72,45 @@ const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 da
 
             <div v-if="soloLectura" class="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300" data-solo-lectura>
                 <ShieldCheck class="mt-0.5 size-4 shrink-0" />
-                <span>Estás en una sesión de soporte: las empresas vinculadas solo las ve y las cambia el dueño de la cuenta.</span>
+                <span>Estás en una sesión de soporte: las empresas y las invitaciones solo las ve y las responde el dueño de la cuenta.</span>
+            </div>
+
+            <!-- invitaciones por responder -->
+            <div v-if="invitaciones.length" class="rounded-2xl border border-emerald-300 bg-emerald-50/60 p-5 sm:p-6 dark:border-emerald-900 dark:bg-emerald-950/20" data-invitaciones>
+                <h2 class="flex items-center gap-2 text-sm font-semibold">
+                    <MailPlus class="size-4 text-emerald-600 dark:text-emerald-400" />
+                    {{ invitaciones.length === 1 ? 'Te invitaron a una empresa' : `Te invitaron a ${invitaciones.length} empresas` }}
+                </h2>
+                <ul class="mt-3 space-y-3">
+                    <li v-for="i in invitaciones" :key="i.id" class="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900" data-invitacion>
+                        <div class="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-stone-200 bg-white text-neutral-400 dark:border-neutral-700 dark:bg-neutral-950">
+                            <img v-if="i.logo_url" :src="i.logo_url" alt="" class="size-full object-contain" />
+                            <Building2 v-else class="size-5" />
+                        </div>
+                        <div class="min-w-0 flex-1 basis-48">
+                            <p class="truncate font-medium">{{ i.empresa }}</p>
+                            <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                                RUC {{ i.ruc }} · entrarías como <span class="font-medium text-neutral-700 dark:text-neutral-200">{{ i.rol }}</span>
+                                <template v-if="i.invitado_por"> · te invitó {{ i.invitado_por }}</template>
+                            </p>
+                        </div>
+                        <div class="flex w-full items-center justify-end gap-2 sm:w-auto">
+                            <button type="button" :disabled="respondiendo !== null"
+                                class="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-sm font-medium hover:bg-stone-50 disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+                                data-rechazar @click="rechazar(i.id)">
+                                <X class="size-4" />
+                                Rechazar
+                            </button>
+                            <button type="button" :disabled="respondiendo !== null"
+                                class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                                data-aceptar @click="aceptar(i.id)">
+                                <LoaderCircle v-if="respondiendo === i.id" class="size-4 animate-spin" />
+                                <Check v-else class="size-4" />
+                                Aceptar
+                            </button>
+                        </div>
+                    </li>
+                </ul>
             </div>
 
             <!-- lista -->
@@ -116,13 +144,13 @@ const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 da
                         </div>
 
                         <div v-if="porQuitar === e.usuario_id" class="flex w-full items-center justify-end gap-2 sm:w-auto">
-                            <span class="text-sm text-neutral-600 dark:text-neutral-300">¿Quitarla de tu lista?</span>
+                            <span class="text-sm text-neutral-600 dark:text-neutral-300">¿Salir de esta empresa?</span>
                             <button type="button" class="h-9 rounded-xl border border-stone-200 px-3 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800" @click="porQuitar = null">No</button>
                             <button type="button" :disabled="quitando === e.usuario_id"
                                 class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-red-600 px-3 text-sm font-semibold text-white hover:bg-red-500 disabled:opacity-60"
                                 data-confirmar-quitar @click="quitar(e.usuario_id)">
                                 <LoaderCircle v-if="quitando === e.usuario_id" class="size-4 animate-spin" />
-                                Sí, quitar
+                                Sí, salir
                             </button>
                         </div>
                         <div v-else class="flex shrink-0 items-center gap-2">
@@ -133,118 +161,29 @@ const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 da
                                 <ArrowRightLeft v-else class="size-4" />
                                 Entrar
                             </button>
-                            <button type="button" title="Quitar de mi lista" aria-label="Quitar de mi lista"
+                            <button v-if="e.invitado" type="button" title="Salir de esta empresa" aria-label="Salir de esta empresa"
                                 class="grid size-9 place-items-center rounded-xl border border-stone-200 text-neutral-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-neutral-700 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                                 data-quitar @click="porQuitar = e.usuario_id">
-                                <Trash2 class="size-4" />
+                                <LogOut class="size-4" />
                             </button>
                         </div>
                     </li>
                 </ul>
-                <p v-if="!vinculadas.length && !soloLectura" class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-                    Todavía no agregaste otra empresa.
-                </p>
             </div>
 
-            <!-- antes de agregar: una contraseña que solo conozca el usuario -->
-            <form v-if="!soloLectura && !actual.password_propia" :class="claseTarjeta" data-password-propia @submit.prevent="crearPassword">
+            <!-- cómo se consigue acceso a otra empresa -->
+            <div v-if="!soloLectura" :class="claseTarjeta" data-como-funciona>
                 <h2 class="flex items-center gap-2 text-sm font-semibold">
-                    <KeyRound class="size-4 text-emerald-600 dark:text-emerald-400" />
-                    Primero crea tu contraseña
+                    <ShieldCheck class="size-4 text-emerald-600 dark:text-emerald-400" />
+                    ¿Cómo entro a otra empresa?
                 </h2>
                 <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-                    Para unir tus empresas, la contraseña de <span class="font-medium text-neutral-700 dark:text-neutral-200">{{ actual.cuenta }}</span> debe conocerla solo tú. Cámbiala una vez aquí y después agregas la otra empresa.
+                    Pídele a su administrador que te invite con tu correo
+                    <span class="font-medium text-neutral-700 dark:text-neutral-200">{{ actual.cuenta }}</span>
+                    desde <span class="font-medium text-neutral-700 dark:text-neutral-200">Usuarios → Invitar de otra empresa</span>.
+                    La invitación te aparece aquí y, al aceptarla, la empresa queda en el menú. En cada empresa tienes el rol que te dio su administrador.
                 </p>
-
-                <div class="mt-4 grid gap-3 sm:grid-cols-3">
-                    <div>
-                        <label for="password_actual" class="mb-1.5 block text-sm font-medium">Contraseña actual</label>
-                        <div class="relative">
-                            <Lock class="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-neutral-400" />
-                            <input id="password_actual" v-model="formPassword.password_actual" :type="verPasswordPropia ? 'text' : 'password'" autocomplete="current-password" required :class="claseInput" />
-                        </div>
-                    </div>
-                    <div>
-                        <label for="password_nueva" class="mb-1.5 block text-sm font-medium">Contraseña nueva</label>
-                        <div class="relative">
-                            <KeyRound class="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-neutral-400" />
-                            <input id="password_nueva" v-model="formPassword.password" :type="verPasswordPropia ? 'text' : 'password'" autocomplete="new-password" required minlength="8" :class="claseInput" />
-                        </div>
-                    </div>
-                    <div>
-                        <label for="password_confirmation" class="mb-1.5 block text-sm font-medium">Repítela</label>
-                        <div class="relative">
-                            <KeyRound class="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-neutral-400" />
-                            <input id="password_confirmation" v-model="formPassword.password_confirmation" :type="verPasswordPropia ? 'text' : 'password'" autocomplete="new-password" required minlength="8" :class="claseInput" />
-                        </div>
-                    </div>
-                </div>
-                <p v-if="formPassword.errors.password_actual || formPassword.errors.password" class="mt-2 text-sm text-red-600 dark:text-red-400" data-error-password>
-                    {{ formPassword.errors.password_actual || formPassword.errors.password }}
-                </p>
-
-                <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
-                    <label class="flex cursor-pointer items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
-                        <input v-model="verPasswordPropia" type="checkbox" class="size-4 rounded border-stone-300 text-emerald-600 focus:ring-emerald-500" />
-                        Mostrar contraseñas
-                    </label>
-                    <button type="submit" :disabled="formPassword.processing"
-                        class="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60">
-                        <LoaderCircle v-if="formPassword.processing" class="size-4 animate-spin" />
-                        <KeyRound v-else class="size-4" />
-                        {{ formPassword.processing ? 'Guardando…' : 'Crear mi contraseña' }}
-                    </button>
-                </div>
-            </form>
-
-            <!-- agregar -->
-            <form v-else-if="!soloLectura" :class="claseTarjeta" data-agregar-empresa @submit.prevent="vincular">
-                <h2 class="flex items-center gap-2 text-sm font-semibold">
-                    <Plus class="size-4 text-emerald-600 dark:text-emerald-400" />
-                    Agregar otra empresa
-                </h2>
-                <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-                    Escribe el correo y la contraseña con los que entras a esa empresa. Se piden solo esta vez, para confirmar que la cuenta es tuya.
-                </p>
-
-                <div class="mt-4 grid gap-3 sm:grid-cols-2">
-                    <div>
-                        <label for="vinculo_email" class="mb-1.5 block text-sm font-medium">Correo de la otra empresa</label>
-                        <div class="relative">
-                            <Mail class="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-neutral-400" />
-                            <input id="vinculo_email" v-model="form.email" type="email" autocomplete="off" required placeholder="correo@otraempresa.com" :class="claseInput" />
-                        </div>
-                    </div>
-                    <div>
-                        <label for="vinculo_password" class="mb-1.5 block text-sm font-medium">Su contraseña</label>
-                        <div class="relative">
-                            <Lock class="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-neutral-400" />
-                            <input id="vinculo_password" v-model="form.password" :type="verPassword ? 'text' : 'password'" autocomplete="new-password" required placeholder="••••••••" :class="[claseInput, 'pr-11']" />
-                            <button type="button" class="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300"
-                                :title="verPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'" @click="verPassword = !verPassword">
-                                <EyeOff v-if="verPassword" class="size-4" />
-                                <Eye v-else class="size-4" />
-                            </button>
-                        </div>
-                    </div>
-                </div>
-                <p v-if="form.errors.email || form.errors.password" class="mt-2 text-sm text-red-600 dark:text-red-400" data-error-vinculo>
-                    {{ form.errors.email || form.errors.password }}
-                </p>
-
-                <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
-                    <p class="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                        <ShieldCheck class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        En cada empresa conservas tus permisos, tu sucursal y tu caja.
-                    </p>
-                    <button type="submit" :disabled="form.processing"
-                        class="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60">
-                        <LoaderCircle v-if="form.processing" class="size-4 animate-spin" />
-                        <Plus v-else class="size-4" />
-                        {{ form.processing ? 'Comprobando…' : 'Agregar empresa' }}
-                    </button>
-                </div>
-            </form>
+            </div>
         </div>
     </AppLayout>
 </template>

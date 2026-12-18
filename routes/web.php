@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\CuentaController as AdminCuentaController;
 use App\Http\Controllers\Admin\EmpresaController as AdminEmpresaController;
 use App\Http\Controllers\Admin\ErrorClienteController as AdminErrorClienteController;
 use App\Http\Controllers\Admin\ImpersonacionController;
+use App\Http\Controllers\Admin\InvitacionController as AdminInvitacionController;
 use App\Http\Controllers\Admin\PlanController as AdminPlanController;
 use App\Http\Controllers\Admin\ProveedorIaController as AdminProveedorIaController;
 use App\Http\Controllers\Admin\RubroController as AdminRubroController;
@@ -190,8 +191,8 @@ Route::middleware('auth')->group(function () {
 
     // empresas vinculadas de la misma persona: se gestionan y se alterna aunque la suscripción de esta haya vencido
     Route::get('/mis-empresas', [MisEmpresasController::class, 'index'])->name('mis-empresas.index');
-    Route::post('/mis-empresas', [MisEmpresasController::class, 'store'])->middleware('throttle:10,1')->name('mis-empresas.store');
-    Route::post('/mis-empresas/password', [MisEmpresasController::class, 'password'])->middleware('throttle:10,1')->name('mis-empresas.password');
+    Route::post('/mis-empresas/invitaciones/{invitacion}/aceptar', [MisEmpresasController::class, 'aceptar'])->whereUuid('invitacion')->name('mis-empresas.aceptar');
+    Route::delete('/mis-empresas/invitaciones/{invitacion}', [MisEmpresasController::class, 'rechazar'])->whereUuid('invitacion')->name('mis-empresas.rechazar');
     Route::delete('/mis-empresas/{usuario}', [MisEmpresasController::class, 'destroy'])->whereUuid('usuario')->name('mis-empresas.destroy');
     Route::post('/mis-empresas/{usuario}/entrar', [MisEmpresasController::class, 'cambiar'])->whereUuid('usuario')->middleware('throttle:30,1')->name('mis-empresas.cambiar');
 
@@ -220,6 +221,10 @@ Route::middleware('auth')->group(function () {
         Route::get('/empresas/{empresa}/auditoria', [AuditoriaController::class, 'deEmpresa'])->name('empresas.auditoria');
         Route::get('/auditoria/{empresa}', [AuditoriaController::class, 'deEmpresa'])->name('auditoria');
         Route::get('/errores', [AdminErrorClienteController::class, 'index'])->name('errores');
+        // invitaciones entre empresas: la plataforma puede aceptarlas en nombre del invitado
+        Route::get('/invitaciones', [AdminInvitacionController::class, 'index'])->name('invitaciones.index');
+        Route::post('/invitaciones/{invitacion}/aceptar', [AdminInvitacionController::class, 'aceptar'])->whereUuid('invitacion')->name('invitaciones.aceptar');
+        Route::delete('/invitaciones/{invitacion}', [AdminInvitacionController::class, 'rechazar'])->whereUuid('invitacion')->name('invitaciones.rechazar');
         // inteligencia artificial: proveedores (claves, precios) y agentes por rubro
         Route::get('/ia/proveedores', [AdminProveedorIaController::class, 'index'])->name('ia.proveedores');
         Route::put('/ia/proveedores/{proveedor}', [AdminProveedorIaController::class, 'update'])->name('ia.proveedores.update');
@@ -304,6 +309,9 @@ Route::middleware('auth')->group(function () {
         Route::post('/usuarios', [UsuarioController::class, 'store'])->name('usuarios.store');
         Route::put('/usuarios/{usuario}', [UsuarioController::class, 'update'])->name('usuarios.update');
         Route::delete('/usuarios/{usuario}', [UsuarioController::class, 'destroy'])->name('usuarios.destroy');
+        // acceso para alguien que ya usa inkaPos en otra empresa: se le invita por correo
+        Route::post('/usuarios-invitaciones', [UsuarioController::class, 'invitar'])->middleware('throttle:20,1')->name('usuarios.invitar');
+        Route::delete('/usuarios-invitaciones/{invitacion}', [UsuarioController::class, 'cancelarInvitacion'])->whereUuid('invitacion')->name('usuarios.invitaciones.cancelar');
     });
 
     Route::middleware('can:sucursales.gestionar')->group(function () {

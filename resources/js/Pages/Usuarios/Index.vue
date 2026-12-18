@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { Link, router, useForm, usePage } from '@inertiajs/vue3'
-import { Eye, EyeOff, Pencil, Plus, Trash2, UserCog, X } from '@lucide/vue'
+import { Eye, EyeOff, MailPlus, Pencil, Plus, Trash2, UserCog, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { useConfirmar } from '@/composables/confirmar'
 
@@ -11,6 +11,10 @@ const props = defineProps({
     sucursales: { type: Array, required: true },
     // { admin: ['descripcion', ...], cajero: [...], ... }
     permisosPorRol: { type: Object, default: () => ({}) },
+    // invitaciones a usuarios de otras empresas sin aceptar: [{ id, email, rol, fecha }]
+    invitaciones: { type: Array, default: () => [] },
+    // { idDelInvitado: 'empresa de donde viene' }
+    origenes: { type: Object, default: () => ({}) },
 })
 
 const page = usePage()
@@ -78,6 +82,25 @@ function guardar() {
     }
 }
 
+// ---- invitar a alguien que ya usa inkaPos en otra empresa: entra con su mismo correo cuando acepta ----
+const modalInvitar = ref(false)
+const formInvitar = useForm({ email: '', rol_id: '' })
+
+function abrirInvitar() {
+    formInvitar.reset()
+    formInvitar.clearErrors()
+    formInvitar.rol_id = props.roles.find((r) => r.codigo === 'admin')?.id ?? props.roles[0]?.id ?? ''
+    modalInvitar.value = true
+}
+
+function invitar() {
+    formInvitar.post('/usuarios-invitaciones', { preserveScroll: true, onSuccess: () => (modalInvitar.value = false) })
+}
+
+function cancelarInvitacion(id) {
+    router.delete(`/usuarios-invitaciones/${id}`, { preserveScroll: true })
+}
+
 // ---- eliminar: solo usuarios sin historial (ventas, cajas, compras...); al resto se les desactiva ----
 const { confirmar } = useConfirmar()
 
@@ -106,17 +129,45 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
 
 <template>
     <AppLayout titulo="Usuarios">
-        <div class="mb-4 flex items-center justify-between">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
             <p class="text-sm text-neutral-500 dark:text-neutral-400">
                 {{ usuarios.total }} usuario{{ usuarios.total === 1 ? '' : 's' }} en tu negocio
             </p>
-            <button
-                class="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700"
-                @click="abrir()"
-            >
-                <Plus class="size-4" />
-                Nuevo usuario
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+                <button
+                    class="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 text-sm font-semibold transition-colors hover:bg-stone-50 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+                    title="Para alguien que ya usa inkaPos en otra empresa"
+                    data-invitar
+                    @click="abrirInvitar()"
+                >
+                    <MailPlus class="size-4" />
+                    Invitar de otra empresa
+                </button>
+                <button
+                    class="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700"
+                    @click="abrir()"
+                >
+                    <Plus class="size-4" />
+                    Nuevo usuario
+                </button>
+            </div>
+        </div>
+
+        <!-- invitaciones que todavía no se aceptaron -->
+        <div v-if="invitaciones.length" class="mb-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900/60 dark:bg-amber-950/20" data-invitaciones-pendientes>
+            <p class="text-sm font-semibold">Invitaciones por aceptar</p>
+            <ul class="mt-2 divide-y divide-amber-200/70 dark:divide-amber-900/40">
+                <li v-for="i in invitaciones" :key="i.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                    <span class="min-w-0">
+                        <span class="font-medium break-all">{{ i.email }}</span>
+                        <span class="text-neutral-500 dark:text-neutral-400"> · {{ i.rol }} · enviada el {{ i.fecha }}</span>
+                    </span>
+                    <button type="button" class="rounded-lg px-2.5 py-1 text-sm font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40" data-cancelar-invitacion @click="cancelarInvitacion(i.id)">
+                        Cancelar
+                    </button>
+                </li>
+            </ul>
+            <p class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">La persona la acepta en su panel, en el menú de su usuario → Mis empresas.</p>
         </div>
 
         <div class="overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
@@ -155,8 +206,17 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                             >
                                                 Tú
                                             </span>
+                                            <span
+                                                v-if="u.es_invitado"
+                                                class="ml-1.5 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:bg-sky-500/15 dark:text-sky-300"
+                                                title="Entra desde su otra empresa, con el selector de empresa"
+                                            >
+                                                Invitado
+                                            </span>
                                         </p>
-                                        <p class="text-xs text-neutral-500 dark:text-neutral-400">{{ u.email }}</p>
+                                        <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                                            {{ u.email }}<template v-if="u.es_invitado && origenes[u.id]"> · viene de {{ origenes[u.id] }}</template>
+                                        </p>
                                     </div>
                                 </div>
                             </td>
@@ -251,7 +311,10 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </div>
                         <div class="sm:col-span-2">
                             <label :class="claseLabel" for="u_email">Correo *</label>
-                            <input id="u_email" v-model="form.email" type="email" :class="claseInput" placeholder="maria@negocio.com" />
+                            <input id="u_email" v-model="form.email" type="email" :class="[claseInput, usuarioEditar?.es_invitado && 'opacity-60']" placeholder="maria@negocio.com" :readonly="!!usuarioEditar?.es_invitado" />
+                            <p v-if="usuarioEditar?.es_invitado" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                                Es un invitado: entra desde su otra empresa, con su correo y contraseña de allá. Aquí le cambias el rol, las sucursales o lo desactivas.
+                            </p>
                             <p v-if="form.errors.email" :class="claseError">{{ form.errors.email }}</p>
                         </div>
                         <div class="sm:col-span-2">
@@ -291,7 +354,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             </p>
                             <p v-if="form.errors.sucursal_ids" :class="claseError">{{ form.errors.sucursal_ids }}</p>
                         </div>
-                        <div>
+                        <div v-if="!usuarioEditar?.es_invitado">
                             <label :class="claseLabel" for="u_password">
                                 {{ usuarioEditar ? 'Nueva contraseña' : 'Contraseña *' }}
                             </label>
@@ -315,7 +378,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             </div>
                             <p v-if="form.errors.password" :class="claseError">{{ form.errors.password }}</p>
                         </div>
-                        <div>
+                        <div v-if="!usuarioEditar?.es_invitado">
                             <label :class="claseLabel" for="u_password2">Repite la contraseña</label>
                             <input
                                 id="u_password2"
@@ -380,6 +443,53 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {{ form.processing ? 'Guardando...' : 'Guardar' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </Teleport>
+
+        <!-- Modal invitar de otra empresa -->
+        <Teleport to="body">
+            <div v-if="modalInvitar" class="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4">
+                <div class="fixed inset-0 bg-neutral-950/60" @click="modalInvitar = false" />
+                <form
+                    class="relative w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    data-modal-invitar
+                    @submit.prevent="invitar"
+                >
+                    <div class="mb-1 flex items-center justify-between">
+                        <h3 class="font-semibold tracking-tight">Invitar de otra empresa</h3>
+                        <button type="button" class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200" @click="modalInvitar = false">
+                            <X class="size-5" />
+                        </button>
+                    </div>
+                    <p class="mb-4 text-sm text-neutral-500 dark:text-neutral-400">
+                        Para alguien que ya usa inkaPos en otra empresa. Escribe el correo con el que entra allá: cuando acepte, podrá pasar a tu empresa desde su menú, sin otro correo ni otra contraseña.
+                    </p>
+
+                    <div class="grid gap-4">
+                        <div>
+                            <label :class="claseLabel" for="inv_email">Su correo *</label>
+                            <input id="inv_email" v-model="formInvitar.email" type="email" required :class="claseInput" placeholder="correo@suempresa.com" />
+                            <p v-if="formInvitar.errors.email" :class="claseError" data-error-invitar>{{ formInvitar.errors.email }}</p>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="inv_rol">Rol en tu empresa *</label>
+                            <select id="inv_rol" v-model="formInvitar.rol_id" :class="claseInput">
+                                <option v-for="r in roles" :key="r.id" :value="r.id">{{ r.nombre }}</option>
+                            </select>
+                            <p v-if="formInvitar.errors.rol_id" :class="claseError">{{ formInvitar.errors.rol_id }}</p>
+                            <p class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">Después lo puedes cambiar, limitarle sucursales o desactivarlo desde esta lista.</p>
+                        </div>
+                    </div>
+
+                    <div class="mt-5 flex justify-end gap-2">
+                        <button type="button" class="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800" @click="modalInvitar = false">
+                            Cancelar
+                        </button>
+                        <button type="submit" :disabled="formInvitar.processing" class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60">
+                            {{ formInvitar.processing ? 'Enviando...' : 'Enviar invitación' }}
                         </button>
                     </div>
                 </form>

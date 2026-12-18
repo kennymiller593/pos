@@ -26,19 +26,20 @@ use Inertia\Response;
 
 class UsuarioController extends Controller
 {
-    public function index(Request $request): Response
+    public function index(Request $request, EmpresasVinculadasService $vinculos): Response
     {
         $empresaId = $request->user()->empresa_id;
+        $usuarios = Usuario::query()
+            ->where('empresa_id', $empresaId)
+            ->where('es_superadmin', false) // la cuenta de plataforma no es un usuario de la empresa
+            ->with(['rol:id,codigo,nombre', 'sucursales:sucursales.id,nombre'])
+            ->select('usuarios.*')
+            ->selectRaw(Usuario::sqlTieneHistorial().' AS con_historial')
+            ->orderBy('nombre_completo')
+            ->paginate(10);
 
         return Inertia::render('Usuarios/Index', [
-            'usuarios' => Usuario::query()
-                ->where('empresa_id', $empresaId)
-                ->where('es_superadmin', false) // la cuenta de plataforma no es un usuario de la empresa
-                ->with(['rol:id,codigo,nombre', 'sucursales:sucursales.id,nombre'])
-                ->select('usuarios.*')
-                ->selectRaw(Usuario::sqlTieneHistorial().' AS con_historial')
-                ->orderBy('nombre_completo')
-                ->paginate(10),
+            'usuarios' => $usuarios,
             'roles' => Rol::orderBy('id')->get(['id', 'codigo', 'nombre']),
             // el permiso de ajustar la detracción solo se lista en empresas con la opción de detracciones
             // (y lo mismo el de no aplicar la retención, con la opción de retenciones)
@@ -49,7 +50,37 @@ class UsuarioController extends Controller
                 ...($request->user()->empresa->ordenes_compra_activo ? [] : OrdenCompraService::PERMISOS),
             ]),
             'sucursales' => Sucursal::where('empresa_id', $empresaId)->where('activo', true)->orderBy('nombre')->get(['id', 'nombre']),
+            // invitaciones a usuarios de otras empresas que todavía no se aceptaron
+            'invitaciones' => $vinculos->invitaciones(empresaId: $empresaId)->map(fn ($i) => collect($i)->only(['id', 'email', 'rol', 'fecha'])->all())->values(),
+            // de qué empresa viene cada invitado de esta página
+            'origenes' => (object) $vinculos->origenes($usuarios->getCollection()->where('es_invitado', true)->pluck('id')->all()),
         ]);
+    }
+
+    /** Da acceso a alguien que ya usa inkaPos en otra empresa: se le invita por correo y entra cuando acepta. */
+    public function invitar(Request $request, EmpresasVinculadasService $vinculos): RedirectResponse
+    {
+        abort_if($request->session()->has(ImpersonacionService::SESION), 403, 'Mientras entras como soporte no puedes invitar usuarios.');
+        $request->merge(['email' => mb_strtolower(trim((string) $request->input('email')))]);
+        $datos = $request->validate([
+            'email' => ['required', 'email', 'max:150'],
+            'rol_id' => ['required', Rule::exists('roles', 'id')],
+        ], ['email.required' => 'Escribe el correo.', 'email.email' => 'El correo no es válido.', 'rol_id.required' => 'Elige un rol.']);
+
+        try {
+            $vinculos->invitar($request->user(), $datos['email'], (int) $datos['rol_id']);
+        } catch (ErrorDeNegocio $e) {
+            return back()->withErrors(['email' => $e->getMessage()]);
+        }
+
+        return back()->with('success', "Invitación enviada a {$datos['email']}. Cuando la acepte en su panel (Mis empresas) tendrá acceso a tu empresa.");
+    }
+
+    public function cancelarInvitacion(Request $request, string $invitacion, EmpresasVinculadasService $vinculos): RedirectResponse
+    {
+        $vinculos->cancelar($request->user(), $invitacion);
+
+        return back()->with('success', 'Invitación cancelada.');
     }
 
     public function store(Request $request, SuscripcionService $suscripciones): RedirectResponse
@@ -124,6 +155,10 @@ class UsuarioController extends Controller
             && (filled($datos['password'] ?? null) || $datos['email'] !== $usuario->email)) {
             return back()->with('error', 'Mientras entras como soporte no puedes cambiar contraseñas ni correos.');
         }
+        // un invitado entra desde su otra empresa: aquí se le cambia el rol, las sucursales o se le desactiva
+        if ($usuario->es_invitado && (filled($datos['password'] ?? null) || $datos['email'] !== $usuario->email)) {
+            return back()->with('error', 'Este usuario entra desde su otra empresa: su correo y su contraseña se cambian allá.');
+        }
         $esUnoMismo = $usuario->id === $request->user()->id;
 
         if ($esUnoMismo && ! $datos['activo']) {
@@ -149,8 +184,6 @@ class UsuarioController extends Controller
 
         if (filled($datos['password'] ?? null)) {
             $usuario->password_hash = $datos['password'];
-            // solo cuenta como propia la que se pone uno mismo
-            $usuario->password_propia_en = $esUnoMismo ? now() : null;
         }
 
         $cambioPassword = filled($datos['password'] ?? null);
@@ -242,7 +275,10 @@ class UsuarioController extends Controller
             'nombre_completo' => ['required', 'string', 'max:150'],
             'email' => [
                 'required', 'email', 'max:150',
-                Rule::unique('usuarios', 'email')->ignore($usuario?->id),
+                // (un invitado lleva el correo de su cuenta principal: no choca con ella, sí con los de esta empresa)
+                Rule::unique('usuarios', 'email')->ignore($usuario?->id)->where(fn ($q) => $usuario?->es_invitado
+                    ? $q->where('empresa_id', $usuario->empresa_id)
+                    : $q->where(fn ($w) => $w->where('es_invitado', false)->orWhere('empresa_id', $request->user()->empresa_id))),
             ],
             'rol_id' => ['required', Rule::exists('roles', 'id')],
             'sucursal_ids' => ['nullable', 'array'],

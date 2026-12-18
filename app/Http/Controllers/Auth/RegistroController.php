@@ -121,7 +121,6 @@ class RegistroController extends Controller
                 'rol_id' => Rol::where('codigo', 'admin')->value('id'),
                 'email' => $datos['email'],
                 'password_hash' => $datos['password'],
-                'password_propia_en' => now(),
                 'nombre_completo' => $datos['nombre_completo'],
                 'activo' => true,
             ]);

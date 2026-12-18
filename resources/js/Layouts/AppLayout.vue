@@ -34,7 +34,7 @@ import {
     LogOut,
     Mail,
     MapPin,
-    Menu,
+    MailPlus, Menu,
     Moon,
     Navigation,
     MessageCircle,
@@ -193,6 +193,7 @@ const menuPlataforma = [
             { label: 'Agentes de IA', href: '/admin/ia/agentes', icon: Bot },
             { label: 'Proveedores de IA', href: '/admin/ia/proveedores', icon: BrainCircuit },
             { label: 'Consultas DNI / RUC', href: '/admin/consultas', icon: IdCard },
+            { label: 'Invitaciones', href: '/admin/invitaciones', icon: MailPlus },
             { label: 'Errores del cliente', href: '/admin/errores', icon: Bug },
             { label: 'Mi cuenta', href: '/admin/cuenta', icon: UserCog },
         ],
@@ -249,6 +250,8 @@ const cajaEnOtraSucursal = computed(() => !!cajaAbierta.value && sucursalConsult
 
 // ---- empresa activa: sus cuentas en otras empresas (solo sale si tiene más de una) ----
 const empresasVinculadas = computed(() => usuario.value?.empresas_vinculadas ?? [])
+// invitaciones de otras empresas sin responder: punto rojo en el avatar y contador en "Mis empresas"
+const invitacionesEmpresa = computed(() => usuario.value?.invitaciones_empresa ?? 0)
 const selectorEmpresaAbierto = ref(false)
 const selectorEmpresaRef = ref(null)
 const cambiandoEmpresa = ref(false)
@@ -921,8 +924,9 @@ function cambiarLogo(evento) {
                             class="flex h-10 items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white p-1 transition-colors hover:border-[#CBD5E1] sm:pr-3 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
                             @click="menuUsuarioAbierto = !menuUsuarioAbierto">
                             <div
-                                class="grid size-8 place-items-center rounded-full bg-[#4F46E5] text-sm font-bold text-white">
+                                class="relative grid size-8 place-items-center rounded-full bg-[#4F46E5] text-sm font-bold text-white">
                                 {{ (usuario?.nombre_completo ?? 'U').charAt(0).toUpperCase() }}
+                                <span v-if="invitacionesEmpresa" class="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-neutral-900" data-invitaciones-punto />
                             </div>
                             <span class="hidden max-w-40 truncate text-sm font-medium sm:block">
                                 {{ usuario?.nombre_completo ?? 'Usuario' }}
@@ -946,6 +950,7 @@ function cambiarLogo(evento) {
                                 data-mis-empresas @click="menuUsuarioAbierto = false">
                                 <Building2 class="size-4" />
                                 Mis empresas
+                                <span v-if="invitacionesEmpresa" class="ml-auto rounded-full bg-red-500 px-1.5 text-[11px] font-bold text-white" data-invitaciones-aviso>{{ invitacionesEmpresa }}</span>
                             </Link>
                             <button v-if="!esPlataforma" type="button"
                                 class="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#475569] hover:bg-[#F1F5F9] dark:text-neutral-300 dark:hover:bg-neutral-800"

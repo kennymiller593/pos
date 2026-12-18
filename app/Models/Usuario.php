@@ -29,7 +29,6 @@ class Usuario extends Authenticatable
         'nombre_completo',
         'activo',
         'email_verificado_en',
-        'password_propia_en',
     ];
 
     protected $hidden = [
@@ -42,8 +41,8 @@ class Usuario extends Authenticatable
             'activo' => 'boolean',
             'password_hash' => 'hashed',
             'email_verificado_en' => 'datetime',
-            // null = la contraseña se la puso otra persona (o no se sabe): así no se vinculan empresas
-            'password_propia_en' => 'datetime',
+            // no es fillable a proposito: usuario creado al aceptar una invitación de otra empresa (entra solo por el selector)
+            'es_invitado' => 'boolean',
             // null = aun no ve el recorrido guiado de bienvenida
             'recorrido_visto_en' => 'datetime',
             'creado_en' => 'datetime',

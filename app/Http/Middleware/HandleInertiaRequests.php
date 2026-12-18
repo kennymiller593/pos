@@ -116,6 +116,8 @@ class HandleInertiaRequests extends Middleware
                         ...$contexto->paraLayout(),
                         // sus cuentas en otras empresas (selector "Empresa activa" del menú); vacío si solo tiene esta
                         'empresas_vinculadas' => app(EmpresasVinculadasService::class)->paraMenu($request, $usuario),
+                        // invitaciones de otras empresas sin responder (aviso en el menú del usuario)
+                        'invitaciones_empresa' => app(EmpresasVinculadasService::class)->pendientesDe($request, $usuario),
                         // estado del plan para el aviso de vencimiento en el layout
                         'suscripcion' => app(SuscripcionService::class)->resumen($usuario->empresa),
                         // aviso de "confirma tu correo" mientras dura la gracia

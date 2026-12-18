@@ -4,36 +4,35 @@ namespace App\Services;
 
 use App\Exceptions\ErrorDeNegocio;
 use App\Models\Auditoria;
+use App\Models\Empresa;
+use App\Models\Rol;
 use App\Models\Usuario;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
 /**
- * Empresas vinculadas: una persona con usuario en varias empresas pasa de una a otra sin cerrar sesión.
+ * Empresas vinculadas: una persona pasa de una empresa a otra sin cerrar sesión.
  *
- * Cada empresa conserva su propio usuario (rol, permisos, sucursal y caja); lo único que se guarda es que
- * esos usuarios son de la misma persona (usuario_vinculos.grupo_id). Para vincular hay que demostrar que la
- * otra cuenta es propia, con su correo y su contraseña: que dos cuentas tengan el mismo correo no alcanza,
- * porque el administrador de una empresa puede crear un usuario con el correo de quien quiera.
- *
- * Además las dos cuentas necesitan una contraseña creada por su dueño (usuarios.password_propia_en): la que
- * puso el administrador al crear al usuario la conoce él, y con ella pasaría a las otras empresas de esa
- * persona. Por lo mismo, cuando alguien más fija la contraseña o el correo, o se recupera por correo, el
- * vínculo se suelta y hay que volver a agregarlo.
+ * El acceso se da por invitación: el administrador de una empresa escribe el correo de alguien que ya usa
+ * inkaPos en otra empresa. Cuando esa persona acepta (o la plataforma acepta por ella) se le crea un usuario
+ * en la empresa que invita, con el rol elegido (usuarios.es_invitado), unido a su cuenta de siempre por
+ * usuario_vinculos.grupo_id. El usuario invitado lleva el mismo correo, no tiene contraseña utilizable y no
+ * entra por la pantalla de ingreso: solo se llega a él con el selector "Empresa activa".
  */
 class EmpresasVinculadasService
 {
-    /** Intentos fallidos de vincular antes de tener que esperar. */
-    public const MAX_INTENTOS = 5;
+    /** Invitaciones que un mismo usuario puede enviar por hora. */
+    public const MAX_INVITACIONES_HORA = 20;
 
-    public const MINUTOS_ESPERA = 10;
-
-    public function __construct(private readonly ImpersonacionService $impersonacion) {}
+    public function __construct(
+        private readonly ImpersonacionService $impersonacion,
+        private readonly SuscripcionService $suscripciones,
+    ) {}
 
     /**
      * Cuentas de la misma persona en otras empresas, con la empresa cargada. Con $soloDisponibles quedan
@@ -74,99 +73,235 @@ class EmpresasVinculadasService
     }
 
     /**
-     * Vincula la cuenta de otra empresa, identificada con su correo y contraseña.
+     * El administrador de una empresa invita, por correo, a alguien que ya tiene cuenta en otra empresa.
      *
      * @throws ErrorDeNegocio
      */
-    public function vincular(Usuario $usuario, string $email, string $password): Usuario
+    public function invitar(Usuario $admin, string $email, int $rolId): void
     {
-        if ($usuario->es_superadmin) {
-            throw new ErrorDeNegocio('La cuenta de la plataforma no se vincula con empresas.');
-        }
-
-        if (! $usuario->password_propia_en) {
-            throw new ErrorDeNegocio('Primero crea tu contraseña propia en esta empresa.');
-        }
-
         $email = mb_strtolower(trim($email));
-        // dos topes: por quien prueba y por la cuenta que se intenta abrir (aunque prueben desde varias cuentas).
-        // No se borran al acertar: si no, vincular y quitar una cuenta propia daría intentos sin fin.
-        $limites = ["vincular-empresa:{$usuario->id}", 'vincular-destino:'.sha1($email)];
-        foreach ($limites as $limite) {
-            if (RateLimiter::tooManyAttempts($limite, self::MAX_INTENTOS)) {
-                $minutos = (int) ceil(RateLimiter::availableIn($limite) / 60);
-                throw new ErrorDeNegocio("Demasiados intentos. Vuelve a probar en {$minutos} min.");
-            }
+        if ($email === $admin->email) {
+            throw new ErrorDeNegocio('Ese es tu propio correo.');
+        }
+        if (Usuario::where('empresa_id', $admin->empresa_id)->where('email', $email)->where('activo', true)->exists()) {
+            throw new ErrorDeNegocio('Ese correo ya es de un usuario de esta empresa.');
         }
 
-        // se comparan todas las cuentas activas con ese correo: el mismo mensaje sirve para "no existe" y "clave errada"
-        $candidatas = Usuario::query()
-            ->where('email', $email)
-            ->where('activo', true)
-            ->where('es_superadmin', false)
-            ->whereKeyNot($usuario->id)
-            ->with('empresa:id,razon_social,nombre_comercial,activo')
-            ->get();
-        $otra = $candidatas->first(fn (Usuario $u) => Hash::check($password, (string) $u->password_hash));
-
-        if (! $otra) {
-            if ($candidatas->isEmpty()) {
-                // mismo trabajo que comparar una clave: el tiempo de respuesta no delata si el correo existe
-                Hash::make($password);
-            }
-            foreach ($limites as $limite) {
-                RateLimiter::hit($limite, self::MINUTOS_ESPERA * 60);
-            }
-            throw new ErrorDeNegocio('El correo o la contraseña no coinciden con una cuenta activa de otra empresa.');
+        $limite = "invitar-empresa:{$admin->id}";
+        if (RateLimiter::tooManyAttempts($limite, self::MAX_INVITACIONES_HORA)) {
+            throw new ErrorDeNegocio('Enviaste muchas invitaciones seguidas. Vuelve a probar más tarde.');
         }
+        RateLimiter::hit($limite, 3600);
 
-        if ($otra->empresa_id === $usuario->empresa_id) {
-            throw new ErrorDeNegocio('Esa cuenta es de esta misma empresa. Aquí se agregan cuentas de otras empresas.');
+        // el invitado ocupa un lugar de usuario: se avisa ahora y se vuelve a comprobar al aceptar
+        $this->suscripciones->verificarLimite($admin->empresa, 'usuarios');
+
+        DB::table('invitaciones_empresa')->updateOrInsert(
+            ['empresa_id' => $admin->empresa_id, 'email' => $email],
+            ['rol_id' => $rolId, 'invitado_por' => $admin->id, 'creado_en' => now()],
+        );
+
+        Auditoria::registrar($admin, 'usuario.invitado', 'empresa', $admin->empresa_id, ['correo' => $email, 'rol' => Rol::find($rolId)?->nombre]);
+    }
+
+    /** El administrador retira una invitación que todavía no se aceptó. */
+    public function cancelar(Usuario $admin, string $invitacionId): void
+    {
+        $inv = DB::table('invitaciones_empresa')->where('id', $invitacionId)->where('empresa_id', $admin->empresa_id)->first();
+        if (! $inv) {
+            return;
         }
-        if (! $otra->empresa?->activo) {
-            throw new ErrorDeNegocio('La empresa de esa cuenta está desactivada.');
-        }
-        if (! $otra->password_propia_en) {
-            throw new ErrorDeNegocio('En esa empresa todavía usas una contraseña que no creaste tú. Entra a ella con ese correo, abre "Mis empresas", crea tu contraseña y vuelve a agregarla aquí.');
-        }
-
-        DB::transaction(function () use ($usuario, $otra) {
-            // se bloquean las dos cuentas (en orden fijo): dos vinculaciones a la vez no dejan grupos a medias
-            Usuario::query()->whereIn('id', [$usuario->id, $otra->id])->orderBy('id')->lockForUpdate()->get(['id']);
-
-            $mio = $this->grupoDe($usuario->id, bloquear: true);
-            $suyo = $this->grupoDe($otra->id, bloquear: true);
-
-            if ($mio && $mio === $suyo) {
-                throw new ErrorDeNegocio('Esa empresa ya está en tu lista.');
-            }
-
-            // en un grupo hay una sola cuenta por empresa: si no, el selector no sabría a cuál entrar
-            $empresas = Usuario::query()
-                ->whereIn('id', DB::table('usuario_vinculos')->whereIn('grupo_id', array_filter([$mio, $suyo]))->select('usuario_id'))
-                ->orWhereIn('id', [$usuario->id, $otra->id])
-                ->pluck('empresa_id');
-            if ($empresas->count() !== $empresas->unique()->count()) {
-                throw new ErrorDeNegocio('Ya tienes vinculada otra cuenta de esa empresa. Quítala primero.');
-            }
-
-            $grupo = $mio ?? $suyo ?? (string) Str::uuid();
-            if ($suyo && $suyo !== $grupo) {
-                DB::table('usuario_vinculos')->where('grupo_id', $suyo)->update(['grupo_id' => $grupo]);
-            }
-            foreach ([$usuario->id, $otra->id] as $id) {
-                DB::table('usuario_vinculos')->updateOrInsert(['usuario_id' => $id], ['grupo_id' => $grupo]);
-            }
-        });
-
-        Auditoria::registrar($usuario, 'cuenta.empresa_vinculada', 'usuario', $otra->id, ['empresa' => $this->nombreEmpresa($otra), 'cuenta' => $otra->email]);
-        Auditoria::registrar($otra, 'cuenta.empresa_vinculada', 'usuario', $usuario->id, ['empresa' => $this->nombreEmpresa($usuario), 'cuenta' => $usuario->email, 'desde' => 'la otra empresa']);
-
-        return $otra;
+        DB::table('invitaciones_empresa')->where('id', $inv->id)->delete();
+        Auditoria::registrar($admin, 'usuario.invitacion_cancelada', 'empresa', $admin->empresa_id, ['correo' => $inv->email]);
     }
 
     /**
-     * Quita de la lista la cuenta de otra empresa. Esa cuenta sigue existiendo y entra con su correo de siempre.
+     * Invitaciones pendientes. Con $empresaId, las que envió esa empresa; con $email, las que recibió ese
+     * correo; sin nada, todas (panel de la plataforma). Cada una trae la empresa que invita, el rol, quién
+     * invitó y la cuenta que la aceptaría (null si nadie usa inkaPos con ese correo).
+     *
+     * @return Collection<int, array<string, mixed>>
+     */
+    public function invitaciones(?string $empresaId = null, ?string $email = null): Collection
+    {
+        $filas = DB::table('invitaciones_empresa as i')
+            ->join('empresas as e', 'e.id', '=', 'i.empresa_id')
+            ->join('roles as r', 'r.id', '=', 'i.rol_id')
+            ->leftJoin('usuarios as u', 'u.id', '=', 'i.invitado_por')
+            ->when($empresaId, fn ($q) => $q->where('i.empresa_id', $empresaId))
+            ->when($email, fn ($q) => $q->where('i.email', $email)->where('e.activo', true))
+            ->orderByDesc('i.creado_en')
+            ->get(['i.id', 'i.email', 'i.creado_en', 'e.razon_social', 'e.nombre_comercial', 'e.ruc', 'e.logo_url', 'r.nombre as rol', 'u.nombre_completo as invitado_por']);
+
+        $cuentas = Usuario::query()->whereIn('email', $filas->pluck('email')->unique())
+            ->where('es_invitado', false)->where('es_superadmin', false)->where('activo', true)
+            ->with('empresa:id,razon_social,nombre_comercial')->get()->keyBy('email');
+
+        return $filas->map(fn ($f) => [
+            'id' => $f->id,
+            'email' => $f->email,
+            'empresa' => $f->nombre_comercial ?: $f->razon_social,
+            'ruc' => $f->ruc,
+            'logo_url' => $f->logo_url,
+            'rol' => $f->rol,
+            'invitado_por' => $f->invitado_por,
+            'fecha' => Carbon::parse($f->creado_en)->timezone(config('app.timezone'))->format('d/m/Y H:i'),
+            'cuenta' => ($c = $cuentas->get($f->email)) ? ['nombre' => $c->nombre_completo, 'empresa' => $this->nombreEmpresa($c)] : null,
+        ]);
+    }
+
+    /** Cuántas invitaciones esperan respuesta de este usuario (para el aviso del menú). */
+    public function pendientesDe(Request $request, Usuario $usuario): int
+    {
+        if ($usuario->es_superadmin || $this->impersonacion->activa($request)) {
+            return 0;
+        }
+
+        return DB::table('invitaciones_empresa as i')->join('empresas as e', 'e.id', '=', 'i.empresa_id')
+            ->where('i.email', $usuario->email)->where('e.activo', true)->count();
+    }
+
+    /**
+     * La persona invitada acepta: desde ahora puede pasar a esa empresa.
+     *
+     * @throws ErrorDeNegocio
+     */
+    public function aceptar(Usuario $usuario, string $invitacionId): Usuario
+    {
+        if ($usuario->es_superadmin) {
+            throw new ErrorDeNegocio('La cuenta de la plataforma no entra a empresas por invitación.');
+        }
+        $inv = DB::table('invitaciones_empresa')->where('id', $invitacionId)->where('email', $usuario->email)->first();
+        if (! $inv) {
+            throw new ErrorDeNegocio('Esa invitación ya no está disponible.');
+        }
+
+        return $this->darAcceso($usuario, $inv, $usuario);
+    }
+
+    /**
+     * La plataforma acepta la invitación en nombre de la persona invitada.
+     *
+     * @throws ErrorDeNegocio
+     */
+    public function aceptarDesdePlataforma(Usuario $superadmin, string $invitacionId): Usuario
+    {
+        $inv = DB::table('invitaciones_empresa')->where('id', $invitacionId)->first();
+        if (! $inv) {
+            throw new ErrorDeNegocio('Esa invitación ya no está disponible.');
+        }
+        $cuenta = Usuario::query()->where('email', $inv->email)
+            ->where('es_invitado', false)->where('es_superadmin', false)->where('activo', true)
+            ->with('empresa')->first();
+        if (! $cuenta) {
+            throw new ErrorDeNegocio("Nadie usa inkaPos con el correo {$inv->email}: primero tiene que tener su cuenta.");
+        }
+
+        return $this->darAcceso($cuenta, $inv, $superadmin);
+    }
+
+    /** La persona invitada (o la plataforma) descarta la invitación. */
+    public function rechazar(Usuario $actor, string $invitacionId): void
+    {
+        $inv = DB::table('invitaciones_empresa')->where('id', $invitacionId)
+            ->when(! $actor->es_superadmin, fn ($q) => $q->where('email', $actor->email))->first();
+        if (! $inv) {
+            return;
+        }
+        DB::table('invitaciones_empresa')->where('id', $inv->id)->delete();
+        // queda en la auditoría de la empresa que invitó, a nombre de quien envió la invitación
+        try {
+            Auditoria::create([
+                'empresa_id' => $inv->empresa_id, 'usuario_id' => $inv->invitado_por,
+                'accion' => 'usuario.invitacion_rechazada', 'entidad' => 'empresa', 'entidad_id' => $inv->empresa_id,
+                'detalle' => ['correo' => $inv->email, 'por' => $actor->es_superadmin ? 'la plataforma' : 'el invitado'],
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    /** Crea (o reactiva) el usuario invitado en la empresa que invita y lo une a la cuenta de la persona. */
+    private function darAcceso(Usuario $cuenta, object $inv, Usuario $actor): Usuario
+    {
+        $empresa = Empresa::find($inv->empresa_id);
+        if (! $empresa?->activo) {
+            throw new ErrorDeNegocio('La empresa que invitó está desactivada.');
+        }
+        if ($empresa->id === $cuenta->empresa_id) {
+            throw new ErrorDeNegocio('Ya trabajas en esa empresa.');
+        }
+
+        $invitado = DB::transaction(function () use ($cuenta, $inv, $empresa) {
+            // dos aceptaciones a la vez no dejan grupos a medias
+            Usuario::query()->whereKey($cuenta->id)->lockForUpdate()->get(['id']);
+            $grupo = $this->grupoDe($cuenta->id, bloquear: true);
+
+            $existente = Usuario::where('empresa_id', $empresa->id)->where('email', $inv->email)->first();
+            if ($existente && (! $existente->es_invitado || $existente->activo)) {
+                throw new ErrorDeNegocio('Ese correo ya es de un usuario de esa empresa.');
+            }
+            if ($grupo && Usuario::whereIn('id', DB::table('usuario_vinculos')->where('grupo_id', $grupo)->select('usuario_id'))
+                ->where('empresa_id', $empresa->id)->where('activo', true)->exists()) {
+                throw new ErrorDeNegocio('Ya tienes acceso a esa empresa.');
+            }
+
+            $this->suscripciones->verificarLimite($empresa, 'usuarios');
+
+            // un invitado que había salido vuelve con su mismo usuario (conserva su historial)
+            $invitado = $existente ?? new Usuario(['empresa_id' => $empresa->id, 'email' => $inv->email]);
+            $invitado->fill([
+                'rol_id' => $inv->rol_id,
+                'nombre_completo' => $cuenta->nombre_completo,
+                'activo' => true,
+                'email_verificado_en' => now(),
+                // nadie entra con esta contraseña: el acceso es por el selector de empresa
+                'password_hash' => Str::random(64),
+            ]);
+            // ya conoce el sistema por su otra empresa: no se le repite el recorrido de bienvenida
+            $invitado->forceFill(['es_invitado' => true, 'recorrido_visto_en' => $invitado->recorrido_visto_en ?? now()])->save();
+
+            $grupo ??= (string) Str::uuid();
+            foreach ([$cuenta->id, $invitado->id] as $id) {
+                DB::table('usuario_vinculos')->updateOrInsert(['usuario_id' => $id], ['grupo_id' => $grupo]);
+            }
+            DB::table('invitaciones_empresa')->where('id', $inv->id)->delete();
+
+            return $invitado;
+        });
+
+        $invitado->setRelation('empresa', $empresa);
+        $cuenta->loadMissing('empresa');
+        $por = $actor->es_superadmin ? 'la plataforma' : 'el invitado';
+        Auditoria::registrar($invitado, 'usuario.invitacion_aceptada', 'usuario', $invitado->id, ['usuario' => $invitado->nombre_completo, 'correo' => $invitado->email, 'viene_de' => $this->nombreEmpresa($cuenta), 'acepto' => $por]);
+        Auditoria::registrar($cuenta, 'cuenta.empresa_vinculada', 'usuario', $invitado->id, ['empresa' => $this->nombreEmpresa($invitado), 'acepto' => $por]);
+
+        return $invitado;
+    }
+
+    /**
+     * De qué empresa viene cada usuario invitado (para la lista de Usuarios).
+     *
+     * @param  array<int, string>  $invitadoIds
+     * @return array<string, string> id del invitado => nombre de la empresa de su cuenta principal
+     */
+    public function origenes(array $invitadoIds): array
+    {
+        if (! $invitadoIds) {
+            return [];
+        }
+
+        return DB::table('usuario_vinculos as v')
+            ->join('usuario_vinculos as o', 'o.grupo_id', '=', 'v.grupo_id')
+            ->join('usuarios as u', fn ($j) => $j->on('u.id', '=', 'o.usuario_id')->where('u.es_invitado', false))
+            ->join('empresas as e', 'e.id', '=', 'u.empresa_id')
+            ->whereIn('v.usuario_id', $invitadoIds)
+            ->selectRaw("v.usuario_id, COALESCE(NULLIF(e.nombre_comercial, ''), e.razon_social) AS empresa")
+            ->pluck('empresa', 'usuario_id')->all();
+    }
+
+    /**
+     * La persona deja una empresa a la que entró por invitación: su usuario de allá queda desactivado.
      *
      * @throws ErrorDeNegocio
      */
@@ -176,6 +311,9 @@ class EmpresasVinculadasService
         if (! $otra) {
             throw new ErrorDeNegocio('Esa empresa ya no está en tu lista.');
         }
+        if (! $otra->es_invitado) {
+            throw new ErrorDeNegocio('Esa es tu cuenta principal: no se quita de la lista.');
+        }
 
         DB::transaction(function () use ($usuario, $otra) {
             $grupo = $this->grupoDe($usuario->id, bloquear: true);
@@ -184,10 +322,11 @@ class EmpresasVinculadasService
             if ($grupo && DB::table('usuario_vinculos')->where('grupo_id', $grupo)->count() < 2) {
                 DB::table('usuario_vinculos')->where('grupo_id', $grupo)->delete();
             }
+            $otra->update(['activo' => false]);
         });
 
-        Auditoria::registrar($usuario, 'cuenta.empresa_desvinculada', 'usuario', $otra->id, ['empresa' => $this->nombreEmpresa($otra), 'cuenta' => $otra->email]);
-        Auditoria::registrar($otra, 'cuenta.empresa_desvinculada', 'usuario', $usuario->id, ['empresa' => $this->nombreEmpresa($usuario), 'cuenta' => $usuario->email, 'desde' => 'la otra empresa']);
+        Auditoria::registrar($otra, 'usuario.invitado_salio', 'usuario', $otra->id, ['usuario' => $otra->nombre_completo, 'correo' => $otra->email]);
+        Auditoria::registrar($usuario, 'cuenta.empresa_desvinculada', 'usuario', $otra->id, ['empresa' => $this->nombreEmpresa($otra)]);
 
         return $otra;
     }
@@ -207,9 +346,6 @@ class EmpresasVinculadasService
         if (! $destino) {
             throw new ErrorDeNegocio('Ya no tienes acceso a esa empresa.');
         }
-        if (! $usuario->password_propia_en || ! $destino->password_propia_en) {
-            throw new ErrorDeNegocio('Antes de cambiar de empresa crea tu contraseña propia en "Mis empresas".');
-        }
 
         Auditoria::registrar($usuario, 'cuenta.cambio_empresa', 'usuario', $destino->id, ['a' => $this->nombreEmpresa($destino)]);
         Auditoria::registrar($destino, 'cuenta.ingreso_desde_empresa', 'usuario', $usuario->id, ['desde' => $this->nombreEmpresa($usuario), 'cuenta' => $usuario->email]);
@@ -223,10 +359,9 @@ class EmpresasVinculadasService
     }
 
     /**
-     * Retira a un usuario de su grupo cuando otra persona le cambió el correo o la contraseña, o cuando se
-     * recuperó por correo: quien fija esas credenciales podría entrar como él y, por el selector, llegar a
-     * empresas que no son suyas. El dueño de la cuenta la vuelve a vincular con su contraseña nueva.
-     * Devuelve true si había algo que retirar.
+     * Retira a un usuario de su grupo cuando otra persona le cambió el correo o la contraseña: quien fija esas
+     * credenciales podría entrar como él y, por el selector, llegar a empresas que no son suyas. Para volver
+     * a tener el acceso hace falta una invitación nueva. Devuelve true si había algo que retirar.
      */
     public function soltar(Usuario $usuario, Usuario $actor, string $motivo): bool
     {
@@ -255,33 +390,6 @@ class EmpresasVinculadasService
         }
 
         return $retirado;
-    }
-
-    /**
-     * El usuario cambia la contraseña que le dieron por una que solo él conoce. Hace falta para vincular empresas.
-     *
-     * @throws ErrorDeNegocio
-     */
-    public function crearPasswordPropia(Usuario $usuario, string $actual, string $nueva): void
-    {
-        $limite = "password-propia:{$usuario->id}";
-        if (RateLimiter::tooManyAttempts($limite, self::MAX_INTENTOS)) {
-            $minutos = (int) ceil(RateLimiter::availableIn($limite) / 60);
-            throw new ErrorDeNegocio("Demasiados intentos. Vuelve a probar en {$minutos} min.");
-        }
-        if (! Hash::check($actual, (string) $usuario->password_hash)) {
-            RateLimiter::hit($limite, self::MINUTOS_ESPERA * 60);
-            throw new ErrorDeNegocio('La contraseña actual no es correcta.');
-        }
-        if ($actual === $nueva) {
-            throw new ErrorDeNegocio('La contraseña nueva tiene que ser distinta de la actual.');
-        }
-
-        $usuario->password_hash = $nueva;
-        $usuario->password_propia_en = now();
-        $usuario->save();
-
-        Auditoria::registrar($usuario, 'cuenta.password_propia', 'usuario', $usuario->id, ['usuario' => $usuario->nombre_completo]);
     }
 
     public function nombreEmpresa(Usuario $usuario): string
