@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\ErrorDeNegocio;
+use App\Mail\InvitacionEmpresa;
 use App\Models\Auditoria;
 use App\Models\Empresa;
 use App\Models\Rol;
@@ -12,6 +13,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
@@ -28,6 +30,9 @@ class EmpresasVinculadasService
 {
     /** Invitaciones que un mismo usuario puede enviar por hora. */
     public const MAX_INVITACIONES_HORA = 20;
+
+    /** Días que vale el enlace del correo para crear la cuenta. */
+    public const DIAS_ENLACE = 7;
 
     public function __construct(
         private readonly ImpersonacionService $impersonacion,
@@ -73,11 +78,13 @@ class EmpresasVinculadasService
     }
 
     /**
-     * El administrador de una empresa invita, por correo, a alguien que ya tiene cuenta en otra empresa.
+     * El administrador de una empresa invita a alguien por correo. Si ya tiene cuenta en inkaPos la acepta en
+     * su panel; si no, el correo lleva un enlace para crear su usuario en esta empresa.
+     * Devuelve false si la invitación quedó guardada pero el correo no se pudo enviar.
      *
      * @throws ErrorDeNegocio
      */
-    public function invitar(Usuario $admin, string $email, int $rolId): void
+    public function invitar(Usuario $admin, string $email, int $rolId): bool
     {
         $email = mb_strtolower(trim($email));
         if ($email === $admin->email) {
@@ -96,12 +103,101 @@ class EmpresasVinculadasService
         // el invitado ocupa un lugar de usuario: se avisa ahora y se vuelve a comprobar al aceptar
         $this->suscripciones->verificarLimite($admin->empresa, 'usuarios');
 
+        // del enlace solo se guarda la huella; volver a invitar lo renueva
+        $token = Str::random(64);
         DB::table('invitaciones_empresa')->updateOrInsert(
             ['empresa_id' => $admin->empresa_id, 'email' => $email],
-            ['rol_id' => $rolId, 'invitado_por' => $admin->id, 'creado_en' => now()],
+            ['rol_id' => $rolId, 'invitado_por' => $admin->id, 'creado_en' => now(), 'token_hash' => hash('sha256', $token)],
         );
 
-        Auditoria::registrar($admin, 'usuario.invitado', 'empresa', $admin->empresa_id, ['correo' => $email, 'rol' => Rol::find($rolId)?->nombre]);
+        $rol = Rol::find($rolId)?->nombre;
+        Auditoria::registrar($admin, 'usuario.invitado', 'empresa', $admin->empresa_id, ['correo' => $email, 'rol' => $rol]);
+
+        $tieneCuenta = $this->cuentaDe($email) !== null;
+        try {
+            Mail::to($email)->send(new InvitacionEmpresa(
+                empresa: $this->nombreEmpresa($admin),
+                rol: $rol,
+                invitadoPor: $admin->nombre_completo,
+                url: $tieneCuenta ? route('mis-empresas.index') : route('invitacion.ver', $token),
+                tieneCuenta: $tieneCuenta,
+                diasVigencia: self::DIAS_ENLACE,
+            ));
+        } catch (\Throwable $e) {
+            report($e);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /** La cuenta con la que esa persona ya entra a inkaPos (null si ese correo todavía no se registró). */
+    public function cuentaDe(string $email): ?Usuario
+    {
+        return Usuario::query()->where('email', $email)
+            ->where('es_invitado', false)->where('es_superadmin', false)->where('activo', true)
+            ->with('empresa')->first();
+    }
+
+    /**
+     * La invitación del enlace que llegó por correo, con la empresa y el rol. Null si no existe o ya venció.
+     *
+     * @return array{id: string, email: string, empresa: string, logo_url: ?string, rol: string}|null
+     */
+    public function porEnlace(string $token): ?array
+    {
+        $f = DB::table('invitaciones_empresa as i')
+            ->join('empresas as e', 'e.id', '=', 'i.empresa_id')
+            ->join('roles as r', 'r.id', '=', 'i.rol_id')
+            ->where('i.token_hash', hash('sha256', $token))
+            ->where('i.creado_en', '>=', now()->subDays(self::DIAS_ENLACE))
+            ->where('e.activo', true)
+            ->first(['i.id', 'i.email', 'e.razon_social', 'e.nombre_comercial', 'e.logo_url', 'r.nombre as rol']);
+
+        return $f ? ['id' => $f->id, 'email' => $f->email, 'empresa' => $f->nombre_comercial ?: $f->razon_social, 'logo_url' => $f->logo_url, 'rol' => $f->rol] : null;
+    }
+
+    /**
+     * Quien no tenía cuenta la crea desde el enlace del correo: queda como usuario de la empresa que lo invitó.
+     *
+     * @throws ErrorDeNegocio
+     */
+    public function registrarPorEnlace(string $token, string $nombre, string $password): Usuario
+    {
+        $datos = $this->porEnlace($token);
+        if (! $datos) {
+            throw new ErrorDeNegocio('El enlace no es válido o ya venció. Pide que te inviten otra vez.');
+        }
+
+        $usuario = DB::transaction(function () use ($datos, $nombre, $password) {
+            $inv = DB::table('invitaciones_empresa')->where('id', $datos['id'])->lockForUpdate()->first();
+            if (! $inv) {
+                throw new ErrorDeNegocio('Esa invitación ya se usó.');
+            }
+            if (Usuario::where('email', $inv->email)->where(fn ($q) => $q->where('es_invitado', false)->orWhere('empresa_id', $inv->empresa_id))->exists()) {
+                throw new ErrorDeNegocio('Ya hay una cuenta con ese correo. Ingresa con ella y acepta la invitación en «Mis empresas».');
+            }
+            $this->suscripciones->verificarLimite(Empresa::findOrFail($inv->empresa_id), 'usuarios');
+
+            $usuario = Usuario::create([
+                'empresa_id' => $inv->empresa_id,
+                'rol_id' => $inv->rol_id,
+                'email' => $inv->email,
+                'password_hash' => $password,
+                'nombre_completo' => $nombre,
+                'activo' => true,
+                // el enlace llegó a ese buzón: el correo ya está confirmado
+                'email_verificado_en' => now(),
+            ]);
+            DB::table('invitaciones_empresa')->where('id', $inv->id)->delete();
+
+            return $usuario;
+        });
+
+        Auditoria::registrar($usuario, 'usuario.invitacion_aceptada', 'usuario', $usuario->id, ['usuario' => $usuario->nombre_completo, 'correo' => $usuario->email, 'acepto' => 'creó su cuenta desde el correo']);
+
+        return $usuario;
     }
 
     /** El administrador retira una invitación que todavía no se aceptó. */
@@ -190,9 +286,7 @@ class EmpresasVinculadasService
         if (! $inv) {
             throw new ErrorDeNegocio('Esa invitación ya no está disponible.');
         }
-        $cuenta = Usuario::query()->where('email', $inv->email)
-            ->where('es_invitado', false)->where('es_superadmin', false)->where('activo', true)
-            ->with('empresa')->first();
+        $cuenta = $this->cuentaDe($inv->email);
         if (! $cuenta) {
             throw new ErrorDeNegocio("Nadie usa inkaPos con el correo {$inv->email}: primero tiene que tener su cuenta.");
         }

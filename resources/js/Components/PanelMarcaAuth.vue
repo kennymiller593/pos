@@ -116,9 +116,14 @@ defineProps({
     --color-emerald-950: #03122f;
 }
 
-/* el botón principal es azul: al pasar el cursor se aclara un poco, sin saltar al turquesa */
+/* el botón principal es azul: al pasar el cursor solo se oscurece un poco, sin saltar al turquesa ni brillar */
 .marca-acceso .hover\:bg-emerald-500:hover {
-    background-color: #0e4bb0;
+    background-color: #09327a;
+}
+
+/* la sombra del botón se queda en el mismo azul (el "emerald-500" de aquí es turquesa y hacía un resplandor) */
+.marca-acceso .hover\:shadow-emerald-500\/30:hover {
+    --tw-shadow-color: color-mix(in oklab, #0b3d91 25%, transparent);
 }
 
 .font-display {

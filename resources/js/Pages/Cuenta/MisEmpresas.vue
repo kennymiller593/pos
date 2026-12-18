@@ -180,7 +180,7 @@ const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 da
                 <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
                     Pídele a su administrador que te invite con tu correo
                     <span class="font-medium text-neutral-700 dark:text-neutral-200">{{ actual.cuenta }}</span>
-                    desde <span class="font-medium text-neutral-700 dark:text-neutral-200">Usuarios → Invitar de otra empresa</span>.
+                    desde <span class="font-medium text-neutral-700 dark:text-neutral-200">Usuarios → Nuevo usuario → Enviar invitación</span>.
                     La invitación te aparece aquí y, al aceptarla, la empresa queda en el menú. En cada empresa tienes el rol que te dio su administrador.
                 </p>
             </div>

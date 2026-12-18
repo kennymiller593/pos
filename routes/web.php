@@ -16,6 +16,7 @@ use App\Http\Controllers\AsistenteController;
 use App\Http\Controllers\AsistenteTiendaController;
 use App\Http\Controllers\AuditoriaController;
 use App\Http\Controllers\Auth\AuthController;
+use App\Http\Controllers\Auth\InvitacionController;
 use App\Http\Controllers\Auth\RecuperacionPasswordController;
 use App\Http\Controllers\Auth\RegistroController;
 use App\Http\Controllers\Auth\VerificacionCorreoController;
@@ -168,6 +169,10 @@ Route::middleware('guest')->group(function () {
     Route::get('/restablecer-password/{token}', [RecuperacionPasswordController::class, 'restablecer'])->name('password.restablecer');
     Route::post('/restablecer-password', [RecuperacionPasswordController::class, 'guardar'])->middleware('throttle:5,1');
 });
+
+// invitación a una empresa: quien no tiene cuenta la crea desde el enlace que le llegó por correo
+Route::get('/invitacion/{token}', [InvitacionController::class, 'ver'])->where('token', '[A-Za-z0-9]{64}')->middleware('throttle:30,1')->name('invitacion.ver');
+Route::post('/invitacion/{token}', [InvitacionController::class, 'crear'])->where('token', '[A-Za-z0-9]{64}')->middleware('throttle:10,1')->name('invitacion.crear');
 
 // confirmacion del correo: el enlace firmado llega por correo (no exige sesion iniciada)
 Route::get('/verificar-correo/{usuario}/{hash}', [VerificacionCorreoController::class, 'verificar'])

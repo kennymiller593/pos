@@ -57,7 +57,7 @@ class UsuarioController extends Controller
         ]);
     }
 
-    /** Da acceso a alguien que ya usa inkaPos en otra empresa: se le invita por correo y entra cuando acepta. */
+    /** Invita a alguien por correo: si ya usa inkaPos acepta en su panel; si no, crea su cuenta desde el enlace del correo. */
     public function invitar(Request $request, EmpresasVinculadasService $vinculos): RedirectResponse
     {
         abort_if($request->session()->has(ImpersonacionService::SESION), 403, 'Mientras entras como soporte no puedes invitar usuarios.');
@@ -68,12 +68,16 @@ class UsuarioController extends Controller
         ], ['email.required' => 'Escribe el correo.', 'email.email' => 'El correo no es válido.', 'rol_id.required' => 'Elige un rol.']);
 
         try {
-            $vinculos->invitar($request->user(), $datos['email'], (int) $datos['rol_id']);
+            $enviado = $vinculos->invitar($request->user(), $datos['email'], (int) $datos['rol_id']);
         } catch (ErrorDeNegocio $e) {
             return back()->withErrors(['email' => $e->getMessage()]);
         }
 
-        return back()->with('success', "Invitación enviada a {$datos['email']}. Cuando la acepte en su panel (Mis empresas) tendrá acceso a tu empresa.");
+        if (! $enviado) {
+            return back()->with('error', "La invitación quedó registrada, pero no se pudo enviar el correo a {$datos['email']}. Vuelve a enviarla en unos minutos.");
+        }
+
+        return back()->with('success', "Invitación enviada a {$datos['email']}. Le llegó un correo; cuando acepte tendrá acceso a tu empresa.");
     }
 
     public function cancelarInvitacion(Request $request, string $invitacion, EmpresasVinculadasService $vinculos): RedirectResponse

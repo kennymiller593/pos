@@ -2,16 +2,19 @@
 
 namespace Tests\Feature;
 
+use App\Mail\InvitacionEmpresa;
 use App\Models\Auditoria;
 use App\Models\Empresa;
 use App\Models\Rol;
 use App\Models\Rubro;
 use App\Models\Sucursal;
 use App\Models\Usuario;
+use App\Services\EmpresasVinculadasService;
 use App\Services\ImpersonacionService;
 use App\Services\SuscripcionService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
 use Tests\Concerns\CreaEscenarioPos;
 use Tests\TestCase;
@@ -29,6 +32,7 @@ class MisEmpresasTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Mail::fake();
         $this->crearEscenarioBase();
         [$this->otraEmpresa, $this->otraCuenta] = $this->otraEmpresaConCuenta();
         RateLimiter::clear("invitar-empresa:{$this->otraCuenta->id}");
@@ -384,6 +388,110 @@ class MisEmpresasTest extends TestCase
         $this->assertNotNull($this->grupo($this->admin));
         $this->post('/login', ['email' => $this->admin->email, 'password' => 'Recuperada2026'])->assertRedirect('/dashboard');
         $this->assertSame($this->admin->id, auth()->id());
+    }
+
+    public function test_a_quien_ya_tiene_cuenta_le_llega_un_correo_que_lo_lleva_a_su_panel(): void
+    {
+        Mail::fake();
+        $this->invitar()->assertSessionHas('success');
+
+        Mail::assertSent(InvitacionEmpresa::class, fn (InvitacionEmpresa $m) => $m->hasTo($this->admin->email) && $m->tieneCuenta && $m->url === route('mis-empresas.index') && $m->empresa === $this->otraEmpresa->razon_social);
+    }
+
+    public function test_quien_no_tiene_cuenta_la_crea_desde_el_enlace_del_correo_y_queda_en_la_empresa_que_lo_invito(): void
+    {
+        Mail::fake();
+        $correo = 'nuevo'.uniqid().'@test.local';
+        $this->actingAs($this->otraCuenta)->post('/usuarios-invitaciones', ['email' => $correo, 'rol_id' => $this->rol('cajero')])->assertSessionHas('success');
+
+        $url = null;
+        Mail::assertSent(InvitacionEmpresa::class, function (InvitacionEmpresa $m) use ($correo, &$url) {
+            $url = $m->url;
+
+            return $m->hasTo($correo) && ! $m->tieneCuenta;
+        });
+        $this->assertStringContainsString('/invitacion/', $url);
+        // en la base solo queda la huella del enlace
+        $token = basename($url);
+        $this->assertSame(hash('sha256', $token), DB::table('invitaciones_empresa')->where('email', $correo)->value('token_hash'));
+        auth()->logout();
+
+        $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->component('Auth/Invitacion')->where('invitacion.email', $correo)->where('invitacion.empresa', $this->otraEmpresa->razon_social)->where('invitacion.rol', 'Cajero'));
+        $this->post($url, ['nombre_completo' => 'Persona Nueva', 'password' => 'corta', 'password_confirmation' => 'corta'])->assertSessionHasErrors('password');
+        $this->post($url, ['nombre_completo' => 'Persona Nueva', 'password' => 'MiClave2026x', 'password_confirmation' => 'MiClave2026x'])->assertRedirect('/dashboard');
+
+        $nuevo = Usuario::where('email', $correo)->firstOrFail();
+        $this->assertSame($nuevo->id, auth()->id());
+        $this->assertSame($this->otraEmpresa->id, $nuevo->empresa_id);
+        $this->assertSame($this->rol('cajero'), (int) $nuevo->rol_id);
+        $this->assertFalse($nuevo->es_invitado);
+        $this->assertNotNull($nuevo->email_verificado_en);
+        $this->assertNull(DB::table('invitaciones_empresa')->where('email', $correo)->value('id'));
+
+        // es una cuenta normal: entra por la pantalla de ingreso, y el enlace ya no sirve
+        auth()->logout();
+        $this->post('/login', ['email' => $correo, 'password' => 'MiClave2026x'])->assertRedirect('/dashboard');
+        auth()->logout();
+        $this->get($url)->assertRedirect('/login');
+        $this->post($url, ['nombre_completo' => 'Otra Vez', 'password' => 'MiClave2026x', 'password_confirmation' => 'MiClave2026x'])->assertSessionHas('error');
+        $this->assertSame(1, Usuario::where('email', $correo)->count());
+    }
+
+    public function test_el_enlace_vencido_cancelado_o_inventado_no_crea_nada(): void
+    {
+        Mail::fake();
+        $correo = 'nuevo'.uniqid().'@test.local';
+        $this->actingAs($this->otraCuenta)->post('/usuarios-invitaciones', ['email' => $correo, 'rol_id' => $this->rol('admin')]);
+        $url = null;
+        Mail::assertSent(InvitacionEmpresa::class, function (InvitacionEmpresa $m) use (&$url) {
+            $url = $m->url;
+
+            return true;
+        });
+        auth()->logout();
+        $datos = ['nombre_completo' => 'Persona Nueva', 'password' => 'MiClave2026x', 'password_confirmation' => 'MiClave2026x'];
+
+        $this->get('/invitacion/'.str_repeat('a', 64))->assertRedirect('/login');
+        $this->post('/invitacion/'.str_repeat('a', 64), $datos)->assertSessionHas('error');
+
+        DB::table('invitaciones_empresa')->where('email', $correo)->update(['creado_en' => now()->subDays(EmpresasVinculadasService::DIAS_ENLACE + 1)]);
+        $this->get($url)->assertRedirect('/login');
+        $this->post($url, $datos)->assertSessionHas('error');
+
+        DB::table('invitaciones_empresa')->where('email', $correo)->update(['creado_en' => now()]);
+        $this->actingAs($this->otraCuenta)->delete('/usuarios-invitaciones/'.DB::table('invitaciones_empresa')->where('email', $correo)->value('id'));
+        auth()->logout();
+        $this->post($url, $datos)->assertSessionHas('error');
+
+        $this->assertFalse(Usuario::where('email', $correo)->exists());
+    }
+
+    public function test_si_se_registro_despues_de_la_invitacion_el_enlace_lo_manda_a_su_panel(): void
+    {
+        Mail::fake();
+        $correo = 'luego'.uniqid().'@test.local';
+        $this->actingAs($this->otraCuenta)->post('/usuarios-invitaciones', ['email' => $correo, 'rol_id' => $this->rol('admin')]);
+        $url = null;
+        Mail::assertSent(InvitacionEmpresa::class, function (InvitacionEmpresa $m) use (&$url) {
+            $url = $m->url;
+
+            return true;
+        });
+        $cuenta = $this->crearUsuario('cajero', $correo);
+
+        $this->actingAs($cuenta)->get($url)->assertRedirect(route('mis-empresas.index'));
+        $this->actingAs($cuenta)->post($url, ['nombre_completo' => 'X', 'password' => 'MiClave2026x', 'password_confirmation' => 'MiClave2026x'])->assertSessionHas('error');
+        $this->assertSame(1, Usuario::where('email', $correo)->count());
+        // y la acepta como cualquier invitación
+        $this->actingAs($cuenta)->get('/mis-empresas')->assertInertia(fn ($p) => $p->has('invitaciones', 1));
+    }
+
+    public function test_si_el_correo_no_sale_la_invitacion_queda_y_se_avisa(): void
+    {
+        Mail::shouldReceive('to')->andThrow(new \RuntimeException('smtp caído'));
+
+        $this->invitar()->assertSessionHas('error');
+        $this->assertNotNull($this->invitacion());
     }
 
     public function test_sin_sesion_no_hay_nada(): void

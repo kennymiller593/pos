@@ -7,6 +7,8 @@ import PanelMarcaAuth from '@/Components/PanelMarcaAuth.vue'
 
 const page = usePage()
 const exitoFlash = computed(() => page.props.flash?.success ?? null)
+// p. ej. un enlace de invitación vencido
+const errorFlash = computed(() => page.props.flash?.error ?? null)
 
 const form = useForm({
     email: '',
@@ -53,6 +55,10 @@ function enviar() {
                     class="mt-6 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
                     <CheckCircle2 class="mt-0.5 size-4 shrink-0" />
                     <span>{{ exitoFlash }}</span>
+                </div>
+
+                <div v-if="errorFlash" class="mt-6 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/40 dark:text-red-400" data-error-flash>
+                    {{ errorFlash }}
                 </div>
 
                 <form class="mt-8 space-y-5" @submit.prevent="enviar">
