@@ -53,6 +53,21 @@ class ColorMenuTest extends TestCase
         $this->assertNull($this->empresa->fresh()->color_menu);
     }
 
+    public function test_se_puede_pintar_solo_el_menu_izquierdo_o_solo_la_barra_superior(): void
+    {
+        // por defecto, los dos
+        $this->guardar(['color_menu' => '#0B3D91'])->assertSessionHasNoErrors();
+        $this->actingAs($this->admin)->get('/dashboard')->assertInertia(fn ($p) => $p->where('auth.user.empresa.color_menu_zona', 'ambos'));
+
+        foreach (['lateral', 'superior', 'ambos'] as $zona) {
+            $this->guardar(['color_menu' => '#0B3D91', 'color_menu_zona' => $zona])->assertSessionHasNoErrors();
+            $this->actingAs($this->admin)->get('/dashboard')->assertInertia(fn ($p) => $p->where('auth.user.empresa.color_menu_zona', $zona)->where('auth.user.empresa.color_menu', '#0B3D91'));
+        }
+
+        $this->guardar(['color_menu' => '#0B3D91', 'color_menu_zona' => 'abajo'])->assertSessionHasErrors('color_menu_zona');
+        $this->assertSame('ambos', $this->empresa->fresh()->color_menu_zona);
+    }
+
     public function test_solo_acepta_colores_validos(): void
     {
         foreach (['rojo', '#FFF', '#12345G', 'red; background:url(x)', '#0B3D91"onload='] as $malo) {

@@ -7,6 +7,15 @@ import { ref } from 'vue'
  */
 export const previaColorMenu = ref(undefined)
 
+/** Lo mismo para dónde se aplica: 'ambos' | 'lateral' | 'superior' (undefined = sin vista previa). */
+export const previaZonaMenu = ref(undefined)
+
+export const ZONAS_MENU = [
+    { valor: 'ambos', nombre: 'Los dos' },
+    { valor: 'lateral', nombre: 'Solo el menú izquierdo' },
+    { valor: 'superior', nombre: 'Solo la barra de arriba' },
+]
+
 export const COLORES_MENU = [
     { nombre: 'Azul', valor: '#0B3D91' },
     { nombre: 'Índigo', valor: '#4338CA' },

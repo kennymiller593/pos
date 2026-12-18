@@ -6,7 +6,7 @@ import DialogoConfirmacion from '@/Components/DialogoConfirmacion.vue'
 import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 import RecorridoGuiado from '@/Components/RecorridoGuiado.vue'
 import { usePermisos } from '@/composables/permisos'
-import { estiloMenu, previaColorMenu } from '@/composables/colorMenu'
+import { estiloMenu, previaColorMenu, previaZonaMenu } from '@/composables/colorMenu'
 import { useSonido } from '@/composables/sonido'
 import {
     ArrowLeftRight,
@@ -252,7 +252,11 @@ const cajaEnOtraSucursal = computed(() => !!cajaAbierta.value && sucursalConsult
 // ---- empresa activa: sus cuentas en otras empresas (solo sale si tiene más de una) ----
 // color del menú y la barra superior elegido por la empresa (con vista previa mientras se elige en Datos de la empresa)
 const menuColor = computed(() => (esPlataforma.value ? null : estiloMenu(previaColorMenu.value !== undefined ? previaColorMenu.value : empresa.value?.color_menu)))
-const logoMarca = computed(() => (menuColor.value ? { blanco: menuColor.value.textoBlanco, azul: !menuColor.value.textoBlanco } : {}))
+// la empresa puede pintar los dos, solo el menú izquierdo o solo la barra de arriba
+const zonaMenu = computed(() => previaZonaMenu.value ?? empresa.value?.color_menu_zona ?? 'ambos')
+const colorLateral = computed(() => (zonaMenu.value !== 'superior' ? menuColor.value : null))
+const colorSuperior = computed(() => (zonaMenu.value !== 'lateral' ? menuColor.value : null))
+const logoDe = (color) => (color ? { blanco: color.textoBlanco, azul: !color.textoBlanco } : {})
 const empresasVinculadas = computed(() => usuario.value?.empresas_vinculadas ?? [])
 // invitaciones de otras empresas sin responder: punto rojo en el avatar y contador en "Mis empresas"
 const invitacionesEmpresa = computed(() => usuario.value?.invitaciones_empresa ?? 0)
@@ -572,9 +576,9 @@ function cambiarLogo(evento) {
         <!-- Sidebar -->
         <aside
             class="fixed inset-y-0 left-0 z-40 flex flex-col border-r border-[#E2E8F0] bg-white transition-all duration-200 lg:translate-x-0 dark:border-neutral-800 dark:bg-neutral-900"
-            :style="menuColor?.variables" data-menu-lateral
+            :style="colorLateral?.variables" data-menu-lateral
             :class="[
-                menuColor ? 'menu-color' : '',
+                colorLateral ? 'menu-color' : '',
                 colapsado ? 'lg:w-[4.5rem]' : 'lg:w-64',
                 abiertoMovil ? 'w-64 translate-x-0' : 'w-64 -translate-x-full',
             ]">
@@ -733,8 +737,8 @@ function cambiarLogo(evento) {
 
             <!-- la marca al pie del menú cuando no entra en la barra de arriba (laptop chica, tablet y celular) -->
             <div class="mc-borde flex shrink-0 justify-center border-t border-[#E2E8F0] px-3 py-3 xl:hidden dark:border-neutral-800" data-marca-menu>
-                <LogoInkaPos v-if="!colapsado || abiertoMovil" v-bind="logoMarca" class="h-7 w-auto" />
-                <LogoInkaPos v-else solo-simbolo v-bind="logoMarca" class="size-7" />
+                <LogoInkaPos v-if="!colapsado || abiertoMovil" v-bind="logoDe(colorLateral)" class="h-7 w-auto" />
+                <LogoInkaPos v-else solo-simbolo v-bind="logoDe(colorLateral)" class="size-7" />
             </div>
 
             <!-- Soporte de inkaPos por WhatsApp -->
@@ -778,8 +782,8 @@ function cambiarLogo(evento) {
             <!-- Barra superior -->
             <header
                 class="sticky z-20 flex h-16 items-center gap-3 border-b border-[#E2E8F0] bg-white px-4 backdrop-blur-md sm:px-6 dark:border-transparent dark:bg-[#171717]"
-                :style="menuColor?.variables" data-barra-superior
-                :class="[impersonacion ? 'top-10' : 'top-0', menuColor ? 'menu-color' : '']">
+                :style="colorSuperior?.variables" data-barra-superior
+                :class="[impersonacion ? 'top-10' : 'top-0', colorSuperior ? 'menu-color' : '']">
                 <button
                     class="mc-boton grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] hover:text-[#0F172A] lg:hidden dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
                     @click="abiertoMovil = true">
@@ -800,7 +804,7 @@ function cambiarLogo(evento) {
 
                 <div class="ml-auto flex items-center gap-2">
                     <!-- la marca: en la barra solo donde hay ancho; en pantallas más chicas va al pie del menú lateral -->
-                    <LogoInkaPos v-bind="logoMarca" class="mr-2 hidden h-8 w-auto shrink-0 xl:block" data-marca />
+                    <LogoInkaPos v-bind="logoDe(colorSuperior)" class="mr-2 hidden h-8 w-auto shrink-0 xl:block" data-marca />
                     <!-- Estado de facturación electrónica -->
                     <component
                         :is="puede('empresa.gestionar') ? Link : 'span'"
@@ -931,7 +935,7 @@ function cambiarLogo(evento) {
                             class="mc-boton mc-boton-texto flex h-10 items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white p-1 transition-colors hover:border-[#CBD5E1] sm:pr-3 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
                             @click="menuUsuarioAbierto = !menuUsuarioAbierto">
                             <div
-                                class="relative grid size-8 place-items-center rounded-full bg-[#4F46E5] text-sm font-bold text-white">
+                                class="mc-avatar relative grid size-8 place-items-center rounded-full bg-[#4F46E5] text-sm font-bold text-white">
                                 {{ (usuario?.nombre_completo ?? 'U').charAt(0).toUpperCase() }}
                                 <span v-if="invitacionesEmpresa" class="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-neutral-900" data-invitaciones-punto />
                             </div>
@@ -1095,6 +1099,11 @@ function cambiarLogo(evento) {
 
 .menu-color .mc-aviso-icono {
     color: #d97706 !important;
+}
+
+/* el círculo del usuario no se pierde sobre un color parecido al suyo */
+.menu-color .mc-avatar {
+    box-shadow: 0 0 0 2px var(--m-suave);
 }
 
 .menu-color .mc-pop {

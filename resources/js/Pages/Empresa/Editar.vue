@@ -1,10 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, FileKey, FlaskConical, ImageIcon, Landmark, Plug, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
+import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, FileKey, FlaskConical, ImageIcon, Landmark, Palette, Plug, QrCode, ScanBarcode, Shirt, SlidersHorizontal, Store, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
-import { COLORES_MENU, previaColorMenu } from '@/composables/colorMenu'
+import { COLORES_MENU, ZONAS_MENU, previaColorMenu, previaZonaMenu } from '@/composables/colorMenu'
 
 const props = defineProps({
     empresa: { type: Object, required: true },
@@ -23,6 +23,7 @@ const form = useForm({
     pie_cotizacion: props.empresa.pie_cotizacion ?? '',
     // color del menú izquierdo y la barra superior: null = el diseño de siempre
     color_menu: props.empresa.color_menu ?? null,
+    color_menu_zona: props.empresa.color_menu_zona ?? 'ambos',
     mezclas_activo: !!props.empresa.mezclas_activo,
     variantes_activo: !!props.empresa.variantes_activo,
     series_activo: !!props.empresa.series_activo,
@@ -43,9 +44,34 @@ const form = useForm({
 
 const inputLogo = ref(null)
 
+// la pantalla va en pestañas; un solo "Guardar cambios" guarda las tres
+const PESTANAS = [
+    { id: 'datos', nombre: 'Datos de la empresa', icono: Building2 },
+    { id: 'opciones', nombre: 'Módulos y opciones', icono: SlidersHorizontal },
+    { id: 'apariencia', nombre: 'Colores', icono: Palette },
+]
+const pestana = ref('datos')
+// si al guardar hay un error en otra pestaña, se abre esa para que se vea
+const CAMPOS_PESTANA = {
+    opciones: ['detraccion_cuenta_bn', 'detraccion_activo', 'orden_firma', 'orden_firma_nombre', 'orden_firma_cargo', 'ordenes_compra_activo'],
+    apariencia: ['color_menu', 'color_menu_zona'],
+}
+function abrirPestanaConError(errores) {
+    const campos = Object.keys(errores)
+    if (!campos.length) return
+    const enPestana = (id) => campos.some((c) => (CAMPOS_PESTANA[id] ?? []).includes(c))
+    const enDatos = campos.some((c) => !Object.values(CAMPOS_PESTANA).flat().includes(c))
+    if (pestana.value === 'datos' ? enDatos : enPestana(pestana.value)) return
+    pestana.value = enDatos ? 'datos' : enPestana('opciones') ? 'opciones' : 'apariencia'
+}
+
 // el color elegido se ve en vivo en el menú; si se sale sin guardar, vuelve el guardado
 watch(() => form.color_menu, (color) => (previaColorMenu.value = color ?? null))
-onBeforeUnmount(() => (previaColorMenu.value = undefined))
+watch(() => form.color_menu_zona, (zona) => (previaZonaMenu.value = zona))
+onBeforeUnmount(() => {
+    previaColorMenu.value = undefined
+    previaZonaMenu.value = undefined
+})
 const colorPropio = computed(() => !!form.color_menu && !COLORES_MENU.some((c) => c.valor.toLowerCase() === form.color_menu.toLowerCase()))
 const inputFirma = ref(null)
 
@@ -97,6 +123,7 @@ function enviar() {
         detraccion_cuenta_bn: (data.detraccion_cuenta_bn ?? '').trim() || null,
     })).post('/empresa', {
         preserveScroll: true,
+        onError: abrirPestanaConError,
         onSuccess: () => {
             form.reset('logo', 'logo_eliminar', 'orden_firma', 'orden_firma_eliminar')
             if (inputLogo.value) inputLogo.value.value = ''
@@ -127,7 +154,23 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                     </div>
                 </div>
 
-                <div class="grid items-start gap-6 lg:grid-cols-2">
+                <!-- pestañas: todo se guarda con el mismo botón, esté en la pestaña que esté -->
+                <div class="mb-5 flex gap-1 overflow-x-auto border-b border-stone-200 dark:border-neutral-800" role="tablist" data-pestanas>
+                    <button
+                        v-for="t in PESTANAS" :key="t.id" type="button" role="tab" :aria-selected="pestana === t.id"
+                        class="-mb-px inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-2.5 text-sm font-medium whitespace-nowrap transition-colors"
+                        :class="pestana === t.id
+                            ? 'border-emerald-600 text-emerald-700 dark:border-emerald-500 dark:text-emerald-400'
+                            : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-100'"
+                        :data-pestana="t.id"
+                        @click="pestana = t.id"
+                    >
+                        <component :is="t.icono" class="size-4" />
+                        {{ t.nombre }}
+                    </button>
+                </div>
+
+                <div v-show="pestana === 'datos'" class="grid items-start gap-6 lg:grid-cols-2" data-panel="datos">
                     <!-- primera columna: datos fiscales y comerciales -->
                     <div class="grid gap-4 sm:grid-cols-2">
                         <div>
@@ -195,7 +238,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </div>
                     </div>
 
-                    <!-- segunda columna: logo y lo que se configura aparte -->
+                    <!-- segunda columna: logo y lo que se configura en su propia pantalla -->
                     <div class="space-y-4">
                         <div>
                             <label :class="claseLabel">Logo</label>
@@ -236,47 +279,6 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             </div>
                             <p v-if="form.errors.logo" :class="claseError">{{ form.errors.logo }}</p>
                         </div>
-                        <div data-color-menu>
-                            <label :class="claseLabel">Color del menú <span class="font-normal text-neutral-400">(opcional)</span></label>
-                            <div class="flex flex-wrap items-center gap-2">
-                                <button
-                                    type="button"
-                                    class="inline-flex h-9 items-center rounded-xl border px-3 text-sm font-medium transition-colors"
-                                    :class="!form.color_menu
-                                        ? 'border-emerald-600 text-emerald-700 ring-1 ring-emerald-600 dark:border-emerald-500 dark:text-emerald-400 dark:ring-emerald-500'
-                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                                    :aria-pressed="!form.color_menu"
-                                    data-color-original
-                                    @click="form.color_menu = null"
-                                >
-                                    Original
-                                </button>
-                                <button
-                                    v-for="c in COLORES_MENU" :key="c.valor" type="button"
-                                    class="size-9 rounded-xl border border-black/10 transition-transform hover:scale-110 dark:border-white/15"
-                                    :class="form.color_menu?.toLowerCase() === c.valor.toLowerCase() ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-white dark:ring-offset-neutral-900' : ''"
-                                    :style="{ backgroundColor: c.valor }"
-                                    :title="c.nombre" :aria-label="`Color ${c.nombre}`" :aria-pressed="form.color_menu?.toLowerCase() === c.valor.toLowerCase()"
-                                    :data-color="c.valor"
-                                    @click="form.color_menu = c.valor"
-                                />
-                                <label
-                                    class="relative inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors"
-                                    :class="colorPropio
-                                        ? 'border-emerald-600 ring-1 ring-emerald-600 dark:border-emerald-500 dark:ring-emerald-500'
-                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                                    title="Elegir otro color"
-                                >
-                                    <span class="size-4 rounded-full border border-black/10 dark:border-white/20" :style="{ background: colorPropio ? form.color_menu : 'conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #6366f1, #ec4899, #ef4444)' }" />
-                                    Otro
-                                    <input type="color" class="absolute inset-0 size-full cursor-pointer opacity-0" :value="form.color_menu ?? '#0B3D91'" aria-label="Elegir otro color" data-color-propio @input="form.color_menu = $event.target.value" />
-                                </label>
-                            </div>
-                            <p class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
-                                Pinta el menú izquierdo y la barra de arriba para todos los usuarios de tu empresa, en modo claro y oscuro. Lo ves al instante; queda al guardar.
-                            </p>
-                            <p v-if="form.errors.color_menu" :class="claseError">{{ form.errors.color_menu }}</p>
-                        </div>
                         <div>
                             <Link
                                 href="/empresa/facturacion-electronica"
@@ -316,6 +318,11 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <ChevronRight class="size-5 shrink-0 text-neutral-400 transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-600" />
                             </Link>
                         </div>
+                    </div>
+                </div>
+
+                <!-- pestaña 2: módulos y opciones que se encienden según el negocio -->
+                <div v-show="pestana === 'opciones'" class="grid items-start gap-4 lg:grid-cols-2" data-panel="opciones">
                         <div>
                             <Link
                                 href="/empresa/api"
@@ -533,7 +540,65 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 </div>
                             </div>
                         </div>
-                    </div>
+                </div>
+
+                <!-- pestaña 3: colores del menú -->
+                <div v-show="pestana === 'apariencia'" class="max-w-2xl" data-panel="apariencia">
+                        <div data-color-menu>
+                            <label :class="claseLabel">Color del menú <span class="font-normal text-neutral-400">(opcional)</span></label>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    class="inline-flex h-9 items-center rounded-xl border px-3 text-sm font-medium transition-colors"
+                                    :class="!form.color_menu
+                                        ? 'border-emerald-600 text-emerald-700 ring-1 ring-emerald-600 dark:border-emerald-500 dark:text-emerald-400 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :aria-pressed="!form.color_menu"
+                                    data-color-original
+                                    @click="form.color_menu = null"
+                                >
+                                    Original
+                                </button>
+                                <button
+                                    v-for="c in COLORES_MENU" :key="c.valor" type="button"
+                                    class="size-9 rounded-xl border border-black/10 transition-transform hover:scale-110 dark:border-white/15"
+                                    :class="form.color_menu?.toLowerCase() === c.valor.toLowerCase() ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-white dark:ring-offset-neutral-900' : ''"
+                                    :style="{ backgroundColor: c.valor }"
+                                    :title="c.nombre" :aria-label="`Color ${c.nombre}`" :aria-pressed="form.color_menu?.toLowerCase() === c.valor.toLowerCase()"
+                                    :data-color="c.valor"
+                                    @click="form.color_menu = c.valor"
+                                />
+                                <label
+                                    class="relative inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors"
+                                    :class="colorPropio
+                                        ? 'border-emerald-600 ring-1 ring-emerald-600 dark:border-emerald-500 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    title="Elegir otro color"
+                                >
+                                    <span class="size-4 rounded-full border border-black/10 dark:border-white/20" :style="{ background: colorPropio ? form.color_menu : 'conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #6366f1, #ec4899, #ef4444)' }" />
+                                    Otro
+                                    <input type="color" class="absolute inset-0 size-full cursor-pointer opacity-0" :value="form.color_menu ?? '#0B3D91'" aria-label="Elegir otro color" data-color-propio @input="form.color_menu = $event.target.value" />
+                                </label>
+                            </div>
+                            <div v-if="form.color_menu" class="mt-2.5 flex flex-wrap items-center gap-2" data-zona-menu>
+                                <span class="text-sm text-neutral-600 dark:text-neutral-300">Aplicar en:</span>
+                                <button
+                                    v-for="z in ZONAS_MENU" :key="z.valor" type="button"
+                                    class="inline-flex h-8 items-center rounded-lg border px-2.5 text-sm transition-colors"
+                                    :class="form.color_menu_zona === z.valor
+                                        ? 'border-emerald-600 font-medium text-emerald-700 ring-1 ring-emerald-600 dark:border-emerald-500 dark:text-emerald-400 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :aria-pressed="form.color_menu_zona === z.valor" :data-zona="z.valor"
+                                    @click="form.color_menu_zona = z.valor"
+                                >
+                                    {{ z.nombre }}
+                                </button>
+                            </div>
+                            <p class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
+                                Pinta el menú izquierdo y la barra de arriba (o solo uno de los dos) para todos los usuarios de tu empresa, en modo claro y oscuro. Lo ves al instante; queda al guardar.
+                            </p>
+                            <p v-if="form.errors.color_menu || form.errors.color_menu_zona" :class="claseError">{{ form.errors.color_menu || form.errors.color_menu_zona }}</p>
+                        </div>
                 </div>
 
                 <div class="mt-6 flex justify-end border-t border-stone-200 pt-5 dark:border-neutral-800">

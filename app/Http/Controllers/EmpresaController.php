@@ -36,6 +36,8 @@ class EmpresaController extends Controller
                 'pie_cotizacion' => $empresa->pie_cotizacion,
                 // color del menú izquierdo y la barra superior (null = el de siempre)
                 'color_menu' => $empresa->color_menu,
+                // dónde se aplica: ambos | lateral | superior
+                'color_menu_zona' => $empresa->color_menu_zona ?: 'ambos',
                 'mezclas_activo' => (bool) $empresa->mezclas_activo,
                 'variantes_activo' => (bool) $empresa->variantes_activo,
                 'series_activo' => (bool) $empresa->series_activo,
@@ -162,6 +164,7 @@ class EmpresaController extends Controller
             'cuentas_bancarias' => ['nullable', 'string', 'max:500'],
             'pie_cotizacion' => ['nullable', 'string', 'max:1000'],
             'color_menu' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
+            'color_menu_zona' => ['sometimes', 'required', 'in:ambos,lateral,superior'],
             'mezclas_activo' => ['nullable', 'boolean'],
             'variantes_activo' => ['nullable', 'boolean'],
             'series_activo' => ['nullable', 'boolean'],

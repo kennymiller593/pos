@@ -39,6 +39,7 @@ class Empresa extends Model
         'cuentas_bancarias',
         'pie_cotizacion',
         'color_menu',
+        'color_menu_zona',
         'cobros_qr',
         'puntos_activo',
         'puntos_soles_por_punto',

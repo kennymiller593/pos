@@ -82,6 +82,7 @@ class HandleInertiaRequests extends Middleware
                             'logo_url' => $usuario->empresa->logo_url,
                             // color del menú y la barra superior elegido por la empresa (null = el de siempre)
                             'color_menu' => $usuario->empresa->color_menu,
+                            'color_menu_zona' => $usuario->empresa->color_menu_zona ?: 'ambos',
                             'facturacion_electronica' => (bool) $usuario->empresa->facturacion_electronica,
                             'regimen_tributario' => $usuario->empresa->regimen_tributario,
                             'entorno_sunat' => $usuario->empresa->entorno_sunat,
