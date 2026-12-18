@@ -1,16 +1,16 @@
 {
-    "name": "inkaPos",
-    "short_name": "inkaPos",
+    "name": "InkaPos",
+    "short_name": "InkaPos",
     "description": "POS y facturación electrónica",
     "start_url": "/",
     "scope": "/",
     "display": "standalone",
     "lang": "es",
     "background_color": "#ffffff",
-    "theme_color": "#018ad2",
+    "theme_color": "#0b3d91",
     "icons": [
-        { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-        { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-        { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+        { "src": "/icons/inkapos-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+        { "src": "/icons/inkapos-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+        { "src": "/icons/inkapos-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
     ]
 }

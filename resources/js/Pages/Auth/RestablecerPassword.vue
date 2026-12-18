@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Link, useForm, usePage } from '@inertiajs/vue3'
 import { Eye, EyeOff, Lock } from '@lucide/vue'
+import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 import PanelMarcaAuth from '@/Components/PanelMarcaAuth.vue'
 
 const props = defineProps({
@@ -29,17 +30,14 @@ function enviar() {
 </script>
 
 <template>
-    <div class="flex min-h-screen bg-stone-100 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+    <div class="marca-acceso flex min-h-screen bg-[#F4F6FA] text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
         <PanelMarcaAuth />
 
         <div class="flex w-full items-center justify-center p-6 lg:w-1/2">
             <div class="w-full max-w-sm">
                 <!-- Logo solo móvil -->
-                <div class="mb-8 flex items-center gap-3 lg:hidden">
-                    <div class="grid size-10 place-items-center rounded-xl bg-neutral-900 text-lg font-bold text-emerald-400 dark:bg-emerald-500 dark:text-white">
-                        P
-                    </div>
-                    <span class="text-xl font-semibold tracking-tight">{{ $page.props.appName || 'inkaPos' }}</span>
+                <div class="mb-8 flex justify-center lg:hidden">
+                    <LogoInkaPos class="h-11 w-auto" />
                 </div>
 
                 <h1 class="text-3xl font-bold tracking-tight">Nueva contraseña</h1>

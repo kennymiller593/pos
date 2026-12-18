@@ -664,6 +664,12 @@ function cambiarLogo(evento) {
                 </div>
             </nav>
 
+            <!-- la marca al pie del menú cuando no entra en la barra de arriba (laptop chica, tablet y celular) -->
+            <div class="flex shrink-0 justify-center border-t border-[#E2E8F0] px-3 py-3 xl:hidden dark:border-neutral-800" data-marca-menu>
+                <LogoInkaPos v-if="!colapsado || abiertoMovil" class="h-7 w-auto" />
+                <LogoInkaPos v-else solo-simbolo class="size-7" />
+            </div>
+
             <!-- Soporte de inkaPos por WhatsApp -->
             <div v-if="!esPlataforma && enlaceSoporte" class="shrink-0 border-t border-[#E2E8F0] px-3 py-2.5 dark:border-neutral-800">
                 <a :href="enlaceSoporte" target="_blank" rel="noopener noreferrer" data-recorrido="soporte" data-soporte
@@ -732,7 +738,7 @@ function cambiarLogo(evento) {
                 </span>
 
                 <div class="ml-auto flex items-center gap-2">
-                    <!-- la marca: donde hay ancho; en pantallas chicas la barra ya va justa -->
+                    <!-- la marca: en la barra solo donde hay ancho; en pantallas más chicas va al pie del menú lateral -->
                     <LogoInkaPos class="mr-2 hidden h-8 w-auto shrink-0 xl:block" data-marca />
                     <!-- Estado de facturación electrónica -->
                     <component

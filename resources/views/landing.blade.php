@@ -8,7 +8,7 @@
     $marca = ucfirst($marca);
     $titulo = "{$marca} | Sistema POS y facturación electrónica SUNAT en Perú";
     $resumen = "Sistema de punto de venta en la nube con boletas y facturas electrónicas SUNAT, inventario, caja y tienda en línea. Pruébalo gratis {$diasPrueba} días, sin tarjeta.";
-    $imagenSocial = "{$url}/images/landing-social.png";
+    $imagenSocial = "{$url}/images/inkapos-portada.jpg";
     $enlaceWhatsapp = $whatsapp ? "https://wa.me/{$whatsapp}?text=".rawurlencode("Hola, quiero información sobre {$marca}") : null;
 
     $rubros = ['Bodegas', 'Minimarkets', 'Ferreterías', 'Boticas', 'Agroveterinarias', 'Tiendas de ropa', 'Celulares y accesorios'];

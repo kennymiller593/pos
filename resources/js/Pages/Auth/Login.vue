@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Link, useForm, usePage } from '@inertiajs/vue3'
 import { CheckCircle2, Eye, EyeOff, Lock, Mail } from '@lucide/vue'
+import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 import PanelMarcaAuth from '@/Components/PanelMarcaAuth.vue'
 
 const page = usePage()
@@ -22,7 +23,7 @@ function enviar() {
 </script>
 
 <template>
-    <div class="flex min-h-screen bg-[#F5F9F6] text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+    <div class="marca-acceso flex min-h-screen bg-[#F4F6FA] text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
 
         <!-- Panel de marca compartido: usa los textos por defecto (los del login) -->
         <PanelMarcaAuth />
@@ -34,7 +35,7 @@ function enviar() {
                 <!-- Logo solo móvil -->
                 <div class="mb-10 flex justify-center lg:hidden">
                     <div>
-                        <img :src="'/images/inkanet_logo.png'" alt="inkaPos" class="h-14 w-auto" />
+                        <LogoInkaPos class="h-11 w-auto" />
                     </div>
                 </div>
 

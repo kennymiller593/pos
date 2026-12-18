@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, LoaderCircle, Search } from '@lucide/vue'
+import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 import PanelMarcaAuth from '@/Components/PanelMarcaAuth.vue'
 
 defineProps({
@@ -117,7 +118,7 @@ const claseError = 'mt-1.5 text-sm text-red-600 dark:text-red-400'
 </script>
 
 <template>
-    <div class="flex min-h-screen bg-[#EFF3F0] text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+    <div class="marca-acceso flex min-h-screen bg-[#F4F6FA] text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
 
         <!-- Panel de marca compartido, con el terminal de configuración como firma -->
         <PanelMarcaAuth ancho="w-5/12" eyebrow="" titulo="Empieza a vender" destacado="hoy mismo."
@@ -130,7 +131,7 @@ const claseError = 'mt-1.5 text-sm text-red-600 dark:text-red-400'
                     <p class="text-neutral-300"><span class="text-emerald-400">✓</span> sucursal principal creada</p>
                     <p class="text-neutral-300"><span class="text-emerald-400">✓</span> caja 01 aperturada</p>
                     <p class="text-neutral-300"><span class="text-emerald-400">✓</span> facturación SUNAT conectada</p>
-                    <p class="text-[#5B8DF7]">&gt; listo para vender<span class="cursor">_</span></p>
+                    <p class="text-emerald-400">&gt; listo para vender<span class="cursor">_</span></p>
                 </div>
             </template>
         </PanelMarcaAuth>
@@ -143,7 +144,7 @@ const claseError = 'mt-1.5 text-sm text-red-600 dark:text-red-400'
                 <!-- Logo solo móvil -->
                 <div class="mb-10 flex justify-center lg:hidden">
                     <div>
-                        <img :src="'/images/inkanet_logo.png'" alt="inkaPos" class="h-14 w-auto" />
+                        <LogoInkaPos class="h-11 w-auto" />
                     </div>
                 </div>
 

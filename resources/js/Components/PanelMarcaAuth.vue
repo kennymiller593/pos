@@ -1,5 +1,6 @@
 <script setup>
 import { CheckCircle2, TrendingUp } from '@lucide/vue'
+import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 
 defineProps({
     eyebrow: { type: String, default: '<punto_de_venta />' },
@@ -11,19 +12,19 @@ defineProps({
 
 <template>
     <div
-        class="relative hidden w-1/2 flex-col justify-between overflow-hidden bg-[#050807] p-10 text-white lg:flex xl:p-14">
+        class="relative hidden w-1/2 flex-col justify-between overflow-hidden bg-[#061F4D] p-10 text-white lg:flex xl:p-14">
         <!-- Atmósfera: los dos colores de la marca -->
         <div
             class="pointer-events-none absolute -top-40 -right-32 size-[34rem] rounded-full bg-emerald-500/20 blur-[110px]" />
         <div
-            class="pointer-events-none absolute -bottom-48 -left-32 size-[30rem] rounded-full bg-[#4078F5]/15 blur-[110px]" />
+            class="pointer-events-none absolute -bottom-48 -left-32 size-[30rem] rounded-full bg-[#0B3D91]/70 blur-[110px]" />
         <!-- Grilla sutil de fondo -->
         <div class="pointer-events-none absolute inset-0 opacity-[0.04]"
             style="background-image: linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px); background-size: 44px 44px;" />
 
         <!-- Logo -->
         <div class="anim relative">
-            <img :src="'/images/inkanet_logo.png'" alt="inkaPos" class="h-24 w-auto" />
+            <LogoInkaPos blanco class="h-12 w-auto" />
         </div>
 
         <!-- Mensaje central + firma visual -->
@@ -33,7 +34,7 @@ defineProps({
             </p>
             <h2 class="anim d2 font-display mt-4 text-[2.5rem] leading-[1.1] font-bold tracking-tight text-balance">
                 {{ titulo }}<br />
-                <span class="bg-gradient-to-r from-emerald-400 to-[#5B8DF7] bg-clip-text text-transparent">{{ destacado
+                <span class="bg-gradient-to-r from-emerald-400 to-[#10B981] bg-clip-text text-transparent">{{ destacado
                 }}</span>
             </h2>
             <p class="anim d3 mt-5 text-lg leading-relaxed text-neutral-400">
@@ -95,6 +96,30 @@ defineProps({
 
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+/*
+ * Pantallas de acceso (ingresar, registro, recuperar contraseña, confirmar correo): los colores de la marca InkaPos.
+ * Sus clases "emerald" se pintan con la paleta de la marca (azul principal #0B3D91, turquesa #00C2C7; el verde acento #10B981 va en el degradado del panel) solo dentro de .marca-acceso;
+ * el panel y las tiendas no llevan esta clase y siguen con su esmeralda.
+ */
+.marca-acceso {
+    --color-emerald-50: #eefbfb;
+    --color-emerald-100: #d7f5f6;
+    --color-emerald-200: #b0ebed;
+    --color-emerald-300: #74dfe2;
+    --color-emerald-400: #2dd0d5;
+    --color-emerald-500: #00c2c7;
+    --color-emerald-600: #0b3d91;
+    --color-emerald-700: #09327a;
+    --color-emerald-800: #072862;
+    --color-emerald-900: #051d49;
+    --color-emerald-950: #03122f;
+}
+
+/* el botón principal es azul: al pasar el cursor se aclara un poco, sin saltar al turquesa */
+.marca-acceso .hover\:bg-emerald-500:hover {
+    background-color: #0e4bb0;
+}
 
 .font-display {
     font-family: 'Sora', ui-sans-serif, system-ui, sans-serif;
