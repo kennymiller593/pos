@@ -6,6 +6,7 @@ import DialogoConfirmacion from '@/Components/DialogoConfirmacion.vue'
 import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 import RecorridoGuiado from '@/Components/RecorridoGuiado.vue'
 import { usePermisos } from '@/composables/permisos'
+import { estiloMenu, previaColorMenu } from '@/composables/colorMenu'
 import { useSonido } from '@/composables/sonido'
 import {
     ArrowLeftRight,
@@ -249,6 +250,9 @@ const puedeCambiarSucursal = computed(() => sucursalesAccesibles.value.length > 
 const cajaEnOtraSucursal = computed(() => !!cajaAbierta.value && sucursalConsultaId.value !== cajaAbierta.value.sucursal_id)
 
 // ---- empresa activa: sus cuentas en otras empresas (solo sale si tiene más de una) ----
+// color del menú y la barra superior elegido por la empresa (con vista previa mientras se elige en Datos de la empresa)
+const menuColor = computed(() => (esPlataforma.value ? null : estiloMenu(previaColorMenu.value !== undefined ? previaColorMenu.value : empresa.value?.color_menu)))
+const logoMarca = computed(() => (menuColor.value ? { blanco: menuColor.value.textoBlanco, azul: !menuColor.value.textoBlanco } : {}))
 const empresasVinculadas = computed(() => usuario.value?.empresas_vinculadas ?? [])
 // invitaciones de otras empresas sin responder: punto rojo en el avatar y contador en "Mis empresas"
 const invitacionesEmpresa = computed(() => usuario.value?.invitaciones_empresa ?? 0)
@@ -568,7 +572,9 @@ function cambiarLogo(evento) {
         <!-- Sidebar -->
         <aside
             class="fixed inset-y-0 left-0 z-40 flex flex-col border-r border-[#E2E8F0] bg-white transition-all duration-200 lg:translate-x-0 dark:border-neutral-800 dark:bg-neutral-900"
+            :style="menuColor?.variables" data-menu-lateral
             :class="[
+                menuColor ? 'menu-color' : '',
                 colapsado ? 'lg:w-[4.5rem]' : 'lg:w-64',
                 abiertoMovil ? 'w-64 translate-x-0' : 'w-64 -translate-x-full',
             ]">
@@ -599,25 +605,25 @@ function cambiarLogo(evento) {
                     <span class="block truncate text-lg leading-tight font-semibold tracking-tight">
                         {{ nombreEmpresa }}
                     </span>
-                    <span v-if="esPlataforma" class="block text-[11px] text-[#64748B] dark:text-neutral-400">Panel de la plataforma</span>
+                    <span v-if="esPlataforma" class="mc-suave block text-[11px] text-[#64748B] dark:text-neutral-400">Panel de la plataforma</span>
                     <span v-else
-                        class="flex items-center gap-1 text-[11px] text-[#64748B] dark:text-neutral-400"
+                        class="mc-suave flex items-center gap-1 text-[11px] text-[#64748B] dark:text-neutral-400"
                         :title="cajaAbierta ? `${cajaAbierta.caja_nombre} abierta en ${cajaAbierta.sucursal_nombre}` : etiquetaSelector"
                         data-sucursal-badge>
-                        <MapPin class="size-3 shrink-0 text-[#4F46E5] dark:text-emerald-400" />
+                        <MapPin class="mc-texto size-3 shrink-0 text-[#4F46E5] dark:text-emerald-400" />
                         <span class="truncate">
                             {{ etiquetaSelector }}<template v-if="cajaAbierta && !cajaEnOtraSucursal"> · {{ cajaAbierta.caja_nombre }}</template>
                         </span>
                     </span>
                     <span v-if="!esPlataforma && cajaEnOtraSucursal"
-                        class="flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400"
+                        class="mc-texto flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400"
                         title="Tu caja está abierta en otra sucursal: el POS vende ahí">
                         <span class="size-1.5 shrink-0 rounded-full bg-amber-500" />
                         <span class="truncate">{{ cajaAbierta.caja_nombre }} abierta en {{ cajaAbierta.sucursal_nombre }}</span>
                     </span>
                 </div>
                 <button
-                    class="ml-auto rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] lg:hidden dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                    class="mc-item ml-auto rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] lg:hidden dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
                     @click="abiertoMovil = false">
                     <X class="size-5" />
                 </button>
@@ -625,23 +631,23 @@ function cambiarLogo(evento) {
 
             <!-- Empresa activa: pasar a otra empresa de la misma persona sin cerrar sesión -->
             <div v-if="empresasVinculadas.length && !esPlataforma" ref="selectorEmpresaRef" class="relative shrink-0 px-3 pt-1 pb-2" data-empresa-activa>
-                <p v-if="!colapsado || abiertoMovil" class="px-1 pb-1 text-[11px] font-medium text-[#64748B] dark:text-neutral-400">Empresa activa</p>
+                <p v-if="!colapsado || abiertoMovil" class="mc-suave px-1 pb-1 text-[11px] font-medium text-[#64748B] dark:text-neutral-400">Empresa activa</p>
                 <button type="button"
-                    class="flex h-10 w-full items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-medium transition-colors hover:border-[#CBD5E1] dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
+                    class="mc-boton mc-boton-texto flex h-10 w-full items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-medium transition-colors hover:border-[#CBD5E1] dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
                     :class="colapsado && !abiertoMovil ? 'justify-center' : 'px-3'"
                     :title="colapsado && !abiertoMovil ? `Empresa activa: ${nombreEmpresa}. Cambiar de empresa` : 'Cambiar de empresa'"
                     :aria-expanded="selectorEmpresaAbierto" data-selector-empresa
                     @click="selectorEmpresaAbierto = !selectorEmpresaAbierto">
-                    <LoaderCircle v-if="cambiandoEmpresa" class="size-4 shrink-0 animate-spin text-[#4F46E5] dark:text-emerald-400" />
-                    <Building2 v-else class="size-4 shrink-0 text-[#4F46E5] dark:text-emerald-400" />
+                    <LoaderCircle v-if="cambiandoEmpresa" class="mc-texto size-4 shrink-0 animate-spin text-[#4F46E5] dark:text-emerald-400" />
+                    <Building2 v-else class="mc-texto size-4 shrink-0 text-[#4F46E5] dark:text-emerald-400" />
                     <template v-if="!colapsado || abiertoMovil">
                         <span class="truncate">{{ nombreEmpresa }}</span>
-                        <ChevronDown class="ml-auto size-4 shrink-0 text-[#64748B]" />
+                        <ChevronDown class="mc-suave ml-auto size-4 shrink-0 text-[#64748B]" />
                     </template>
                 </button>
 
                 <div v-if="selectorEmpresaAbierto"
-                    class="absolute left-3 z-50 mt-1 w-60 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/10 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/40"
+                    class="mc-pop absolute left-3 z-50 mt-1 w-60 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/10 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/40"
                     data-selector-empresa-lista>
                     <p class="px-4 pt-2.5 pb-1.5 text-[11px] font-semibold tracking-wider text-[#64748B] uppercase dark:text-neutral-500">Tus empresas</p>
                     <div class="flex items-center justify-between gap-2 px-4 py-2 text-sm font-medium">
@@ -666,7 +672,7 @@ function cambiarLogo(evento) {
             <nav class="nav-scroll flex-1 space-y-3 overflow-y-auto px-3 py-3">
                 <div v-for="grupo in menu" :key="grupo.seccion">
                     <p v-if="!colapsado || abiertoMovil"
-                        class="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase dark:text-neutral-500">
+                        class="mc-suave mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase dark:text-neutral-500">
                         {{ grupo.seccion }}
                     </p>
                     <ul class="space-y-0.5">
@@ -675,9 +681,9 @@ function cambiarLogo(evento) {
                             <template v-if="item.hijos">
                                 <template v-if="colapsado && !abiertoMovil">
                                     <Link v-for="hijo in item.hijos" :key="hijo.href" :href="hijo.href" :data-recorrido="hijo.href"
-                                        class="group mb-0.5 flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
+                                        class="mc-item group mb-0.5 flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
                                         :class="esActivo(hijo)
-                                            ? 'bg-[#EEF2FF] font-semibold text-[#4338CA] dark:bg-emerald-500 dark:text-white'
+                                            ? 'mc-activo bg-[#EEF2FF] font-semibold text-[#4338CA] dark:bg-emerald-500 dark:text-white'
                                             : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100'"
                                         :title="hijo.label">
                                         <component :is="hijo.icon" class="size-4.5 shrink-0" :class="esActivo(hijo) ? 'text-[#4338CA] dark:text-white' : ''" />
@@ -685,21 +691,21 @@ function cambiarLogo(evento) {
                                 </template>
                                 <template v-else>
                                     <button type="button" :data-desplegable="item.label" :data-recorrido="item.hijos[0]?.href" :aria-expanded="desplegado(item)"
-                                        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
+                                        class="mc-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
                                         :class="item.hijos.some(esActivo)
-                                            ? 'text-[#4338CA] dark:text-emerald-400'
+                                            ? 'mc-padre-activo text-[#4338CA] dark:text-emerald-400'
                                             : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100'"
                                         @click="alternarDesplegable(item)">
                                         <component :is="item.icon" class="size-4.5 shrink-0" />
                                         <span class="flex-1 truncate text-left">{{ item.label }}</span>
                                         <ChevronDown class="size-4 shrink-0 transition-transform" :class="desplegado(item) ? 'rotate-180' : ''" />
                                     </button>
-                                    <ul v-show="desplegado(item)" class="mt-0.5 ml-4 space-y-0.5 border-l border-[#E2E8F0] pl-2 dark:border-neutral-800">
+                                    <ul v-show="desplegado(item)" class="mc-borde mt-0.5 ml-4 space-y-0.5 border-l border-[#E2E8F0] pl-2 dark:border-neutral-800">
                                         <li v-for="hijo in item.hijos" :key="hijo.href">
                                             <Link :href="hijo.href" :data-recorrido="hijo.href"
-                                                class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
+                                                class="mc-item flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
                                                 :class="esActivo(hijo)
-                                                    ? 'bg-[#EEF2FF] font-semibold text-[#4338CA] dark:bg-emerald-500 dark:text-white'
+                                                    ? 'mc-activo bg-[#EEF2FF] font-semibold text-[#4338CA] dark:bg-emerald-500 dark:text-white'
                                                     : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100'"
                                                 @click="abiertoMovil = false">
                                                 <component :is="hijo.icon" class="size-4 shrink-0" :class="esActivo(hijo) ? 'text-[#4338CA] dark:text-white' : ''" />
@@ -710,9 +716,9 @@ function cambiarLogo(evento) {
                                 </template>
                             </template>
                             <Link v-else :href="item.href" :data-recorrido="item.href"
-                                class="group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
+                                class="mc-item group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
                                 :class="esActivo(item)
-                                        ? 'bg-[#EEF2FF] font-semibold text-[#4338CA] dark:bg-emerald-500 dark:text-white'
+                                        ? 'mc-activo bg-[#EEF2FF] font-semibold text-[#4338CA] dark:bg-emerald-500 dark:text-white'
                                         : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100'
                                     " :title="colapsado && !abiertoMovil ? item.label : undefined"
                                 @click="abiertoMovil = false">
@@ -726,13 +732,13 @@ function cambiarLogo(evento) {
             </nav>
 
             <!-- la marca al pie del menú cuando no entra en la barra de arriba (laptop chica, tablet y celular) -->
-            <div class="flex shrink-0 justify-center border-t border-[#E2E8F0] px-3 py-3 xl:hidden dark:border-neutral-800" data-marca-menu>
-                <LogoInkaPos v-if="!colapsado || abiertoMovil" class="h-7 w-auto" />
-                <LogoInkaPos v-else solo-simbolo class="size-7" />
+            <div class="mc-borde flex shrink-0 justify-center border-t border-[#E2E8F0] px-3 py-3 xl:hidden dark:border-neutral-800" data-marca-menu>
+                <LogoInkaPos v-if="!colapsado || abiertoMovil" v-bind="logoMarca" class="h-7 w-auto" />
+                <LogoInkaPos v-else solo-simbolo v-bind="logoMarca" class="size-7" />
             </div>
 
             <!-- Soporte de inkaPos por WhatsApp -->
-            <div v-if="!esPlataforma && enlaceSoporte" class="shrink-0 border-t border-[#E2E8F0] px-3 py-2.5 dark:border-neutral-800">
+            <div v-if="!esPlataforma && enlaceSoporte" class="mc-borde shrink-0 border-t border-[#E2E8F0] px-3 py-2.5 dark:border-neutral-800">
                 <a :href="enlaceSoporte" target="_blank" rel="noopener noreferrer" data-recorrido="soporte" data-soporte
                     class="group flex items-center gap-2.5 rounded-xl bg-[#25D366] text-white shadow-md shadow-[#25D366]/30 transition hover:bg-[#1eb957] hover:shadow-lg hover:shadow-[#25D366]/40"
                     :class="colapsado && !abiertoMovil ? 'justify-center p-2.5' : 'px-3 py-2'"
@@ -772,16 +778,17 @@ function cambiarLogo(evento) {
             <!-- Barra superior -->
             <header
                 class="sticky z-20 flex h-16 items-center gap-3 border-b border-[#E2E8F0] bg-white px-4 backdrop-blur-md sm:px-6 dark:border-transparent dark:bg-[#171717]"
-                :class="impersonacion ? 'top-10' : 'top-0'">
+                :style="menuColor?.variables" data-barra-superior
+                :class="[impersonacion ? 'top-10' : 'top-0', menuColor ? 'menu-color' : '']">
                 <button
-                    class="grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] hover:text-[#0F172A] lg:hidden dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+                    class="mc-boton grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] hover:text-[#0F172A] lg:hidden dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
                     @click="abiertoMovil = true">
                     <Menu class="size-5" />
                 </button>
 
                 <!-- Colapsar / expandir el menú lateral (solo escritorio) -->
                 <button
-                    class="-ml-2 hidden size-9 place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] lg:grid dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                    class="mc-item -ml-2 hidden size-9 place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] lg:grid dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
                     :title="colapsado ? 'Expandir menú' : 'Colapsar menú'"
                     :aria-label="colapsado ? 'Expandir menú' : 'Colapsar menú'"
                     @click="colapsado = !colapsado">
@@ -793,7 +800,7 @@ function cambiarLogo(evento) {
 
                 <div class="ml-auto flex items-center gap-2">
                     <!-- la marca: en la barra solo donde hay ancho; en pantallas más chicas va al pie del menú lateral -->
-                    <LogoInkaPos class="mr-2 hidden h-8 w-auto shrink-0 xl:block" data-marca />
+                    <LogoInkaPos v-bind="logoMarca" class="mr-2 hidden h-8 w-auto shrink-0 xl:block" data-marca />
                     <!-- Estado de facturación electrónica -->
                     <component
                         :is="puede('empresa.gestionar') ? Link : 'span'"
@@ -802,7 +809,7 @@ function cambiarLogo(evento) {
                         class="hidden h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold tracking-wide uppercase sm:flex"
                         :class="empresa.entorno_sunat === 'produccion'
                             ? 'bg-[#10B981] text-white'
-                            : 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'"
+                            : 'mc-aviso bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'"
                         :title="empresa.entorno_sunat === 'produccion'
                             ? 'Facturación electrónica activa (SUNAT real)'
                             : 'Facturación electrónica en entorno de pruebas'"
@@ -817,21 +824,21 @@ function cambiarLogo(evento) {
                             class="flex h-10 items-center gap-2 rounded-xl border bg-white px-3 text-sm font-medium transition-colors dark:bg-neutral-900"
                             :class="[
                                 cajaEnOtraSucursal
-                                    ? 'border-amber-300 text-amber-800 dark:border-amber-500/40 dark:text-amber-300'
-                                    : 'border-[#E2E8F0] text-[#64748B] dark:border-neutral-800 dark:text-neutral-300',
+                                    ? 'mc-aviso border-amber-300 text-amber-800 dark:border-amber-500/40 dark:text-amber-300'
+                                    : 'mc-boton border-[#E2E8F0] text-[#64748B] dark:border-neutral-800 dark:text-neutral-300',
                                 puedeCambiarSucursal ? 'hover:border-[#CBD5E1] hover:text-[#0F172A] dark:hover:border-neutral-700 dark:hover:text-neutral-100' : 'cursor-default',
                             ]"
                             :title="puedeCambiarSucursal ? 'Cambiar la sucursal que estás viendo' : 'Solo tienes acceso a esta sucursal'"
                             :aria-expanded="selectorAbierto"
                             data-selector-sucursal
                             @click="abrirSelector">
-                            <Store class="size-4 shrink-0" :class="cajaEnOtraSucursal ? 'text-amber-600 dark:text-amber-400' : 'text-[#4F46E5] dark:text-emerald-400'" />
+                            <Store class="size-4 shrink-0" :class="cajaEnOtraSucursal ? 'mc-aviso-icono text-amber-600 dark:text-amber-400' : 'mc-texto text-[#4F46E5] dark:text-emerald-400'" />
                             <span class="hidden max-w-44 truncate sm:block">{{ etiquetaSelector }}</span>
                             <ChevronDown v-if="puedeCambiarSucursal" class="hidden size-4 shrink-0 sm:block" />
                         </button>
 
                         <div v-if="selectorAbierto"
-                            class="absolute right-0 mt-2 w-64 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/5 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/30"
+                            class="mc-pop absolute right-0 mt-2 w-64 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/5 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/30"
                             data-selector-sucursal-lista>
                             <p
                                 class="px-4 pt-2.5 pb-1.5 text-[11px] font-semibold tracking-wider text-[#64748B] uppercase dark:text-neutral-500">
@@ -863,14 +870,14 @@ function cambiarLogo(evento) {
                     </div>
 
                     <button
-                        class="grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:text-[#0F172A] dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+                        class="mc-boton grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:text-[#0F172A] dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
                         :title="esOscuro ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'" @click="alternarTema()">
                         <Sun v-if="esOscuro" class="size-5" />
                         <Moon v-else class="size-5" />
                     </button>
                     <!-- chats de la tienda: solo si el asistente atiende en la tienda en línea -->
                     <Link v-if="!esPlataforma && empresa?.chatbot_tienda && puede('pos.vender')" href="/asistente/tienda"
-                        class="relative grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:text-[#0F172A] dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+                        class="mc-boton relative grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:text-[#0F172A] dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
                         title="Chats de la tienda" aria-label="Chats de la tienda" data-chats-tienda>
                         <MessageCircle class="size-5" />
                         <span v-if="chatsSinLeer > 0"
@@ -880,7 +887,7 @@ function cambiarLogo(evento) {
                     </Link>
                     <div v-if="!esPlataforma" ref="notiRef" class="relative">
                         <button
-                            class="relative grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:text-[#0F172A] dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+                            class="mc-boton relative grid size-10 place-items-center rounded-xl border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:text-[#0F172A] dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
                             title="Notificaciones" data-recorrido="notificaciones" @click="alternarNotificaciones">
                             <Bell class="size-5" />
                             <span v-if="notificaciones.total > 0"
@@ -890,7 +897,7 @@ function cambiarLogo(evento) {
                         </button>
 
                         <div v-if="notiAbierto"
-                            class="absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/5 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/30">
+                            class="mc-pop absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/5 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/30">
                             <p
                                 class="border-b border-stone-100 px-4 py-2.5 text-sm font-semibold tracking-tight dark:border-neutral-800">
                                 Notificaciones
@@ -921,7 +928,7 @@ function cambiarLogo(evento) {
                     <!-- Menú de usuario -->
                     <div ref="menuUsuarioRef" class="relative">
                         <button
-                            class="flex h-10 items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white p-1 transition-colors hover:border-[#CBD5E1] sm:pr-3 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
+                            class="mc-boton mc-boton-texto flex h-10 items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white p-1 transition-colors hover:border-[#CBD5E1] sm:pr-3 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
                             @click="menuUsuarioAbierto = !menuUsuarioAbierto">
                             <div
                                 class="relative grid size-8 place-items-center rounded-full bg-[#4F46E5] text-sm font-bold text-white">
@@ -931,11 +938,11 @@ function cambiarLogo(evento) {
                             <span class="hidden max-w-40 truncate text-sm font-medium sm:block">
                                 {{ usuario?.nombre_completo ?? 'Usuario' }}
                             </span>
-                            <ChevronDown class="hidden size-4 text-[#64748B] sm:block" />
+                            <ChevronDown class="mc-suave hidden size-4 text-[#64748B] sm:block" />
                         </button>
 
                         <div v-if="menuUsuarioAbierto"
-                            class="absolute right-0 mt-2 w-56 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/5 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/30">
+                            class="mc-pop absolute right-0 mt-2 w-56 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/5 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/30">
                             <div class="border-b border-stone-100 px-4 py-2.5 dark:border-neutral-800">
                                 <p class="truncate text-sm font-medium">
                                     {{ usuario?.nombre_completo ?? 'Usuario' }}
@@ -1023,6 +1030,81 @@ function cambiarLogo(evento) {
 </template>
 
 <style scoped>
+/*
+ * Menú y barra superior con el color que eligió la empresa (.menu-color + variables --m-*, ver composables/colorMenu.js).
+ * Vale igual en modo claro y oscuro; sin color elegido nada de esto se aplica. Los desplegables (.mc-pop) no cambian.
+ */
+.menu-color {
+    background-color: var(--m-fondo) !important;
+    border-color: var(--m-borde) !important;
+    color: var(--m-texto);
+}
+
+.menu-color .mc-texto {
+    color: var(--m-texto) !important;
+}
+
+.menu-color .mc-suave {
+    color: var(--m-suave) !important;
+}
+
+.menu-color .mc-borde {
+    border-color: var(--m-borde) !important;
+}
+
+.menu-color .mc-item {
+    color: var(--m-suave) !important;
+}
+
+.menu-color .mc-item:hover {
+    background-color: var(--m-hover) !important;
+    color: var(--m-texto) !important;
+}
+
+.menu-color .mc-item.mc-padre-activo {
+    color: var(--m-texto) !important;
+}
+
+.menu-color .mc-item.mc-activo,
+.menu-color .mc-item.mc-activo:hover {
+    background-color: var(--m-activo) !important;
+    color: var(--m-texto) !important;
+}
+
+.menu-color .mc-item.mc-activo :deep(svg) {
+    color: inherit !important;
+}
+
+.menu-color .mc-boton {
+    background-color: var(--m-boton) !important;
+    border-color: var(--m-borde) !important;
+    color: var(--m-suave) !important;
+}
+
+.menu-color .mc-boton:hover,
+.menu-color .mc-boton.mc-boton-texto {
+    color: var(--m-texto) !important;
+}
+
+/* las etiquetas de aviso (SUNAT Beta, caja en otra sucursal) van siempre como en modo claro: sobre un color se leen igual */
+.menu-color .mc-aviso {
+    background-color: #fef3c7 !important;
+    border-color: #fcd34d !important;
+    color: #92400e !important;
+}
+
+.menu-color .mc-aviso-icono {
+    color: #d97706 !important;
+}
+
+.menu-color .mc-pop {
+    color: #0f172a;
+}
+
+:global(.dark .menu-color .mc-pop) {
+    color: #f5f5f5;
+}
+
 /* scroll del menu lateral: invisible hasta pasar el cursor */
 .nav-scroll {
     scrollbar-width: thin;

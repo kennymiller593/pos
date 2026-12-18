@@ -1,9 +1,10 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
 import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, FileKey, FlaskConical, ImageIcon, Landmark, Plug, QrCode, ScanBarcode, Shirt, Store, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import { COLORES_MENU, previaColorMenu } from '@/composables/colorMenu'
 
 const props = defineProps({
     empresa: { type: Object, required: true },
@@ -20,6 +21,8 @@ const form = useForm({
     logo_eliminar: false,
     cuentas_bancarias: props.empresa.cuentas_bancarias ?? '',
     pie_cotizacion: props.empresa.pie_cotizacion ?? '',
+    // color del menú izquierdo y la barra superior: null = el diseño de siempre
+    color_menu: props.empresa.color_menu ?? null,
     mezclas_activo: !!props.empresa.mezclas_activo,
     variantes_activo: !!props.empresa.variantes_activo,
     series_activo: !!props.empresa.series_activo,
@@ -39,6 +42,11 @@ const form = useForm({
 })
 
 const inputLogo = ref(null)
+
+// el color elegido se ve en vivo en el menú; si se sale sin guardar, vuelve el guardado
+watch(() => form.color_menu, (color) => (previaColorMenu.value = color ?? null))
+onBeforeUnmount(() => (previaColorMenu.value = undefined))
+const colorPropio = computed(() => !!form.color_menu && !COLORES_MENU.some((c) => c.valor.toLowerCase() === form.color_menu.toLowerCase()))
 const inputFirma = ref(null)
 
 function seleccionarFirma(evento) {
@@ -227,6 +235,47 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 />
                             </div>
                             <p v-if="form.errors.logo" :class="claseError">{{ form.errors.logo }}</p>
+                        </div>
+                        <div data-color-menu>
+                            <label :class="claseLabel">Color del menú <span class="font-normal text-neutral-400">(opcional)</span></label>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    class="inline-flex h-9 items-center rounded-xl border px-3 text-sm font-medium transition-colors"
+                                    :class="!form.color_menu
+                                        ? 'border-emerald-600 text-emerald-700 ring-1 ring-emerald-600 dark:border-emerald-500 dark:text-emerald-400 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :aria-pressed="!form.color_menu"
+                                    data-color-original
+                                    @click="form.color_menu = null"
+                                >
+                                    Original
+                                </button>
+                                <button
+                                    v-for="c in COLORES_MENU" :key="c.valor" type="button"
+                                    class="size-9 rounded-xl border border-black/10 transition-transform hover:scale-110 dark:border-white/15"
+                                    :class="form.color_menu?.toLowerCase() === c.valor.toLowerCase() ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-white dark:ring-offset-neutral-900' : ''"
+                                    :style="{ backgroundColor: c.valor }"
+                                    :title="c.nombre" :aria-label="`Color ${c.nombre}`" :aria-pressed="form.color_menu?.toLowerCase() === c.valor.toLowerCase()"
+                                    :data-color="c.valor"
+                                    @click="form.color_menu = c.valor"
+                                />
+                                <label
+                                    class="relative inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors"
+                                    :class="colorPropio
+                                        ? 'border-emerald-600 ring-1 ring-emerald-600 dark:border-emerald-500 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    title="Elegir otro color"
+                                >
+                                    <span class="size-4 rounded-full border border-black/10 dark:border-white/20" :style="{ background: colorPropio ? form.color_menu : 'conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #6366f1, #ec4899, #ef4444)' }" />
+                                    Otro
+                                    <input type="color" class="absolute inset-0 size-full cursor-pointer opacity-0" :value="form.color_menu ?? '#0B3D91'" aria-label="Elegir otro color" data-color-propio @input="form.color_menu = $event.target.value" />
+                                </label>
+                            </div>
+                            <p class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
+                                Pinta el menú izquierdo y la barra de arriba para todos los usuarios de tu empresa, en modo claro y oscuro. Lo ves al instante; queda al guardar.
+                            </p>
+                            <p v-if="form.errors.color_menu" :class="claseError">{{ form.errors.color_menu }}</p>
                         </div>
                         <div>
                             <Link

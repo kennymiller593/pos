@@ -38,6 +38,7 @@ class Empresa extends Model
         'ticket_logo_negro',
         'cuentas_bancarias',
         'pie_cotizacion',
+        'color_menu',
         'cobros_qr',
         'puntos_activo',
         'puntos_soles_por_punto',
