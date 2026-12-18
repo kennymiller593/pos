@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Http\Controllers\Auth\VerificacionCorreoController;
+use App\Services\EmpresasVinculadasService;
 use App\Services\IA\AsistenteIaService;
 use App\Services\ImpersonacionService;
 use App\Services\SuscripcionService;
@@ -113,6 +114,8 @@ class HandleInertiaRequests extends Middleware
                             'nombre' => $usuario->sucursal->nombre,
                         ] : null,
                         ...$contexto->paraLayout(),
+                        // sus cuentas en otras empresas (selector "Empresa activa" del menú); vacío si solo tiene esta
+                        'empresas_vinculadas' => app(EmpresasVinculadasService::class)->paraMenu($request, $usuario),
                         // estado del plan para el aviso de vencimiento en el layout
                         'suscripcion' => app(SuscripcionService::class)->resumen($usuario->empresa),
                         // aviso de "confirma tu correo" mientras dura la gracia

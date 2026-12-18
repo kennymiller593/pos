@@ -37,7 +37,7 @@ class SuscripcionVigente
         }
 
         // el superadmin de la plataforma no depende de la suscripcion de su propia empresa
-        if ($usuario->es_superadmin || $request->routeIs('suscripcion.*', 'logout', 'plataforma.volver') || $this->suscripciones->vigente($empresa)) {
+        if ($usuario->es_superadmin || $request->routeIs('suscripcion.*', 'mis-empresas.*', 'logout', 'plataforma.volver') || $this->suscripciones->vigente($empresa)) {
             return $next($request);
         }
 

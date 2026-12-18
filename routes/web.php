@@ -37,6 +37,7 @@ use App\Http\Controllers\EtiquetaController;
 use App\Http\Controllers\GuiaRemisionController;
 use App\Http\Controllers\HistorialProductoController;
 use App\Http\Controllers\ImportacionProductoController;
+use App\Http\Controllers\MisEmpresasController;
 use App\Http\Controllers\InicioController;
 use App\Http\Controllers\LandingController;
 use App\Http\Controllers\MarcaController;
@@ -186,6 +187,13 @@ Route::middleware('auth')->group(function () {
     // avisos del navegador: lo que falla antes de llegar al servidor
     Route::post('/errores-cliente', [ErrorClienteController::class, 'store'])->middleware('throttle:30,1')->name('errores-cliente');
     Route::post('/recorrido-visto', [RecorridoController::class, 'visto'])->name('recorrido.visto');
+
+    // empresas vinculadas de la misma persona: se gestionan y se alterna aunque la suscripción de esta haya vencido
+    Route::get('/mis-empresas', [MisEmpresasController::class, 'index'])->name('mis-empresas.index');
+    Route::post('/mis-empresas', [MisEmpresasController::class, 'store'])->middleware('throttle:10,1')->name('mis-empresas.store');
+    Route::post('/mis-empresas/password', [MisEmpresasController::class, 'password'])->middleware('throttle:10,1')->name('mis-empresas.password');
+    Route::delete('/mis-empresas/{usuario}', [MisEmpresasController::class, 'destroy'])->whereUuid('usuario')->name('mis-empresas.destroy');
+    Route::post('/mis-empresas/{usuario}/entrar', [MisEmpresasController::class, 'cambiar'])->whereUuid('usuario')->middleware('throttle:30,1')->name('mis-empresas.cambiar');
 
     // el superadmin vuelve a la plataforma tras "entrar como" (accesible aunque la empresa este vencida o desactivada)
     Route::post('/volver-plataforma', [ImpersonacionController::class, 'salir'])->name('plataforma.volver');

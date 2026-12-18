@@ -247,6 +247,25 @@ const puedeCambiarSucursal = computed(() => sucursalesAccesibles.value.length > 
 // tiene la caja abierta en una sucursal distinta a la que está consultando: se le avisa
 const cajaEnOtraSucursal = computed(() => !!cajaAbierta.value && sucursalConsultaId.value !== cajaAbierta.value.sucursal_id)
 
+// ---- empresa activa: sus cuentas en otras empresas (solo sale si tiene más de una) ----
+const empresasVinculadas = computed(() => usuario.value?.empresas_vinculadas ?? [])
+const selectorEmpresaAbierto = ref(false)
+const selectorEmpresaRef = ref(null)
+const cambiandoEmpresa = ref(false)
+onClickOutside(selectorEmpresaRef, () => (selectorEmpresaAbierto.value = false))
+
+function cambiarEmpresa(usuarioId) {
+    if (cambiandoEmpresa.value) return
+    cambiandoEmpresa.value = true
+    // el servidor responde con una carga completa de la página: nada de la empresa anterior queda en pantalla
+    router.post(`/mis-empresas/${usuarioId}/entrar`, {}, {
+        onFinish: () => {
+            cambiandoEmpresa.value = false
+            selectorEmpresaAbierto.value = false
+        },
+    })
+}
+
 const selectorAbierto = ref(false)
 const selectorRef = ref(null)
 onClickOutside(selectorRef, () => (selectorAbierto.value = false))
@@ -601,6 +620,45 @@ function cambiarLogo(evento) {
                 </button>
             </div>
 
+            <!-- Empresa activa: pasar a otra empresa de la misma persona sin cerrar sesión -->
+            <div v-if="empresasVinculadas.length && !esPlataforma" ref="selectorEmpresaRef" class="relative shrink-0 px-3 pt-1 pb-2" data-empresa-activa>
+                <p v-if="!colapsado || abiertoMovil" class="px-1 pb-1 text-[11px] font-medium text-[#64748B] dark:text-neutral-400">Empresa activa</p>
+                <button type="button"
+                    class="flex h-10 w-full items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-medium transition-colors hover:border-[#CBD5E1] dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
+                    :class="colapsado && !abiertoMovil ? 'justify-center' : 'px-3'"
+                    :title="colapsado && !abiertoMovil ? `Empresa activa: ${nombreEmpresa}. Cambiar de empresa` : 'Cambiar de empresa'"
+                    :aria-expanded="selectorEmpresaAbierto" data-selector-empresa
+                    @click="selectorEmpresaAbierto = !selectorEmpresaAbierto">
+                    <LoaderCircle v-if="cambiandoEmpresa" class="size-4 shrink-0 animate-spin text-[#4F46E5] dark:text-emerald-400" />
+                    <Building2 v-else class="size-4 shrink-0 text-[#4F46E5] dark:text-emerald-400" />
+                    <template v-if="!colapsado || abiertoMovil">
+                        <span class="truncate">{{ nombreEmpresa }}</span>
+                        <ChevronDown class="ml-auto size-4 shrink-0 text-[#64748B]" />
+                    </template>
+                </button>
+
+                <div v-if="selectorEmpresaAbierto"
+                    class="absolute left-3 z-50 mt-1 w-60 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white py-1 shadow-lg shadow-slate-900/10 dark:border-neutral-800 dark:bg-neutral-900 dark:shadow-black/40"
+                    data-selector-empresa-lista>
+                    <p class="px-4 pt-2.5 pb-1.5 text-[11px] font-semibold tracking-wider text-[#64748B] uppercase dark:text-neutral-500">Tus empresas</p>
+                    <div class="flex items-center justify-between gap-2 px-4 py-2 text-sm font-medium">
+                        <span class="truncate">{{ nombreEmpresa }}</span>
+                        <CheckCircle2 class="size-4 shrink-0 text-[#4F46E5] dark:text-emerald-400" />
+                    </div>
+                    <button v-for="e in empresasVinculadas" :key="e.usuario_id" type="button" :disabled="cambiandoEmpresa"
+                        class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-[#F1F5F9] disabled:opacity-60 dark:hover:bg-neutral-800"
+                        data-empresa-opcion @click="cambiarEmpresa(e.usuario_id)">
+                        <span class="truncate">{{ e.empresa }}</span>
+                    </button>
+                    <Link href="/mis-empresas"
+                        class="mt-1 flex items-center gap-2 border-t border-[#E2E8F0] px-4 py-2.5 text-sm font-medium text-[#4F46E5] hover:bg-[#F1F5F9] dark:border-neutral-800 dark:text-emerald-400 dark:hover:bg-neutral-800"
+                        @click="selectorEmpresaAbierto = false">
+                        <Building2 class="size-4" />
+                        Gestionar empresas
+                    </Link>
+                </div>
+            </div>
+
             <!-- Navegación -->
             <nav class="nav-scroll flex-1 space-y-3 overflow-y-auto px-3 py-3">
                 <div v-for="grupo in menu" :key="grupo.seccion">
@@ -882,6 +940,13 @@ function cambiarLogo(evento) {
                                     '' }}
                                 </p>
                             </div>
+                            <!-- vincular su cuenta de otra empresa (el soporte dentro de la cuenta no lo ve) -->
+                            <Link v-if="!esPlataforma && !impersonacion" href="/mis-empresas"
+                                class="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#475569] hover:bg-[#F1F5F9] dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                data-mis-empresas @click="menuUsuarioAbierto = false">
+                                <Building2 class="size-4" />
+                                Mis empresas
+                            </Link>
                             <button v-if="!esPlataforma" type="button"
                                 class="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#475569] hover:bg-[#F1F5F9] dark:text-neutral-300 dark:hover:bg-neutral-800"
                                 @click="abrirRecorrido()">

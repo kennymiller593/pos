@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Mail\RecuperarPassword;
 use App\Models\Usuario;
+use App\Services\EmpresasVinculadasService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -58,7 +59,7 @@ class RecuperacionPasswordController extends Controller
         ]);
     }
 
-    public function guardar(Request $request): RedirectResponse
+    public function guardar(Request $request, EmpresasVinculadasService $vinculos): RedirectResponse
     {
         $datos = $request->validate([
             'token' => ['required', 'string'],
@@ -83,9 +84,12 @@ class RecuperacionPasswordController extends Controller
 
         // el mismo correo puede tener cuenta en mas de una empresa: se actualizan todas
         Usuario::where('email', $email)->where('activo', true)->get()
-            ->each(function (Usuario $usuario) use ($datos) {
+            ->each(function (Usuario $usuario) use ($datos, $vinculos) {
                 $usuario->password_hash = $datos['password'];
+                $usuario->password_propia_en = now();
                 $usuario->save();
+                // quien controla el buzón no tiene por qué ser dueño de las cuentas vinculadas: se vuelven a agregar con su clave
+                $vinculos->soltar($usuario, $usuario, 'recuperó la contraseña por correo');
             });
 
         DB::table('recuperaciones_password')->where('email', $email)->delete();

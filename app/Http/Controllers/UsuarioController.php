@@ -9,6 +9,7 @@ use App\Models\Rol;
 use App\Models\Sucursal;
 use App\Models\Usuario;
 use App\Services\DetraccionService;
+use App\Services\EmpresasVinculadasService;
 use App\Services\ImpersonacionService;
 use App\Services\OrdenCompraService;
 use App\Services\RetencionService;
@@ -148,11 +149,18 @@ class UsuarioController extends Controller
 
         if (filled($datos['password'] ?? null)) {
             $usuario->password_hash = $datos['password'];
+            // solo cuenta como propia la que se pone uno mismo
+            $usuario->password_propia_en = $esUnoMismo ? now() : null;
         }
 
         $cambioPassword = filled($datos['password'] ?? null);
         $usuario->save();
         $usuario->sucursales()->sync($sucursales);
+
+        // otra persona le fijó el correo o la contraseña: deja de estar vinculado con sus cuentas de otras empresas
+        if (! $esUnoMismo && ($cambioPassword || $antes['email'] !== $usuario->email)) {
+            app(EmpresasVinculadasService::class)->soltar($usuario, $request->user(), $cambioPassword ? 'le cambiaron la contraseña' : 'le cambiaron el correo');
+        }
 
         $cambios = [];
         foreach ($antes as $campo => $valorAntes) {
