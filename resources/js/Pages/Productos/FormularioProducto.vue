@@ -328,6 +328,14 @@ function cambiarUnidadBase(codigo) {
 const conCosto = computed(() => muestraCosto.value && !esServicio.value)
 // mayorista: oculto en servicios, salvo que un servicio ya guardado lo tenga puesto
 const muestraMayorista = (pres) => !esServicio.value || pres.precio_mayorista !== '' || pres.cantidad_mayorista !== ''
+// código de barras y equivalencia "1 servicio": no aportan en un servicio (el código se ve si ya tiene uno)
+// servicio con una sola presentación suelta: solo se pide el precio (la tarjeta, "se vende por",
+// otra presentación y "por defecto" sobran: la unidad ya dice Servicio)
+const servicioSimple = computed(() => {
+    const ps = form.presentaciones
+    return esServicio.value && ps.length === 1 && esSuelta(ps[0]) && !ps[0].nombre_manual
+})
+const muestraBarras = (pres) => !esServicio.value || String(pres.codigo_barras ?? '').trim() !== ''
 
 // si la presentación se vende en la misma unidad base es la "suelta": equivale a 1, sin preguntar
 const esSuelta = (pres) => pres.unidad_codigo === form.unidad_base_codigo
@@ -559,15 +567,15 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         <div class="mt-6">
                             <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
                                 <div>
-                                    <h3 class="text-sm font-semibold tracking-tight">¿Cómo se vende? · Presentaciones y precios</h3>
-                                    <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                                    <h3 class="text-sm font-semibold tracking-tight">{{ servicioSimple ? 'Precio del servicio' : '¿Cómo se vende? · Presentaciones y precios' }}</h3>
+                                    <p v-if="!servicioSimple" class="text-xs text-neutral-500 dark:text-neutral-400">
                                         <template v-if="seriesActivo && form.controla_serie">Cada equipo se vende por unidad, con su serie / IMEI.</template>
                                         <template v-else>La primera es la unidad suelta. Si también vendes por caja, paquete o saco, agrégala como otra presentación.</template>
                                     </p>
                                 </div>
                                 <!-- con serie / IMEI cada presentación es una unidad: no hay cajas ni packs -->
                                 <button
-                                    v-if="!(seriesActivo && form.controla_serie)"
+                                    v-if="!(seriesActivo && form.controla_serie) && !servicioSimple"
                                     type="button"
                                     class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
                                     @click="agregarPresentacion"
@@ -591,10 +599,11 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <div
                                 v-for="(pres, i) in form.presentaciones"
                                 :key="pres.id ?? `nueva-${i}`"
-                                class="mt-3 rounded-xl border border-stone-200 p-4 dark:border-neutral-800"
+                                :class="servicioSimple ? 'mt-1' : 'mt-3 rounded-xl border border-stone-200 p-4 dark:border-neutral-800'"
+                                :data-servicio-simple="servicioSimple || null"
                             >
                                 <!-- nombre: se arma solo con la unidad y el factor; editable solo si lo piden -->
-                                <div class="mb-3 flex flex-wrap items-start justify-between gap-2">
+                                <div v-if="!servicioSimple" class="mb-3 flex flex-wrap items-start justify-between gap-2">
                                     <div class="min-w-0">
                                         <p class="font-semibold">
                                             {{ nombreDe(pres) || 'Presentación' }}
@@ -632,12 +641,12 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 </div>
                                 <p v-else-if="form.errors[`presentaciones.${i}.nombre`]" :class="[claseError, 'mb-3']">{{ form.errors[`presentaciones.${i}.nombre`] }}</p>
 
-                                <div class="grid gap-3 sm:grid-cols-2">
+                                <div v-if="!servicioSimple" class="grid gap-3 sm:grid-cols-2">
                                     <div>
                                         <label :class="claseLabel">Se vende por *</label>
                                         <SelectorBuscable v-model="pres.unidad_codigo" :opciones="opcionesUnidad" :clase-input="claseInput" placeholder="Elige la unidad" />
                                     </div>
-                                    <div>
+                                    <div v-if="!(esServicio && esSuelta(pres))">
                                         <label :class="claseLabel">Equivalencia *</label>
                                         <div v-if="esSuelta(pres)" class="flex h-10 items-center rounded-xl bg-stone-50 px-3 text-sm text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
                                             Unidad suelta · 1 {{ unidadBaseSingular }}
@@ -762,7 +771,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     Stock inicial: lo que ya tienes de este producto; entra al inventario con su precio de compra.
                                 </p>
 
-                                <div class="mt-3 grid gap-3" :class="muestraMayorista(pres) ? 'sm:grid-cols-3' : 'sm:grid-cols-1'">
+                                <div v-if="muestraMayorista(pres) || muestraBarras(pres)" class="mt-3 grid gap-3" :class="muestraMayorista(pres) ? 'sm:grid-cols-3' : 'sm:grid-cols-1'">
                                     <div v-if="muestraMayorista(pres)">
                                         <label :class="claseLabel">Precio mayorista (S/)</label>
                                         <input
@@ -791,7 +800,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                         </p>
                                         <p v-if="form.errors[`presentaciones.${i}.cantidad_mayorista`]" :class="claseError">{{ form.errors[`presentaciones.${i}.cantidad_mayorista`] }}</p>
                                     </div>
-                                    <div>
+                                    <div v-if="muestraBarras(pres)">
                                         <label :class="claseLabel">Código de barras</label>
                                         <div class="relative">
                                             <!-- Enter no guarda: las pistolas lectoras lo envían al terminar de leer -->
@@ -826,7 +835,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                         </button>
                                     </div>
                                 </div>
-                                <div class="mt-3 flex items-center justify-between">
+                                <div v-if="!servicioSimple" class="mt-3 flex items-center justify-between">
                                     <label class="flex items-center gap-2 text-sm">
                                         <input
                                             type="radio"
