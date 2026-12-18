@@ -242,6 +242,7 @@ function cargar() {
               costo_unidad: !(Number(x.ultimo_costo) > 0) ? null : Number(x.ultimo_costo) / (Number(x.factor_conversion) || 1),
           }))
         : [presentacionNueva(true)]
+    eraServicio = form.unidad_base_codigo === 'ZZ'
 }
 
 watch(() => props.abierto, (abierto) => abierto && cargar())
@@ -295,6 +296,38 @@ watch(() => form.unidad_base_codigo, (nueva, anterior) => {
         principal.unidad_codigo = nueva
     }
 })
+
+// servicio (unidad ZZ): no lleva stock, lote, serie, fracción, costo ni mayorista (sin stock el costo no tiene dónde guardarse); al elegirlo se apagan
+// solos y esos campos se esconden. Solo reacciona a lo que elige el usuario, no al abrir un producto
+const esServicio = computed(() => form.unidad_base_codigo === 'ZZ')
+let eraServicio = false
+function cambiarUnidadBase(codigo) {
+    const servicio = codigo === 'ZZ'
+    if (servicio === eraServicio) return
+    eraServicio = servicio
+    if (!servicio) {
+        form.controla_stock = true
+        return
+    }
+    form.controla_stock = false
+    form.controla_lote = false
+    form.controla_serie = false
+    form.permite_fraccion = false
+    form.stock_minimo = ''
+    form.presentaciones.forEach((p) => {
+        p.precio_mayorista = ''
+        p.cantidad_mayorista = ''
+        if (!costoFijo(p)) {
+            p.precio_compra = ''
+            p.ganancia = ''
+            p.ganancia_manual = false
+        }
+    })
+}
+// el costo y la ganancia no aplican a un servicio
+const conCosto = computed(() => muestraCosto.value && !esServicio.value)
+// mayorista: oculto en servicios, salvo que un servicio ya guardado lo tenga puesto
+const muestraMayorista = (pres) => !esServicio.value || pres.precio_mayorista !== '' || pres.cantidad_mayorista !== ''
 
 // si la presentación se vende en la misma unidad base es la "suelta": equivale a 1, sin preguntar
 const esSuelta = (pres) => pres.unidad_codigo === form.unidad_base_codigo
@@ -481,7 +514,8 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             </div>
                             <div>
                                 <label :class="claseLabel" for="unidad_base">Unidad base *</label>
-                                <SelectorBuscable id="unidad_base" v-model="form.unidad_base_codigo" :opciones="opcionesUnidad" :clase-input="claseInput" placeholder="Elige la unidad" />
+                                <SelectorBuscable id="unidad_base" v-model="form.unidad_base_codigo" :opciones="opcionesUnidad" :clase-input="claseInput" placeholder="Elige la unidad" @update:model-value="cambiarUnidadBase" />
+                                <p v-if="esServicio" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-aviso-servicio>Servicio: sin stock ni costo, solo su precio de venta.</p>
                                 <p v-if="form.errors.unidad_base_codigo" :class="claseError">{{ form.errors.unidad_base_codigo }}</p>
                             </div>
                             <div>
@@ -492,25 +526,25 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <p v-if="esRus" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">Nuevo RUS: se vende sin IGV (exonerado).</p>
                                 <p v-if="form.errors.tipo_afectacion_codigo" :class="claseError">{{ form.errors.tipo_afectacion_codigo }}</p>
                             </div>
-                            <div>
+                            <div v-if="!esServicio">
                                 <label :class="claseLabel" for="stock_minimo">Stock mínimo</label>
                                 <input id="stock_minimo" v-model="form.stock_minimo" type="number" step="0.001" min="0" :class="claseInput" placeholder="0" />
                             </div>
                             <div class="flex flex-wrap items-end gap-x-5 gap-y-2 pb-1">
-                                <label class="flex items-center gap-2 text-sm">
+                                <label v-if="!esServicio" class="flex items-center gap-2 text-sm">
                                     <input v-model="form.controla_stock" type="checkbox" class="size-4 rounded accent-emerald-600" />
                                     Controla stock
                                 </label>
                                 <!-- con serie / IMEI no hay lote: cada unidad ya va identificada -->
-                                <label v-if="!(seriesActivo && form.controla_serie)" class="flex items-center gap-2 text-sm">
+                                <label v-if="!esServicio && !(seriesActivo && form.controla_serie)" class="flex items-center gap-2 text-sm">
                                     <input v-model="form.controla_lote" type="checkbox" class="size-4 rounded accent-emerald-600" />
                                     Controla lote
                                 </label>
-                                <label v-if="seriesActivo" class="flex items-center gap-2 text-sm">
+                                <label v-if="seriesActivo && !esServicio" class="flex items-center gap-2 text-sm">
                                     <input v-model="form.controla_serie" type="checkbox" class="size-4 rounded accent-emerald-600" data-controla-serie />
                                     Controla serie / IMEI
                                 </label>
-                                <label class="flex items-center gap-2 text-sm">
+                                <label v-if="!esServicio" class="flex items-center gap-2 text-sm">
                                     <input v-model="form.permite_fraccion" type="checkbox" class="size-4 rounded accent-emerald-600" />
                                     Permite fracción
                                 </label>
@@ -632,8 +666,8 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 </div>
 
                                 <!-- Costo → ganancia → precio de venta: se escribe el % o el precio y el otro se calcula -->
-                                <div class="mt-3 grid grid-cols-2 gap-3" :class="stockInicialAplica && muestraCosto ? 'sm:grid-cols-4' : 'sm:grid-cols-3'" :data-precios="i">
-                                    <div v-if="muestraCosto">
+                                <div class="mt-3 grid grid-cols-2 gap-3" :class="stockInicialAplica && conCosto ? 'sm:grid-cols-4' : 'sm:grid-cols-3'" :data-precios="i">
+                                    <div v-if="conCosto">
                                         <label :class="claseLabel" :for="`precio_compra_${i}`">{{ costoFijo(pres) ? 'Último costo' : 'Precio compra' }}</label>
                                         <div class="relative">
                                             <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
@@ -652,7 +686,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                         </div>
                                         <p v-if="form.errors[`presentaciones.${i}.precio_compra`]" :class="claseError">{{ form.errors[`presentaciones.${i}.precio_compra`] }}</p>
                                     </div>
-                                    <div v-if="muestraCosto">
+                                    <div v-if="conCosto">
                                         <label :class="claseLabel" :for="`ganancia_${i}`">Ganancia</label>
                                         <div class="relative">
                                             <input
@@ -670,7 +704,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                             <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-neutral-400">%</span>
                                         </div>
                                     </div>
-                                    <div :class="!stockInicialAplica && (muestraCosto ? 'col-span-2 sm:col-span-1' : 'col-span-2')">
+                                    <div :class="!stockInicialAplica && (conCosto ? 'col-span-2 sm:col-span-1' : 'col-span-2')">
                                         <label :class="claseLabel" :for="`precio_venta_${i}`">Precio venta *</label>
                                         <div class="relative">
                                             <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-neutral-400">S/</span>
@@ -710,7 +744,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     </div>
                                 </div>
                                 <p
-                                    v-if="muestraCosto && Number(pres.precio_compra) > 0 && gananciaDe(pres) !== null"
+                                    v-if="conCosto && Number(pres.precio_compra) > 0 && gananciaDe(pres) !== null"
                                     class="mt-1.5 text-xs"
                                     :class="gananciaDe(pres) < 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'"
                                     :data-ganancia="i"
@@ -718,18 +752,18 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     <template v-if="gananciaDe(pres) < 0">Vendes por debajo del costo: pierdes S/ {{ Math.abs(gananciaDe(pres)).toFixed(2) }} por {{ nombreDe(pres).toLowerCase() || 'unidad' }}.</template>
                                     <template v-else>Ganas S/ {{ gananciaDe(pres).toFixed(2) }} por {{ nombreDe(pres).toLowerCase() || 'unidad' }}.</template>
                                 </p>
-                                <p v-else-if="muestraCosto && pres.ganancia_manual" class="mt-1.5 text-xs text-amber-700 dark:text-amber-400" :data-falta-costo="i">
+                                <p v-else-if="conCosto && pres.ganancia_manual" class="mt-1.5 text-xs text-amber-700 dark:text-amber-400" :data-falta-costo="i">
                                     Escribe el precio de compra para calcular el precio de venta.
                                 </p>
-                                <p v-else-if="muestraCosto && !precioBloqueado(pres)" class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                <p v-else-if="conCosto && !precioBloqueado(pres)" class="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                                     Escribe cuánto quieres ganar y el precio de venta se calcula solo. También puedes poner el precio directo.
                                 </p>
                                 <p v-if="stockInicialAplica" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
                                     Stock inicial: lo que ya tienes de este producto; entra al inventario con su precio de compra.
                                 </p>
 
-                                <div class="mt-3 grid gap-3 sm:grid-cols-3">
-                                    <div>
+                                <div class="mt-3 grid gap-3" :class="muestraMayorista(pres) ? 'sm:grid-cols-3' : 'sm:grid-cols-1'">
+                                    <div v-if="muestraMayorista(pres)">
                                         <label :class="claseLabel">Precio mayorista (S/)</label>
                                         <input
                                             v-model="pres.precio_mayorista"
@@ -742,7 +776,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                         />
                                         <p v-if="form.errors[`presentaciones.${i}.precio_mayorista`]" :class="claseError">{{ form.errors[`presentaciones.${i}.precio_mayorista`] }}</p>
                                     </div>
-                                    <div>
+                                    <div v-if="muestraMayorista(pres)">
                                         <label :class="claseLabel">Mayorista desde (cant.)</label>
                                         <input
                                             v-model="pres.cantidad_mayorista"
