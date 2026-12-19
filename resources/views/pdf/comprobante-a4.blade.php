@@ -2,6 +2,16 @@
 <html lang="es">
 <head>
     <meta charset="utf-8">
+    {{-- diseño elegido por la empresa (Empresa → Comprobante PDF); sin nada elegido sale el de siempre.
+         wkhtmltopdf no entiende variables CSS: el color va escrito en cada regla --}}
+    @php
+        $diseno = $diseno ?? \App\Support\DisenoComprobante::normalizar(null);
+        $recuadros = $diseno['plantilla'] === 'recuadros';
+        $conColor = $diseno['color'] !== null;
+        $color = $diseno['color'] ?? \App\Support\DisenoComprobante::COLOR_BASE;
+        $sobreColor = \App\Support\DisenoComprobante::textoSobre($color);
+        $conCodigo = (bool) $diseno['mostrar_codigo'];
+    @endphp
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Helvetica', 'Arial', sans-serif; font-size: 11px; color: #1c1917; }
@@ -10,14 +20,15 @@
         .encabezado { width: 100%; }
         .encabezado td { vertical-align: top; }
         .empresa-nombre { font-size: 16px; font-weight: 700; }
+        .empresa-lema { margin-top: 2px; font-size: 10px; font-weight: 700; color: #44403c; line-height: 1.35; }
         .empresa-datos { margin-top: 3px; color: #44403c; line-height: 1.5; }
 
         .cuadro-doc {
-            width: 220px; border: 2px solid #1c1917; border-radius: 6px;
+            width: 220px; border: 2px solid {{ $color }}; border-radius: 6px;
             text-align: center; padding: 10px 8px;
         }
         .cuadro-doc .ruc { font-size: 12px; font-weight: 700; }
-        .cuadro-doc .tipo { font-size: 12px; font-weight: 700; margin: 6px 0; padding: 5px 0; background: #1c1917; color: #fff; border-radius: 4px; }
+        .cuadro-doc .tipo { font-size: 12px; font-weight: 700; margin: 6px 0; padding: 5px 0; background: {{ $color }}; color: {{ $sobreColor }}; border-radius: 4px; }
         .cuadro-doc .numero { font-size: 13px; font-weight: 700; letter-spacing: 1px; }
 
         .seccion { margin-top: 14px; }
@@ -38,7 +49,7 @@
         .letras .monto { font-size: 12px; font-weight: 700; color: #1c1917; }
 
         .totales td { padding: 3px 8px; }
-        .totales .fila-total td { border-top: 2px solid #1c1917; font-size: 13px; font-weight: 700; padding-top: 6px; }
+        .totales .fila-total td { border-top: 2px solid {{ $color }}; font-size: 13px; font-weight: 700; padding-top: 6px; }
 
         .pie-electronico { margin-top: 16px; }
         .pie-electronico td { vertical-align: top; }
@@ -57,6 +68,42 @@
         .detraccion td { padding: 2px 4px; vertical-align: top; }
         /* el neto es lo que el cliente paga al emisor: mismo tamaño que la fila TOTAL */
         .detraccion .neto td { border-top: 1px solid #d6d3d1; padding-top: 5px; font-size: 13px; font-weight: 700; }
+
+        /* texto libre al pie (opcional) */
+        .pie-texto { margin-top: 16px; padding-top: 8px; border-top: 1px solid #d6d3d1; text-align: center; font-size: 10px; color: #44403c; line-height: 1.5; }
+        @if ($conColor)
+        /* con color elegido, también lo llevan los títulos de la tabla */
+        .items th { background: {{ $color }}; border-color: {{ $color }}; color: {{ $sobreColor }}; }
+        @endif
+        @if ($recuadros)
+        /* plantilla "Recuadros": emisor, documento y cliente en recuadros redondeados, tabla y totales con borde */
+        .encabezado { border-collapse: separate; border-spacing: 0; }
+        .encabezado td.celda-emisor, .encabezado td.celda-doc { border: 1.5px solid {{ $color }}; border-radius: 10px; padding: 10px 12px; vertical-align: middle; }
+        .encabezado td.separador { width: 12px; }
+        .emisor td { vertical-align: middle; }
+        .emisor td.emisor-logo { width: 1%; padding-right: 14px; }
+        .cuadro-doc { width: auto; border: 0; border-radius: 0; padding: 4px 0; }
+        .cuadro-doc .ruc { font-size: 14px; }
+        .cuadro-doc .tipo { margin: 9px 0; padding: 0; background: transparent; color: #1c1917; font-size: 14px; }
+        .cuadro-doc .numero { font-size: 15px; letter-spacing: 0.5px; color: {{ $conColor && $sobreColor === '#ffffff' ? $color : '#1c1917' }}; }
+        .caja-cliente { border: 1.5px solid {{ $color }}; border-radius: 10px; background: #f4f4f5; }
+        .caja-cliente .etiqueta { color: #1c1917; font-weight: 700; }
+        .items th, .items td { border: 1px solid {{ $color }}; }
+        @if (! $conColor)
+        .items th { background: #f4f4f5; color: #1c1917; }
+        @endif
+        .letras { border: 1.5px solid {{ $color }}; border-radius: 10px; }
+        .totales td { border: 1px solid {{ $color }}; padding: 4px 8px; }
+        .totales .etiqueta { color: #1c1917; }
+        .totales .fila-total td { border-top: 1px solid {{ $color }}; padding-top: 5px; background: {{ $conColor ? $color : '#f4f4f5' }}; color: {{ $conColor ? $sobreColor : '#1c1917' }}; }
+        .detraccion { border: 1.5px solid {{ $color }}; border-radius: 10px; }
+        @endif
+        @if (! empty($previa))
+        /* vista previa en pantalla: los márgenes que en el PDF pone la hoja. wkhtmltopdf reparte el ancho útil de
+           la A4 (182 mm) en 859 px, así que la hoja entera mide 991 px y sus márgenes de 12 y 14 mm, 57 y 66 px */
+        html { background: #fff; }
+        body { padding: 57px 66px; }
+        @endif
     </style>
 </head>
 <body>
@@ -76,19 +123,38 @@
     {{-- Encabezado: datos del emisor + cuadro del documento --}}
     <table class="encabezado">
         <tr>
-            <td>
-                @if ($logo)
+            <td class="celda-emisor">
+                {{-- el logo va arriba del nombre; en "Recuadros", a su izquierda --}}
+                @if ($logo && ! $recuadros)
                     <img src="{{ $logo }}" style="max-height: 100px; max-width: 280px; margin-bottom: 6px;">
                 @endif
-                <div class="empresa-nombre">{{ $empresa->nombre_comercial ?? $empresa->razon_social }}</div>
-                <div class="empresa-datos">
-                    {{ $empresa->razon_social }}<br>
-                    @if ($comprobante->sucursal?->direccion)
-                        {{ $comprobante->sucursal->direccion }}<br>
-                    @endif
-                </div>
+                <table class="emisor">
+                    <tr>
+                        @if ($logo && $recuadros)
+                            <td class="emisor-logo"><img src="{{ $logo }}" style="max-height: 92px; max-width: 170px;"></td>
+                        @endif
+                        <td>
+                            <div class="empresa-nombre">{{ $empresa->nombre_comercial ?? $empresa->razon_social }}</div>
+                            @if ($diseno['lema'])
+                                <div class="empresa-lema">{{ $diseno['lema'] }}</div>
+                            @endif
+                            <div class="empresa-datos">
+                                {{ $empresa->razon_social }}<br>
+                                @if ($comprobante->sucursal?->direccion)
+                                    {{ $comprobante->sucursal->direccion }}<br>
+                                @endif
+                                @if ($diseno['telefono'] || $diseno['correo'])
+                                    {{ collect([$diseno['telefono'] ? 'Tel. ' . $diseno['telefono'] : null, $diseno['correo']])->filter()->implode(' · ') }}<br>
+                                @endif
+                            </div>
+                        </td>
+                    </tr>
+                </table>
             </td>
-            <td style="width: 230px; text-align: right;">
+            @if ($recuadros)
+                <td class="separador"></td>
+            @endif
+            <td class="celda-doc" style="width: 230px; text-align: {{ $recuadros ? 'center' : 'right' }};">
                 <div class="cuadro-doc">
                     <div class="ruc">RUC {{ $empresa->ruc }}</div>
                     <div class="tipo">
@@ -177,6 +243,9 @@
         <table class="items">
             <thead>
                 <tr>
+                    @if ($conCodigo)
+                        <th style="width: 70px;">Código</th>
+                    @endif
                     <th style="width: 55px;">Cant.</th>
                     <th style="width: 50px;">Unidad</th>
                     <th>Descripción</th>
@@ -188,6 +257,9 @@
             <tbody>
                 @foreach ($comprobante->detalles as $detalle)
                     <tr>
+                        @if ($conCodigo)
+                            <td class="centrado" style="word-break: break-all;">{{ $detalle->producto?->codigo_interno }}</td>
+                        @endif
                         <td class="centrado">{{ rtrim(rtrim(number_format($detalle->cantidad, 3), '0'), '.') }}</td>
                         <td class="centrado">{{ trim((string) $detalle->unidad_codigo) ?: 'NIU' }}</td>
                         <td>{{ $detalle->descripcion }}@if ($detalle->textoSeries() !== '')<div style="word-break: break-all;">{{ $detalle->textoSeries() }}</div>@endif</td>
@@ -342,6 +414,11 @@
                 </td>
             </tr>
         </table>
+    @endif
+
+    {{-- texto libre al pie, elegido por la empresa --}}
+    @if ($diseno['pie'])
+        <div class="pie-texto">{!! nl2br(e($diseno['pie'])) !!}</div>
     @endif
 </body>
 </html>

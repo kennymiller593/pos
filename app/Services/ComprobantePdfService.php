@@ -3,7 +3,12 @@
 namespace App\Services;
 
 use App\Models\Comprobante;
+use App\Models\ComprobanteDetalle;
 use App\Models\Empresa;
+use App\Models\MedioPago;
+use App\Models\Pago;
+use App\Models\Producto;
+use App\Models\Sucursal;
 use App\Support\Detracciones;
 use App\Support\Moneda;
 use App\Support\NumeroALetras;
@@ -29,7 +34,7 @@ class ComprobantePdfService
     {
         $comprobante->loadMissing([
             'empresa',
-            'detalles:id,comprobante_id,descripcion,unidad_codigo,cantidad,precio_unitario,descuento,total',
+            'detalles:id,comprobante_id,producto_id,descripcion,unidad_codigo,cantidad,precio_unitario,descuento,total',
             'detalles.series',
             'pagos.medioPago:codigo,nombre',
             'sucursal:id,nombre,direccion',
@@ -38,13 +43,76 @@ class ComprobantePdfService
             'cuentaPorCobrar.cobros.medioPago:codigo,nombre',
         ]);
 
-        $empresa = $comprobante->empresa;
-        $numero = "{$comprobante->serie}-".str_pad($comprobante->correlativo, 6, '0', STR_PAD_LEFT);
+        $diseno = $comprobante->empresa->disenoPdf();
+        // la columna "Código" es opcional: el código del producto solo se consulta si la empresa la pidió
+        if ($diseno['mostrar_codigo']) {
+            $comprobante->detalles->loadMissing('producto:id,codigo_interno');
+        }
 
-        return SnappyPdf::loadView('pdf.comprobante-a4', [
+        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', $this->datos($comprobante, $diseno)), $hoja);
+    }
+
+    /**
+     * Comprobante de ejemplo con el diseño que se está eligiendo en Empresa → Comprobante PDF, antes de
+     * guardarlo: una factura inventada con los datos y el logo de la empresa. No toca la base de datos.
+     * Devuelve los datos de la plantilla; "previa" hace que el HTML lleve los márgenes de la hoja.
+     */
+    public function datosEjemplo(Empresa $empresa, array $diseno, ?Sucursal $sucursal = null): array
+    {
+        $linea = function (string $codigo, string $descripcion, float $cantidad, float $precio, string $unidad = 'NIU') {
+            $detalle = (new ComprobanteDetalle)->forceFill([
+                'descripcion' => $descripcion, 'unidad_codigo' => $unidad, 'cantidad' => $cantidad,
+                'precio_unitario' => $precio, 'descuento' => 0, 'total' => round($cantidad * $precio, 2),
+            ]);
+            $detalle->setRelation('series', collect());
+            $detalle->setRelation('producto', (new Producto)->forceFill(['codigo_interno' => $codigo]));
+
+            return $detalle;
+        };
+        $detalles = collect([
+            $linea('P0001', 'Producto de ejemplo, presentación grande', 1, 210.00),
+            $linea('P0002', 'Producto de ejemplo, presentación chica', 2, 45.00),
+            $linea('P0003', 'Servicio de ejemplo', 1, 20.00, 'ZZ'),
+        ]);
+        $total = (float) $detalles->sum('total');
+        $gravado = round($total / 1.18, 2);
+
+        $comprobante = (new Comprobante)->forceFill([
+            'tipo_comprobante_codigo' => '01', 'serie' => 'F001', 'correlativo' => 123,
+            'fecha_emision' => now()->toDateString(), 'hora_emision' => now()->format('H:i:s'), 'moneda' => 'PEN',
+            'cliente_tipo_doc' => '6', 'cliente_numero_doc' => '20123456789', 'cliente_nombre' => 'CLIENTE DE EJEMPLO S.A.C.',
+            'cliente_direccion' => 'Av. Principal 123, Lima',
+            'total_gravado' => $gravado, 'total_exonerado' => 0, 'total_inafecto' => 0, 'total_descuentos' => 0,
+            'total_igv' => round($total - $gravado, 2), 'total' => $total, 'es_credito' => false, 'estado' => 'emitido',
+        ]);
+        $pago = (new Pago)->forceFill(['medio_pago_codigo' => 'EFE', 'monto' => $total]);
+        $pago->setRelation('medioPago', (new MedioPago)->forceFill(['codigo' => 'EFE', 'nombre' => 'Efectivo']));
+        $comprobante->setRelation('empresa', $empresa);
+        $comprobante->setRelation('detalles', $detalles);
+        $comprobante->setRelation('pagos', collect([$pago]));
+        $comprobante->setRelation('sucursal', $sucursal);
+        $comprobante->setRelation('comprobanteRef', null);
+        $comprobante->setRelation('sunat', null);
+        $comprobante->setRelation('cuentaPorCobrar', null);
+
+        return $this->datos($comprobante, $diseno) + ['previa' => true];
+    }
+
+    /** El ejemplo de datosEjemplo() ya como PDF, para verlo tal como saldrá impreso. */
+    public function ejemplo(Empresa $empresa, array $diseno, ?Sucursal $sucursal = null): PdfWrapper
+    {
+        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', ['previa' => false] + $this->datosEjemplo($empresa, $diseno, $sucursal)), 'A4');
+    }
+
+    /** Datos de la plantilla A4 para un comprobante con sus relaciones ya cargadas. */
+    private function datos(Comprobante $comprobante, array $diseno): array
+    {
+        $empresa = $comprobante->empresa;
+
+        return [
             'comprobante' => $comprobante,
             'empresa' => $empresa,
-            'numero' => $numero,
+            'numero' => "{$comprobante->serie}-".str_pad((string) $comprobante->correlativo, 6, '0', STR_PAD_LEFT),
             'logo' => $empresa->logoParaPdf(),
             'qr' => $this->qr($comprobante, $empresa),
             'hash' => $comprobante->hash_cpe,
@@ -59,7 +127,15 @@ class ComprobantePdfService
             'detraccion' => $this->detraccion($comprobante),
             // factura con retención del IGV: datos del bloque "Información de la retención" y el neto a pagar; null si no lleva
             'retencion' => $this->retencion($comprobante),
-        ])
+            // diseño elegido por la empresa (plantilla, color, frase, teléfono, correo, código, pie)
+            'diseno' => $diseno,
+        ];
+    }
+
+    /** Tamaño de hoja y márgenes: A4, o A5 con la misma plantilla reducida. */
+    private function enHoja(PdfWrapper $pdf, string $hoja): PdfWrapper
+    {
+        return $pdf
             ->setOption('page-size', $hoja === 'A5' ? 'A5' : 'A4')
             // en A5 la plantilla A4 entra reducida al 70 %
             ->setOption('zoom', $hoja === 'A5' ? 0.7 : 1)

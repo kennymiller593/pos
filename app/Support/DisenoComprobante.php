@@ -1,0 +1,104 @@
+<?php
+
+namespace App\Support;
+
+/**
+ * Diseño del PDF de comprobantes que elige cada empresa (Empresa → Comprobante PDF) y se guarda en
+ * empresas.pdf_config. Sin nada guardado sale el diseño de siempre.
+ */
+class DisenoComprobante
+{
+    /** clasica = el diseño de siempre; recuadros = encabezado, cliente y tabla en recuadros con borde. */
+    public const PLANTILLAS = ['clasica', 'recuadros'];
+
+    /** Color de los bordes y títulos cuando la empresa no elige uno. */
+    public const COLOR_BASE = '#1c1917';
+
+    public const PREDETERMINADO = [
+        'plantilla' => 'clasica',
+        'color' => null,
+        'lema' => null,
+        'telefono' => null,
+        'correo' => null,
+        'mostrar_codigo' => false,
+        'pie' => null,
+    ];
+
+    /**
+     * La configuración completa a partir de lo guardado o lo enviado: lo que falta o no vale toma su valor
+     * predeterminado, así que siempre se puede usar tal cual en la plantilla.
+     *
+     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string}
+     */
+    public static function normalizar(mixed $config): array
+    {
+        $config = is_array($config) ? $config : [];
+        $texto = function (string $campo, int $maximo) use ($config): ?string {
+            $valor = $config[$campo] ?? null;
+            $valor = is_scalar($valor) ? trim((string) $valor) : '';
+
+            return $valor === '' ? null : mb_substr($valor, 0, $maximo);
+        };
+
+        $plantilla = $config['plantilla'] ?? null;
+        $color = $config['color'] ?? null;
+
+        return [
+            'plantilla' => in_array($plantilla, self::PLANTILLAS, true) ? $plantilla : 'clasica',
+            'color' => is_string($color) && preg_match('/^#[0-9a-fA-F]{6}$/', $color) ? strtolower($color) : null,
+            'lema' => $texto('lema', 160),
+            'telefono' => $texto('telefono', 60),
+            'correo' => $texto('correo', 120),
+            'mostrar_codigo' => filter_var($config['mostrar_codigo'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            'pie' => $texto('pie', 500),
+        ];
+    }
+
+    /** Lo que se guarda en la empresa: null cuando todo quedó en su valor predeterminado. */
+    public static function paraGuardar(mixed $config): ?array
+    {
+        $normal = self::normalizar($config);
+
+        return $normal === self::PREDETERMINADO ? null : $normal;
+    }
+
+    /** Reglas de validación de los campos, con el prefijo del formulario ("pdf_config."). */
+    public static function reglas(string $prefijo = 'pdf_config.'): array
+    {
+        return [
+            $prefijo.'plantilla' => ['nullable', 'in:'.implode(',', self::PLANTILLAS)],
+            $prefijo.'color' => ['nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
+            $prefijo.'lema' => ['nullable', 'string', 'max:160'],
+            $prefijo.'telefono' => ['nullable', 'string', 'max:60'],
+            $prefijo.'correo' => ['nullable', 'email', 'max:120'],
+            $prefijo.'mostrar_codigo' => ['nullable', 'boolean'],
+            $prefijo.'pie' => ['nullable', 'string', 'max:500'],
+        ];
+    }
+
+    public static function mensajes(string $prefijo = 'pdf_config.'): array
+    {
+        return [
+            $prefijo.'color.regex' => 'El color del comprobante no es válido.',
+            $prefijo.'lema.max' => 'La frase bajo el nombre no debe pasar de 160 caracteres.',
+            $prefijo.'telefono.max' => 'El teléfono no debe pasar de 60 caracteres.',
+            $prefijo.'correo.email' => 'Escribe un correo válido para el comprobante.',
+            $prefijo.'correo.max' => 'El correo no debe pasar de 120 caracteres.',
+            $prefijo.'pie.max' => 'El texto al pie del comprobante no debe pasar de 500 caracteres.',
+        ];
+    }
+
+    /** Color del texto que se lee bien sobre ese fondo: blanco u oscuro (contraste WCAG). */
+    public static function textoSobre(string $hex): string
+    {
+        $canal = function (int $desde) use ($hex): float {
+            $c = hexdec(substr($hex, $desde, 2)) / 255;
+
+            return $c <= 0.03928 ? $c / 12.92 : (($c + 0.055) / 1.055) ** 2.4;
+        };
+        $luminancia = 0.2126 * $canal(1) + 0.7152 * $canal(3) + 0.0722 * $canal(5);
+
+        // el que dé más contraste: blanco (1.05 / (L + 0.05)) u oscuro ((L + 0.05) / 0.05 aprox.)
+        return (1.05 / ($luminancia + 0.05)) >= (($luminancia + 0.05) / 0.06) ? '#ffffff' : self::COLOR_BASE;
+    }
+}

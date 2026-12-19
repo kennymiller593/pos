@@ -284,6 +284,8 @@ Route::middleware('auth')->group(function () {
         Route::get('/empresa', [EmpresaController::class, 'edit'])->name('empresa.edit');
         Route::put('/empresa', [EmpresaController::class, 'update'])->name('empresa.update');
         Route::post('/empresa/logo', [EmpresaController::class, 'logo'])->middleware('throttle:10,1')->name('empresa.logo');
+        // comprobante de ejemplo con el diseño que se está eligiendo (HTML para la pantalla, PDF con ?pdf=1)
+        Route::get('/empresa/comprobante-previa', [EmpresaController::class, 'previaComprobante'])->middleware('throttle:120,1')->name('empresa.comprobante-previa');
         // facturación electrónica: credenciales SUNAT y el interruptor, en su propia pantalla
         Route::get('/empresa/facturacion-electronica', [EmpresaController::class, 'facturacion'])->name('empresa.facturacion.edit');
         Route::put('/empresa/facturacion-electronica', [EmpresaController::class, 'guardarFacturacion'])->name('empresa.facturacion.update');

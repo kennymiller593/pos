@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, FileKey, FlaskConical, ImageIcon, Landmark, Palette, Plug, QrCode, ScanBarcode, Shirt, SlidersHorizontal, Store, Trash2, Upload } from '@lucide/vue'
+import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, ExternalLink, FileKey, FileText, FlaskConical, ImageIcon, Landmark, Palette, Plug, QrCode, ScanBarcode, Shirt, SlidersHorizontal, Store, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { COLORES_MENU, ZONAS_MENU, previaColorMenu, previaZonaMenu } from '@/composables/colorMenu'
@@ -24,6 +24,16 @@ const form = useForm({
     // color del menú izquierdo y la barra superior: null = el diseño de siempre
     color_menu: props.empresa.color_menu ?? null,
     color_menu_zona: props.empresa.color_menu_zona ?? 'ambos',
+    // diseño del PDF de boletas y facturas (pestaña "Comprobante PDF")
+    pdf_config: {
+        plantilla: props.empresa.pdf_config?.plantilla ?? 'clasica',
+        color: props.empresa.pdf_config?.color ?? null,
+        lema: props.empresa.pdf_config?.lema ?? '',
+        telefono: props.empresa.pdf_config?.telefono ?? '',
+        correo: props.empresa.pdf_config?.correo ?? '',
+        mostrar_codigo: !!props.empresa.pdf_config?.mostrar_codigo,
+        pie: props.empresa.pdf_config?.pie ?? '',
+    },
     mezclas_activo: !!props.empresa.mezclas_activo,
     variantes_activo: !!props.empresa.variantes_activo,
     series_activo: !!props.empresa.series_activo,
@@ -44,11 +54,12 @@ const form = useForm({
 
 const inputLogo = ref(null)
 
-// la pantalla va en pestañas; un solo "Guardar cambios" guarda las tres
+// la pantalla va en pestañas; un solo "Guardar cambios" guarda todas
 const PESTANAS = [
     { id: 'datos', nombre: 'Datos de la empresa', icono: Building2 },
     { id: 'opciones', nombre: 'Módulos y opciones', icono: SlidersHorizontal },
     { id: 'apariencia', nombre: 'Colores', icono: Palette },
+    { id: 'pdf', nombre: 'Comprobante PDF', icono: FileText },
 ]
 const pestana = ref('datos')
 // si al guardar hay un error en otra pestaña, se abre esa para que se vea
@@ -56,13 +67,12 @@ const CAMPOS_PESTANA = {
     opciones: ['detraccion_cuenta_bn', 'detraccion_activo', 'orden_firma', 'orden_firma_nombre', 'orden_firma_cargo', 'ordenes_compra_activo'],
     apariencia: ['color_menu', 'color_menu_zona'],
 }
+const pestanaDe = (campo) =>
+    campo.startsWith('pdf_config') ? 'pdf' : (Object.keys(CAMPOS_PESTANA).find((id) => CAMPOS_PESTANA[id].includes(campo)) ?? 'datos')
 function abrirPestanaConError(errores) {
-    const campos = Object.keys(errores)
-    if (!campos.length) return
-    const enPestana = (id) => campos.some((c) => (CAMPOS_PESTANA[id] ?? []).includes(c))
-    const enDatos = campos.some((c) => !Object.values(CAMPOS_PESTANA).flat().includes(c))
-    if (pestana.value === 'datos' ? enDatos : enPestana(pestana.value)) return
-    pestana.value = enDatos ? 'datos' : enPestana('opciones') ? 'opciones' : 'apariencia'
+    const conError = Object.keys(errores).map(pestanaDe)
+    if (!conError.length || conError.includes(pestana.value)) return
+    pestana.value = PESTANAS.map((t) => t.id).find((id) => conError.includes(id))
 }
 
 // el color elegido se ve en vivo en el menú; si se sale sin guardar, vuelve el guardado
@@ -73,6 +83,59 @@ onBeforeUnmount(() => {
     previaZonaMenu.value = undefined
 })
 const colorPropio = computed(() => !!form.color_menu && !COLORES_MENU.some((c) => c.valor.toLowerCase() === form.color_menu.toLowerCase()))
+
+// ---- pestaña "Comprobante PDF": diseño de boletas y facturas, con un ejemplo que cambia mientras se elige ----
+const PLANTILLAS_PDF = [
+    { valor: 'clasica', nombre: 'Clásico', ayuda: 'Limpio, con el logo arriba.' },
+    { valor: 'recuadros', nombre: 'Recuadros', ayuda: 'Todo en recuadros con borde.' },
+]
+const colorPdfPropio = computed(() => !!form.pdf_config.color && !COLORES_MENU.some((c) => c.valor.toLowerCase() === form.pdf_config.color.toLowerCase()))
+const consultaPrevia = () => {
+    const consulta = new URLSearchParams()
+    for (const [campo, valor] of Object.entries(form.pdf_config)) {
+        if (typeof valor === 'boolean') valor && consulta.set(campo, '1')
+        else if (valor !== null && String(valor).trim() !== '') consulta.set(campo, String(valor).trim())
+    }
+    return consulta.toString()
+}
+// la hoja A4 del PDF mide 991 px de ancho (así reparte wkhtmltopdf); el ejemplo se dibuja a ese ancho y se
+// encoge hasta entrar en la pantalla, así se ve igual que el PDF en la PC y en el celular
+const ANCHO_HOJA = 991
+const ALTO_HOJA = 840
+const urlPrevia = ref('')
+const cajaPrevia = ref(null)
+const escalaPrevia = ref(0)
+const cargandoPrevia = ref(false)
+let esperaPrevia = null
+let observadorPrevia = null
+let cuadroPrevia = null
+function refrescarPrevia() {
+    const url = `/empresa/comprobante-previa?${consultaPrevia()}`
+    if (url === urlPrevia.value) return
+    cargandoPrevia.value = true
+    urlPrevia.value = url
+}
+// el ejemplo se pide recién al abrir la pestaña, y al escribir espera a que se termine la palabra
+watch(pestana, (id) => id === 'pdf' && refrescarPrevia())
+// mientras se guarda no se pide el ejemplo: una petición en medio se llevaría el aviso de "guardado" o los errores
+watch(() => form.pdf_config, () => {
+    clearTimeout(esperaPrevia)
+    esperaPrevia = setTimeout(() => !form.processing && refrescarPrevia(), 450)
+}, { deep: true })
+onMounted(() => {
+    // la escala se aplica en el siguiente cuadro: cambiarla dentro del aviso de tamaño hace que el navegador se queje
+    observadorPrevia = new ResizeObserver(([caja]) => {
+        const ancho = caja.contentRect.width
+        cancelAnimationFrame(cuadroPrevia)
+        cuadroPrevia = requestAnimationFrame(() => (escalaPrevia.value = ancho / ANCHO_HOJA))
+    })
+    if (cajaPrevia.value) observadorPrevia.observe(cajaPrevia.value)
+})
+onBeforeUnmount(() => {
+    clearTimeout(esperaPrevia)
+    cancelAnimationFrame(cuadroPrevia)
+    observadorPrevia?.disconnect()
+})
 const inputFirma = ref(null)
 
 function seleccionarFirma(evento) {
@@ -115,15 +178,25 @@ const vistaPrevia = computed(() => {
 })
 
 function enviar() {
+    clearTimeout(esperaPrevia)
     form.transform((data) => ({
         ...data,
         nombre_comercial: data.nombre_comercial || null,
         cuentas_bancarias: data.cuentas_bancarias.trim() || null,
         pie_cotizacion: data.pie_cotizacion.trim() || null,
         detraccion_cuenta_bn: (data.detraccion_cuenta_bn ?? '').trim() || null,
+        pdf_config: {
+            ...data.pdf_config,
+            lema: data.pdf_config.lema.trim() || null,
+            telefono: data.pdf_config.telefono.trim() || null,
+            correo: data.pdf_config.correo.trim() || null,
+            pie: data.pdf_config.pie.trim() || null,
+        },
     })).post('/empresa', {
         preserveScroll: true,
         onError: abrirPestanaConError,
+        // el ejemplo que quedó sin pedir mientras se guardaba
+        onFinish: () => pestana.value === 'pdf' && refrescarPrevia(),
         onSuccess: () => {
             form.reset('logo', 'logo_eliminar', 'orden_firma', 'orden_firma_eliminar')
             if (inputLogo.value) inputLogo.value.value = ''
@@ -599,6 +672,183 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             </p>
                             <p v-if="form.errors.color_menu || form.errors.color_menu_zona" :class="claseError">{{ form.errors.color_menu || form.errors.color_menu_zona }}</p>
                         </div>
+                </div>
+
+                <!-- pestaña 4: diseño del PDF de boletas y facturas, con su ejemplo al lado -->
+                <div v-show="pestana === 'pdf'" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]" data-panel="pdf">
+                    <div class="min-w-0 space-y-5">
+                        <p class="text-sm text-neutral-500 dark:text-neutral-400">
+                            Así salen tus boletas, facturas, notas de venta y notas de crédito en hoja A4 y A5. El ticket no cambia.
+                        </p>
+
+                        <div data-pdf-plantilla>
+                            <span :class="claseLabel">Diseño</span>
+                            <div class="grid grid-cols-2 gap-3">
+                                <button
+                                    v-for="p in PLANTILLAS_PDF" :key="p.valor" type="button"
+                                    class="rounded-xl border p-3 text-left transition-colors"
+                                    :class="form.pdf_config.plantilla === p.valor
+                                        ? 'border-emerald-600 bg-emerald-50/50 ring-1 ring-emerald-600 dark:border-emerald-500 dark:bg-emerald-950/20 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :aria-pressed="form.pdf_config.plantilla === p.valor" :data-plantilla="p.valor"
+                                    @click="form.pdf_config.plantilla = p.valor"
+                                >
+                                    <!-- miniatura del diseño -->
+                                    <span class="mb-2.5 block rounded-lg bg-white p-2 ring-1 ring-stone-200 dark:ring-neutral-700" aria-hidden="true">
+                                        <span v-if="p.valor === 'clasica'" class="block space-y-1.5">
+                                            <span class="flex items-start justify-between gap-2">
+                                                <span class="block space-y-1">
+                                                    <span class="block size-3 rounded-full bg-stone-300" />
+                                                    <span class="block h-1 w-12 rounded-full bg-stone-400" />
+                                                    <span class="block h-1 w-9 rounded-full bg-stone-200" />
+                                                </span>
+                                                <span class="block w-11 space-y-0.5 rounded-sm border border-stone-500 p-0.5">
+                                                    <span class="block h-0.5 rounded-full bg-stone-300" />
+                                                    <span class="block h-1.5 rounded-[2px] bg-stone-600" />
+                                                    <span class="block h-0.5 rounded-full bg-stone-300" />
+                                                </span>
+                                            </span>
+                                            <span class="block h-3 rounded-sm border border-stone-200" />
+                                            <span class="block h-1.5 rounded-[2px] bg-stone-200" />
+                                            <span class="block h-1 rounded-full bg-stone-100" />
+                                            <span class="block h-1 rounded-full bg-stone-100" />
+                                        </span>
+                                        <span v-else class="block space-y-1.5">
+                                            <span class="flex items-stretch gap-1">
+                                                <span class="flex flex-1 items-center gap-1 rounded-[4px] border border-stone-500 p-1">
+                                                    <span class="block size-3 shrink-0 rounded-full bg-stone-300" />
+                                                    <span class="block flex-1 space-y-1">
+                                                        <span class="block h-1 rounded-full bg-stone-400" />
+                                                        <span class="block h-1 w-2/3 rounded-full bg-stone-200" />
+                                                    </span>
+                                                </span>
+                                                <span class="block w-10 space-y-1 rounded-[4px] border border-stone-500 p-1">
+                                                    <span class="block h-1 rounded-full bg-stone-400" />
+                                                    <span class="block h-1 rounded-full bg-stone-400" />
+                                                </span>
+                                            </span>
+                                            <span class="block h-3 rounded-[4px] border border-stone-500 bg-stone-100" />
+                                            <span class="block h-1.5 border border-stone-500 bg-stone-100" />
+                                            <span class="block h-1.5 border border-t-0 border-stone-500" />
+                                        </span>
+                                    </span>
+                                    <span class="block text-sm font-semibold">{{ p.nombre }}</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">{{ p.ayuda }}</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div data-pdf-color>
+                            <span :class="claseLabel">Color <span class="font-normal text-neutral-400">(opcional)</span></span>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    class="inline-flex h-9 items-center rounded-xl border px-3 text-sm font-medium transition-colors"
+                                    :class="!form.pdf_config.color
+                                        ? 'border-emerald-600 text-emerald-700 ring-1 ring-emerald-600 dark:border-emerald-500 dark:text-emerald-400 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :aria-pressed="!form.pdf_config.color" data-pdf-color-original
+                                    @click="form.pdf_config.color = null"
+                                >
+                                    Negro
+                                </button>
+                                <button
+                                    v-for="c in COLORES_MENU.filter((c) => c.nombre !== 'Negro')" :key="c.valor" type="button"
+                                    class="size-9 rounded-xl border border-black/10 transition-transform hover:scale-110 dark:border-white/15"
+                                    :class="form.pdf_config.color?.toLowerCase() === c.valor.toLowerCase() ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-white dark:ring-offset-neutral-900' : ''"
+                                    :style="{ backgroundColor: c.valor }"
+                                    :title="c.nombre" :aria-label="`Color ${c.nombre}`" :aria-pressed="form.pdf_config.color?.toLowerCase() === c.valor.toLowerCase()"
+                                    :data-pdf-color-valor="c.valor"
+                                    @click="form.pdf_config.color = c.valor"
+                                />
+                                <label
+                                    class="relative inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors"
+                                    :class="colorPdfPropio
+                                        ? 'border-emerald-600 ring-1 ring-emerald-600 dark:border-emerald-500 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    title="Elegir otro color"
+                                >
+                                    <span class="size-4 rounded-full border border-black/10 dark:border-white/20" :style="{ background: colorPdfPropio ? form.pdf_config.color : 'conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #6366f1, #ec4899, #ef4444)' }" />
+                                    Otro
+                                    <input type="color" class="absolute inset-0 size-full cursor-pointer opacity-0" :value="form.pdf_config.color ?? '#0B3D91'" aria-label="Elegir otro color" @input="form.pdf_config.color = $event.target.value" />
+                                </label>
+                            </div>
+                            <p v-if="form.errors['pdf_config.color']" :class="claseError">{{ form.errors['pdf_config.color'] }}</p>
+                            <p v-else class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">Pinta el recuadro del número, los títulos de la tabla y el total.</p>
+                        </div>
+
+                        <div>
+                            <label :class="claseLabel" for="pdf_lema">Frase bajo el nombre <span class="font-normal text-neutral-400">(opcional)</span></label>
+                            <input id="pdf_lema" v-model="form.pdf_config.lema" type="text" maxlength="160" :class="claseInput" placeholder="Ej.: Venta de aceites, filtros y lubricantes" data-pdf-lema />
+                            <p v-if="form.errors['pdf_config.lema']" :class="claseError">{{ form.errors['pdf_config.lema'] }}</p>
+                        </div>
+
+                        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                            <div>
+                                <label :class="claseLabel" for="pdf_telefono">Teléfono <span class="font-normal text-neutral-400">(opcional)</span></label>
+                                <input id="pdf_telefono" v-model="form.pdf_config.telefono" type="text" inputmode="tel" maxlength="60" :class="claseInput" placeholder="999 605 013" data-pdf-telefono />
+                                <p v-if="form.errors['pdf_config.telefono']" :class="claseError">{{ form.errors['pdf_config.telefono'] }}</p>
+                            </div>
+                            <div>
+                                <label :class="claseLabel" for="pdf_correo">Correo <span class="font-normal text-neutral-400">(opcional)</span></label>
+                                <input id="pdf_correo" v-model="form.pdf_config.correo" type="text" inputmode="email" autocapitalize="off" maxlength="120" :class="claseInput" placeholder="ventas@tunegocio.pe" data-pdf-correo />
+                                <p v-if="form.errors['pdf_config.correo']" :class="claseError">{{ form.errors['pdf_config.correo'] }}</p>
+                            </div>
+                        </div>
+
+                        <label class="flex cursor-pointer items-center gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                            <span class="min-w-0 flex-1">
+                                <span class="block text-sm font-semibold">Mostrar el código del producto</span>
+                                <span class="block text-xs text-neutral-500 dark:text-neutral-400">Agrega la columna "Código" a la tabla.</span>
+                            </span>
+                            <input v-model="form.pdf_config.mostrar_codigo" type="checkbox" class="peer sr-only" data-pdf-codigo />
+                            <span :class="claseInterruptor" />
+                        </label>
+
+                        <div>
+                            <label :class="claseLabel" for="pdf_pie">Texto al pie <span class="font-normal text-neutral-400">(opcional)</span></label>
+                            <textarea
+                                id="pdf_pie" v-model="form.pdf_config.pie" rows="3" maxlength="500"
+                                class="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:placeholder-neutral-500"
+                                placeholder="Ej.: Gracias por su preferencia." data-pdf-pie
+                            />
+                            <p v-if="form.errors['pdf_config.pie']" :class="claseError">{{ form.errors['pdf_config.pie'] }}</p>
+                            <p v-else class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">Sale centrado al final del comprobante: agradecimiento, garantía, horario…</p>
+                        </div>
+                    </div>
+
+                    <!-- ejemplo: una factura inventada con el diseño elegido; cambia sola, sin guardar -->
+                    <div class="min-w-0 lg:sticky lg:top-4" data-pdf-previa>
+                        <div class="mb-2 flex items-center justify-between gap-3">
+                            <span class="text-sm font-medium">
+                                Vista previa
+                                <span v-if="cargandoPrevia" class="ml-1 text-xs font-normal text-neutral-400">actualizando…</span>
+                            </span>
+                            <a
+                                :href="`/empresa/comprobante-previa?${consultaPrevia()}&pdf=1`" target="_blank" rel="noopener"
+                                class="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 px-3 py-1.5 text-sm font-medium hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                                data-pdf-abrir
+                            >
+                                <ExternalLink class="size-4" />
+                                Abrir en PDF
+                            </a>
+                        </div>
+                        <div
+                            ref="cajaPrevia"
+                            class="overflow-hidden rounded-xl border border-stone-200 bg-white shadow-sm dark:border-neutral-700"
+                            :style="{ height: `${Math.round(ALTO_HOJA * escalaPrevia)}px` }"
+                        >
+                            <iframe
+                                v-if="urlPrevia" :src="urlPrevia" title="Ejemplo del comprobante" tabindex="-1"
+                                class="pointer-events-none origin-top-left border-0 bg-white"
+                                :style="{ width: `${ANCHO_HOJA}px`, height: `${ALTO_HOJA}px`, transform: `scale(${escalaPrevia})` }"
+                                @load="cargandoPrevia = false"
+                            />
+                        </div>
+                        <p class="mt-2 text-xs text-neutral-400 dark:text-neutral-500">
+                            Es un ejemplo con datos inventados. El logo, el nombre y la razón social salen de "Datos de la empresa"; la dirección, de tu sucursal. Los cambios quedan al guardar.
+                        </p>
+                    </div>
                 </div>
 
                 <div class="mt-6 flex justify-end border-t border-stone-200 pt-5 dark:border-neutral-800">

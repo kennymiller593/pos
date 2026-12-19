@@ -7,14 +7,20 @@ use App\Models\Auditoria;
 use App\Models\Empresa;
 use App\Models\Rubro;
 use App\Models\SerieCorrelativo;
+use App\Models\Sucursal;
+use App\Services\ComprobantePdfService;
 use App\Support\CertificadoDigital;
+use App\Support\DisenoComprobante;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 class EmpresaController extends Controller
 {
@@ -38,6 +44,8 @@ class EmpresaController extends Controller
                 'color_menu' => $empresa->color_menu,
                 // dónde se aplica: ambos | lateral | superior
                 'color_menu_zona' => $empresa->color_menu_zona ?: 'ambos',
+                // diseño del PDF de comprobantes: plantilla, color, frase, teléfono, correo, código y pie
+                'pdf_config' => $empresa->disenoPdf(),
                 'mezclas_activo' => (bool) $empresa->mezclas_activo,
                 'variantes_activo' => (bool) $empresa->variantes_activo,
                 'series_activo' => (bool) $empresa->series_activo,
@@ -165,6 +173,8 @@ class EmpresaController extends Controller
             'pie_cotizacion' => ['nullable', 'string', 'max:1000'],
             'color_menu' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
             'color_menu_zona' => ['sometimes', 'required', 'in:ambos,lateral,superior'],
+            'pdf_config' => ['sometimes', 'nullable', 'array'],
+            ...DisenoComprobante::reglas(),
             'mezclas_activo' => ['nullable', 'boolean'],
             'variantes_activo' => ['nullable', 'boolean'],
             'series_activo' => ['nullable', 'boolean'],
@@ -191,6 +201,7 @@ class EmpresaController extends Controller
             'detraccion_cuenta_bn.regex' => 'La cuenta de detracciones lleva solo números y guiones (de 8 a 20 caracteres).',
             'detraccion_cuenta_bn.string' => 'La cuenta de detracciones lleva solo números y guiones (de 8 a 20 caracteres).',
             'color_menu.regex' => 'El color del menú no es válido.',
+            ...DisenoComprobante::mensajes(),
             'pie_cotizacion.max' => 'El texto al pie de la cotización no debe pasar de 1000 caracteres.',
             'razon_social.required' => 'Ingresa la razón social.',
             'rubro_codigo.required' => 'Elige el rubro.',
@@ -290,9 +301,41 @@ class EmpresaController extends Controller
         }
         unset($datos['orden_firma'], $datos['orden_firma_eliminar']);
 
+        // diseño del PDF: solo cambia si el formulario lo envía; todo en su valor predeterminado se guarda como NULL
+        if ($request->has('pdf_config')) {
+            $datos['pdf_config'] = DisenoComprobante::paraGuardar($request->input('pdf_config'));
+        } else {
+            unset($datos['pdf_config']);
+        }
+
         $empresa->update($datos);
 
         return back()->with('success', 'Datos de la empresa actualizados.');
+    }
+
+    /**
+     * Comprobante de ejemplo con el diseño que se está eligiendo en la pestaña "Comprobante PDF", antes de
+     * guardarlo: en HTML para la vista previa de la pantalla, o en PDF con ?pdf=1. No guarda nada.
+     */
+    public function previaComprobante(Request $request, ComprobantePdfService $pdf): HttpResponse
+    {
+        $this->autorizarAdmin($request);
+
+        $validador = Validator::make($request->query(), DisenoComprobante::reglas(''));
+        // la vista previa se pide mientras se escribe: un campo a medias (un correo incompleto) no la rompe, se omite
+        $diseno = DisenoComprobante::normalizar(Arr::except($request->query(), $validador->errors()->keys()));
+
+        $usuario = $request->user();
+        $empresa = $usuario->empresa;
+        $sucursal = Sucursal::where('empresa_id', $empresa->id)->where('activo', true)
+            ->orderByRaw('id = ? desc', [$usuario->sucursal_id])->first(['id', 'nombre', 'direccion']);
+
+        if ($request->boolean('pdf')) {
+            return $pdf->ejemplo($empresa, $diseno, $sucursal)->inline('comprobante-ejemplo.pdf');
+        }
+
+        return response()->view('pdf.comprobante-a4', $pdf->datosEjemplo($empresa, $diseno, $sucursal))
+            ->header('Cache-Control', 'no-store');
     }
 
     /** Cambia solo el logo, desde la cámara que está sobre el logo en el menú lateral. */

@@ -40,6 +40,8 @@ class Empresa extends Model
         'pie_cotizacion',
         'color_menu',
         'color_menu_zona',
+        // diseño del PDF de comprobantes (plantilla, color, frase, teléfono, correo, código, pie)
+        'pdf_config',
         'cobros_qr',
         'puntos_activo',
         'puntos_soles_por_punto',
@@ -122,6 +124,7 @@ class Empresa extends Model
             'tienda_habilitada' => 'boolean',
             'tienda_dominio_habilitado' => 'boolean',
             'tienda_config' => 'array',
+            'pdf_config' => 'array',
             'cobros_qr' => 'array',
             'tienda_dominio_activado_en' => 'datetime',
             'clave_sol' => 'encrypted',
@@ -131,6 +134,16 @@ class Empresa extends Model
             'certificado_digital' => 'encrypted',
             'certificado_vence_en' => 'date',
         ];
+    }
+
+    /**
+     * Diseño del PDF de comprobantes de la empresa, completo (lo no elegido toma su valor predeterminado).
+     *
+     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string}
+     */
+    public function disenoPdf(): array
+    {
+        return \App\Support\DisenoComprobante::normalizar($this->pdf_config);
     }
 
     /**
