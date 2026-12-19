@@ -86,17 +86,20 @@
         .cuadro-doc .ruc { font-size: 14px; }
         .cuadro-doc .tipo { margin: 9px 0; padding: 0; background: transparent; color: #1c1917; font-size: 14px; }
         .cuadro-doc .numero { font-size: 15px; letter-spacing: 0.5px; color: {{ $conColor && $sobreColor === '#ffffff' ? $color : '#1c1917' }}; }
-        .caja-cliente { border: 1.5px solid {{ $color }}; border-radius: 10px; background: #f4f4f5; }
+        /* wkhtmltopdf dibuja a medias el borde de un bloque redondeado con fondo: aquí el "borde" es el fondo
+           del bloque de afuera y el contenido va en uno de adentro, un poco más chico */
+        .caja-cliente, .letras, .detraccion { border: 0; padding: 1.5px; background: {{ $color }}; border-radius: 10px; }
+        .caja-interior { border-radius: 8.5px; padding: 8px 10px; background: #fff; }
+        .caja-cliente .caja-interior { background: #f4f4f5; }
+        .letras .caja-interior { padding: 8px 12px; background: #fafaf9; }
         .caja-cliente .etiqueta { color: #1c1917; font-weight: 700; }
         .items th, .items td { border: 1px solid {{ $color }}; }
         @if (! $conColor)
         .items th { background: #f4f4f5; color: #1c1917; }
         @endif
-        .letras { border: 1.5px solid {{ $color }}; border-radius: 10px; }
         .totales td { border: 1px solid {{ $color }}; padding: 4px 8px; }
         .totales .etiqueta { color: #1c1917; }
         .totales .fila-total td { border-top: 1px solid {{ $color }}; padding-top: 5px; background: {{ $conColor ? $color : '#f4f4f5' }}; color: {{ $conColor ? $sobreColor : '#1c1917' }}; }
-        .detraccion { border: 1.5px solid {{ $color }}; border-radius: 10px; }
         @endif
         @if (! empty($previa))
         /* vista previa en pantalla: los márgenes que en el PDF pone la hoja. wkhtmltopdf reparte el ancho útil de
@@ -186,7 +189,7 @@
     @endif
 
     {{-- Cliente y datos de emision --}}
-    <div class="seccion caja-cliente">
+    <div class="seccion caja-cliente"><div class="caja-interior">
         <table>
             <tr>
                 <td class="etiqueta" style="width: 90px;">Señor(es)</td>
@@ -236,7 +239,7 @@
                 </tr>
             @endif
         </table>
-    </div>
+    </div></div>
 
     {{-- Items --}}
     <div class="seccion">
@@ -276,10 +279,10 @@
     <table style="margin-top: 10px;">
         <tr>
             <td style="vertical-align: bottom; padding-right: 16px;">
-                <div class="letras">
+                <div class="letras"><div class="caja-interior">
                     <span class="rotulo">Importe en letras</span>
                     <span class="monto">SON: {{ $letras }}</span>
-                </div>
+                </div></div>
             </td>
             <td style="width: 240px; vertical-align: bottom;">
                 <table class="totales">
@@ -306,7 +309,7 @@
 
     {{-- Detracción (solo facturas sujetas): lo que el cliente deposita en el Banco de la Nación y lo que paga al emisor --}}
     @if (! empty($detraccion))
-        <div class="seccion detraccion">
+        <div class="seccion detraccion"><div class="caja-interior">
             <div class="titulo-detraccion">Información de la detracción</div>
             <table>
                 <tr>
@@ -342,13 +345,13 @@
                     <td colspan="2" class="num">{{ $simbolo }} {{ number_format($detraccion['neto'], 2) }}</td>
                 </tr>
             </table>
-        </div>
+        </div></div>
     @endif
 
     {{-- Retención del IGV (solo facturas a un agente de retención): lo que retiene el cliente y lo que paga al emisor.
          Usa el mismo recuadro que la detracción --}}
     @if (! empty($retencion))
-        <div class="seccion detraccion">
+        <div class="seccion detraccion"><div class="caja-interior">
             <div class="titulo-detraccion">Información de la retención</div>
             <table>
                 <tr>
@@ -377,7 +380,7 @@
                     <td colspan="2" class="num">{{ $simbolo }} {{ number_format($retencion['neto'], 2) }}</td>
                 </tr>
             </table>
-        </div>
+        </div></div>
     @endif
 
     {{-- Pagos --}}
