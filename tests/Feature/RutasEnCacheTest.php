@@ -101,6 +101,10 @@ class RutasEnCacheTest extends TestCase
             ['GET', 'https://pos.inkanet.pro/asistente/consultas', 'asistente.consultas'],
             ['POST', 'https://pos.inkanet.pro/asistente/mensajes', 'asistente.enviar'],
             ['GET', 'https://pos.inkanet.pro/empresa/api', 'empresa.api.edit'],
+            // consulta pública de comprobantes
+            ['GET', 'https://pos.inkanet.pro/consulta', 'consulta.ver'],
+            ['POST', 'https://pos.inkanet.pro/consulta', 'consulta.buscar'],
+            ['GET', 'https://pos.inkanet.pro/consulta/01a28b59-11d1-732c-8fd2-7261bf7c3182/xml', 'consulta.archivo'],
             // la tienda en su dirección gratuita y en su dominio propio
             ['GET', 'https://agro-market.inkanet.pro/', 'tienda.inicio'],
             ['GET', 'https://agro-market.inkanet.pro/catalogo/urea-46', 'tienda.producto'],

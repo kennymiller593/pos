@@ -29,6 +29,7 @@ use App\Http\Controllers\ClienteController;
 use App\Http\Controllers\CobroQrController;
 use App\Http\Controllers\CompraController;
 use App\Http\Controllers\ComprobanteController;
+use App\Http\Controllers\ConsultaComprobanteController;
 use App\Http\Controllers\ConsultaController;
 use App\Http\Controllers\CotizacionController;
 use App\Http\Controllers\CuentaPorCobrarController;
@@ -126,6 +127,15 @@ if (Tienda::dominio()) {
 Route::get('/c/{comprobante}', [ComprobanteController::class, 'publico'])
     ->middleware(['signed', 'throttle:30,1'])
     ->name('comprobantes.publico');
+
+// consulta pública de comprobantes electrónicos: quien recibió una boleta o factura la busca con todos sus datos
+// y descarga el PDF, el XML y el CDR (enlaces firmados de corta duración). Pocas consultas por minuto por IP
+Route::get('/consulta', [ConsultaComprobanteController::class, 'ver'])->name('consulta.ver');
+Route::post('/consulta', [ConsultaComprobanteController::class, 'buscar'])->middleware('throttle:10,1')->name('consulta.buscar');
+Route::get('/consulta/{comprobante}/{archivo}', [ConsultaComprobanteController::class, 'archivo'])
+    ->whereUuid('comprobante')->where('archivo', 'xml|cdr')
+    ->middleware(['signed', 'throttle:30,1'])
+    ->name('consulta.archivo');
 
 // PDF de una cotizacion para el cliente final (enlace firmado que se envia por WhatsApp)
 Route::get('/q/{cotizacion}', [CotizacionController::class, 'publico'])

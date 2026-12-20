@@ -269,7 +269,7 @@
             <div style="font-size: 7.5px; margin-top: 2px;">
                 Representación impresa de la
                 {{ ['01' => 'Factura', '03' => 'Boleta de Venta', '07' => 'Nota de Crédito'][$comprobante->tipo_comprobante_codigo] ?? 'Comprobante' }} Electrónica.
-                <br>Consulte su comprobante en www.sunat.gob.pe
+                <br>Consulte su comprobante en {{ parse_url((string) config('app.url'), PHP_URL_HOST) }}/consulta
             </div>
         </div>
     @endif
