@@ -24,6 +24,9 @@ class DisenoComprobante
 
     public const MARGEN_MAXIMO = 25;
 
+    /** Grosor de los bordes de recuadros y tablas: cuántos píxeles se suman al de siempre. */
+    public const BORDES = ['fino' => 0, 'medio' => 0.5, 'grueso' => 1];
+
     public const PREDETERMINADO = [
         'plantilla' => 'clasica',
         'color' => null,
@@ -38,6 +41,8 @@ class DisenoComprobante
         'margen_lateral' => 14,
         // el nombre del producto, en mayúsculas
         'descripcion_mayusculas' => false,
+        // grosor de los bordes de recuadros y tablas: fino (el de siempre), medio o grueso
+        'borde' => 'fino',
         // los reportes en PDF llevan también el logo, el color y el tamaño de letra
         'reportes' => false,
     ];
@@ -52,7 +57,7 @@ class DisenoComprobante
      * La configuración completa a partir de lo guardado o lo enviado: lo que falta o no vale toma su valor
      * predeterminado, así que siempre se puede usar tal cual en la plantilla.
      *
-     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string, tamano: int, margen_superior: int, margen_lateral: int, descripcion_mayusculas: bool, reportes: bool}
+     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string, tamano: int, margen_superior: int, margen_lateral: int, descripcion_mayusculas: bool, borde: string, reportes: bool}
      */
     public static function normalizar(mixed $config): array
     {
@@ -83,6 +88,7 @@ class DisenoComprobante
             'margen_superior' => $margen('margen_superior', 12),
             'margen_lateral' => $margen('margen_lateral', 14),
             'descripcion_mayusculas' => filter_var($config['descripcion_mayusculas'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            'borde' => is_string($config['borde'] ?? null) && isset(self::BORDES[$config['borde']]) ? $config['borde'] : 'fino',
             'reportes' => filter_var($config['reportes'] ?? false, FILTER_VALIDATE_BOOLEAN),
         ];
     }
@@ -111,6 +117,7 @@ class DisenoComprobante
             $prefijo.'margen_superior' => ['nullable', 'integer', 'between:'.self::MARGEN_MINIMO.','.self::MARGEN_MAXIMO],
             $prefijo.'margen_lateral' => ['nullable', 'integer', 'between:'.self::MARGEN_MINIMO.','.self::MARGEN_MAXIMO],
             $prefijo.'descripcion_mayusculas' => ['nullable', 'boolean'],
+            $prefijo.'borde' => ['nullable', 'in:'.implode(',', array_keys(self::BORDES))],
         ];
     }
 

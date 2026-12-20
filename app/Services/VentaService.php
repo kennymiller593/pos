@@ -19,6 +19,7 @@ use App\Models\ProductoPresentacion;
 use App\Models\SerieCorrelativo;
 use App\Models\TipoAfectacionIgv;
 use App\Models\Usuario;
+use App\Support\DatoExtra;
 use App\Support\DocumentoIdentidad;
 use App\Support\Moneda;
 use App\Support\OrdenCliente;
@@ -163,6 +164,11 @@ class VentaService
             ? OrdenCliente::normalizar($datos['orden_compra_cliente'])
             : null;
 
+        // dato adicional de la venta (opción por empresa, con nombre propio: "Placa"…): se guarda con el nombre que
+        // tiene hoy, para que el comprobante lo conserve aunque la empresa lo cambie después
+        $datoExtraNombre = DatoExtra::nombreDe($usuario->empresa);
+        $datoExtraValor = $datoExtraNombre !== null ? DatoExtra::valor($datos['dato_extra'] ?? null) : null;
+
         $this->puntos->validarCanje($usuario->empresa, $cliente, $puntosCanjeados, (float) $totales['descuentos']);
 
         // "paga ahora, a cuenta": solo lo que queda fiado consume la linea de credito
@@ -239,7 +245,7 @@ class VentaService
         $this->validarSeries($lineas);
         $this->suscripciones->verificarLimite($usuario->empresa, 'comprobantes');
 
-        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual, $detraccion, $detraccionResuelta, $retencion, $retencionResuelta, $ordenCliente) {
+        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual, $detraccion, $detraccionResuelta, $retencion, $retencionResuelta, $ordenCliente, $datoExtraNombre, $datoExtraValor) {
             // dentro de la transaccion se vuelve a validar con bloqueo: dos cajas vendiendo
             // el mismo producto a la vez se serializan aqui y la segunda ve el stock real
             $this->validarStock($lineas, $sucursalId, bloquear: true);
@@ -310,6 +316,8 @@ class VentaService
                 ] : []),
                 // solo si la venta trae el n.º de orden de compra del cliente: sin él la columna ni se escribe
                 ...($ordenCliente !== null ? ['orden_compra_cliente' => $ordenCliente] : []),
+                // solo si la venta trae el dato adicional: sin él las columnas ni se escriben
+                ...($datoExtraValor !== null ? ['dato_extra_nombre' => $datoExtraNombre, 'dato_extra_valor' => $datoExtraValor] : []),
             ]);
 
             if ($esCredito) {

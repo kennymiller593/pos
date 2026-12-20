@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, ExternalLink, FileKey, FileText, FlaskConical, ImageIcon, Landmark, Palette, Plug, QrCode, ScanBarcode, Shirt, SlidersHorizontal, Store, Trash2, Upload } from '@lucide/vue'
+import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, ExternalLink, FileKey, FileText, FlaskConical, ImageIcon, Landmark, Palette, Plug, QrCode, ScanBarcode, Shirt, SlidersHorizontal, Store, Tag, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { COLORES_MENU, ZONAS_MENU, previaColorMenu, previaZonaMenu } from '@/composables/colorMenu'
@@ -37,6 +37,7 @@ const form = useForm({
         margen_superior: props.empresa.pdf_config?.margen_superior ?? 12,
         margen_lateral: props.empresa.pdf_config?.margen_lateral ?? 14,
         descripcion_mayusculas: !!props.empresa.pdf_config?.descripcion_mayusculas,
+        borde: props.empresa.pdf_config?.borde ?? 'fino',
         reportes: !!props.empresa.pdf_config?.reportes,
     },
     mezclas_activo: !!props.empresa.mezclas_activo,
@@ -49,6 +50,9 @@ const form = useForm({
     retencion_activo: !!props.empresa.retencion_activo,
     compras_contable_activo: !!props.empresa.compras_contable_activo,
     orden_cliente_activo: !!props.empresa.orden_cliente_activo,
+    // dato adicional de la venta con nombre propio ("Placa", "Mesa"…)
+    dato_extra_activo: !!props.empresa.dato_extra_activo,
+    dato_extra_nombre: props.empresa.dato_extra_nombre ?? '',
     // órdenes de compra y de servicio a proveedores: el interruptor y quién las firma (la imagen es opcional)
     ordenes_compra_activo: !!props.empresa.ordenes_compra_activo,
     orden_firma_nombre: props.empresa.orden_firma_nombre ?? '',
@@ -69,7 +73,7 @@ const PESTANAS = [
 const pestana = ref('datos')
 // si al guardar hay un error en otra pestaña, se abre esa para que se vea
 const CAMPOS_PESTANA = {
-    opciones: ['detraccion_cuenta_bn', 'detraccion_activo', 'orden_firma', 'orden_firma_nombre', 'orden_firma_cargo', 'ordenes_compra_activo'],
+    opciones: ['dato_extra_nombre', 'dato_extra_activo', 'detraccion_cuenta_bn', 'detraccion_activo', 'orden_firma', 'orden_firma_nombre', 'orden_firma_cargo', 'ordenes_compra_activo'],
     apariencia: ['color_menu', 'color_menu_zona'],
 }
 const pestanaDe = (campo) =>
@@ -100,6 +104,11 @@ const ajustarTamanoPdf = (valor) => {
     const numero = Math.round(Number(valor))
     form.pdf_config.tamano = Number.isFinite(numero) && numero > 0 ? Math.min(TAMANO_PDF.maximo, Math.max(TAMANO_PDF.minimo, numero)) : 100
 }
+const BORDES_PDF = [
+    { valor: 'fino', nombre: 'Fino' },
+    { valor: 'medio', nombre: 'Medio' },
+    { valor: 'grueso', nombre: 'Grueso' },
+]
 // márgenes de la hoja en milímetros (los de siempre: 12 arriba y 14 a los lados)
 const MARGEN_PDF = { minimo: 3, maximo: 25 }
 const MARGENES_PDF = [
@@ -582,6 +591,30 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <span :class="[claseInterruptor, 'mt-2']" />
                             </label>
                         </div>
+                        <!-- opción: dato adicional de la venta, con el nombre que elige la empresa (se pide al activarla) -->
+                        <div
+                            class="rounded-xl border transition-colors"
+                            :class="form.dato_extra_activo ? 'border-emerald-500 bg-emerald-50/50 dark:border-emerald-600 dark:bg-emerald-950/20' : 'border-stone-200 dark:border-neutral-800'"
+                            data-dato-extra
+                        >
+                            <label class="flex cursor-pointer items-start gap-3 p-3">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <Tag class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Dato adicional en la venta</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Un dato propio de tu negocio que a veces te piden en el comprobante: la placa del vehículo, la mesa, el paciente… Tú le pones el nombre; al cobrar aparece un campo para escribirlo y sale impreso en el ticket y en el PDF.</span>
+                                </span>
+                                <input v-model="form.dato_extra_activo" type="checkbox" class="peer sr-only" data-dato-extra-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
+                            <div v-if="form.dato_extra_activo" class="border-t border-emerald-200 p-3 dark:border-emerald-900/60">
+                                <label :class="claseLabel" for="dato_extra_nombre">¿Cómo se llama el dato?</label>
+                                <input id="dato_extra_nombre" v-model="form.dato_extra_nombre" type="text" maxlength="30" :class="[claseInput, 'max-w-xs']" placeholder="Ej.: Placa" data-dato-extra-nombre />
+                                <p v-if="form.errors.dato_extra_nombre" :class="claseError">{{ form.errors.dato_extra_nombre }}</p>
+                                <p v-else class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">Así lo verá el cajero y así saldrá impreso: "Placa: ABC-123".</p>
+                            </div>
+                        </div>
                         <!-- opción: órdenes de compra y de servicio a proveedores (quién firma se pide solo al activarla) -->
                         <div
                             class="rounded-xl border transition-colors"
@@ -834,6 +867,24 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             </div>
                             <p v-if="form.errors['pdf_config.tamano']" :class="claseError">{{ form.errors['pdf_config.tamano'] }}</p>
                             <p v-else class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">100 % es el tamaño de siempre. De {{ TAMANO_PDF.minimo }} a {{ TAMANO_PDF.maximo }} %.</p>
+                        </div>
+
+                        <div data-pdf-borde>
+                            <span :class="claseLabel">Grosor de los bordes</span>
+                            <div class="grid grid-cols-3 gap-2">
+                                <button
+                                    v-for="b in BORDES_PDF" :key="b.valor" type="button"
+                                    class="inline-flex h-10 items-center justify-center rounded-xl border px-2 text-sm font-medium transition-colors"
+                                    :class="form.pdf_config.borde === b.valor
+                                        ? 'border-emerald-600 text-emerald-700 ring-1 ring-emerald-600 dark:border-emerald-500 dark:text-emerald-400 dark:ring-emerald-500'
+                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                                    :aria-pressed="form.pdf_config.borde === b.valor" :data-pdf-borde-valor="b.valor"
+                                    @click="form.pdf_config.borde = b.valor"
+                                >
+                                    {{ b.nombre }}
+                                </button>
+                            </div>
+                            <p class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">De los recuadros y de la tabla de productos.</p>
                         </div>
 
                         <div class="grid grid-cols-2 gap-4" data-pdf-margenes>

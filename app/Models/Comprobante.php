@@ -90,6 +90,9 @@ class Comprobante extends Model
         // n.º de orden de compra del cliente (solo empresas con la opción): se imprime y, en factura y boleta,
         // va al XML como OrderReference
         'orden_compra_cliente',
+        // dato adicional de la venta (solo empresas con la opción): el nombre que tenía al vender y lo escrito
+        'dato_extra_nombre',
+        'dato_extra_valor',
     ];
 
     protected function casts(): array

@@ -85,6 +85,8 @@ const props = defineProps({
     retencion: { type: Object, default: () => ({ activo: false }) },
     // n.º de orden de compra del cliente (opción de la empresa): muestra el campo al cobrar
     ordenCliente: { type: Boolean, default: false },
+    // dato adicional de la venta (opción de la empresa): su nombre ("Placa"), o null si no la usa
+    datoExtra: { type: String, default: null },
 })
 
 const page = usePage()
@@ -275,6 +277,12 @@ const ordenCompraCliente = props.ordenCliente ? useStorage(`pos-orden-cliente-${
 if (!props.ordenCliente) {
     try { localStorage.removeItem(`pos-orden-cliente-${empresaId}`) } catch {}
 }
+// dato adicional de la venta ("Placa"…): también es de la venta en curso; sin la opción no se guarda ni viaja
+const datoExtraValor = props.datoExtra ? useStorage(`pos-dato-extra-${empresaId}`, '') : ref('')
+if (!props.datoExtra) {
+    try { localStorage.removeItem(`pos-dato-extra-${empresaId}`) } catch {}
+}
+const datoExtraLimpio = computed(() => (props.datoExtra ? String(datoExtraValor.value ?? '').trim() : ''))
 // mismo formato que valida el servidor: hasta 20 caracteres, empezando por letra o número
 const ordenClienteLimpia = computed(() => (props.ordenCliente ? String(ordenCompraCliente.value ?? '').trim() : ''))
 const ordenClienteInvalida = computed(() => ordenClienteLimpia.value !== '' && !/^[A-Za-z0-9][A-Za-z0-9 ._/-]{1,19}$/.test(ordenClienteLimpia.value))
@@ -283,6 +291,7 @@ watch(() => carrito.value.length, (n) => {
     claveVenta.value = nuevaClave()
     // el n.º de orden era de la venta que se cobró (o del carrito que se vació): la siguiente empieza sin él
     if (ordenCompraCliente.value !== '') ordenCompraCliente.value = ''
+    if (datoExtraValor.value !== '') datoExtraValor.value = ''
     // un carrito nuevo empieza en soles: vaciarlo (o quitar su último producto) no deja marcada la venta siguiente en dólares
     moneda.value = 'PEN'
 })
@@ -916,6 +925,7 @@ if (props.cotizacion && props.productos.length) {
 
 // un n.º de orden guardado sin carrito (quedó de otra sesión) no es de ninguna venta: se descarta
 if (props.productos.length && !carrito.value.length && ordenCompraCliente.value !== '') ordenCompraCliente.value = ''
+if (props.productos.length && !carrito.value.length && datoExtraValor.value !== '') datoExtraValor.value = ''
 
 function soltarCotizacion() {
     cotizacionEnVenta.value = null
@@ -938,6 +948,7 @@ if (props.pedido && props.productos.length) {
     cotizacionEnVenta.value = null
     // el n.º de orden que hubiera quedado de otro carrito no es de este pedido
     ordenCompraCliente.value = ''
+    datoExtraValor.value = ''
     // un pedido con adelanto se entrega en soles
     moneda.value = 'PEN'
 
@@ -1685,6 +1696,7 @@ function cobrar() {
         ...(retencionParaEnviar.value ? { retencion: retencionParaEnviar.value } : {}),
         // n.º de orden de compra del cliente: solo viaja si la empresa tiene la opción y se escribió
         ...(ordenClienteLimpia.value ? { orden_compra_cliente: ordenClienteLimpia.value } : {}),
+        ...(datoExtraLimpio.value ? { dato_extra: datoExtraLimpio.value } : {}),
         items: carrito.value.map((i) => ({
             presentacion_id: i.presentacion.id,
             cantidad: Number(i.cantidad),
@@ -1717,6 +1729,7 @@ function cobrar() {
                 pedidoEnVenta.value = null
                 // el n.º de orden de compra del cliente era de esta venta: la siguiente empieza sin él
                 ordenCompraCliente.value = ''
+                datoExtraValor.value = ''
                 avisoPedido.value = ''
                 // cada venta empieza en soles: una venta en dólares no deja marcada la siguiente
                 moneda.value = 'PEN'
@@ -3170,6 +3183,18 @@ const claseInput =
                                 <p v-if="ordenClienteInvalida" class="mt-1 text-xs text-red-600 dark:text-red-400" data-pos-orden-cliente-error>
                                     Usa solo letras, números, espacio, punto, guion, guion bajo o barra, y empieza por una letra o un número.
                                 </p>
+                            </div>
+
+                            <!-- Dato adicional de la venta (opción de la empresa, con el nombre que eligió): solo sale impreso -->
+                            <div v-if="datoExtra" class="mt-3" data-pos-dato-extra-campo>
+                                <label class="mb-1 block text-sm font-medium" for="pos_dato_extra">
+                                    {{ datoExtra }}
+                                    <span class="font-normal text-neutral-400">(opcional)</span>
+                                </label>
+                                <input
+                                    id="pos_dato_extra" v-model="datoExtraValor" type="text" maxlength="60" autocomplete="off"
+                                    :class="claseInput" placeholder="Sale impreso en el comprobante" data-pos-dato-extra
+                                />
                             </div>
 
                             <!-- Detracción (opción de la empresa; solo en facturas): cuánto deposita el cliente en el banco y cuánto paga al negocio -->

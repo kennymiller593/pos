@@ -10,6 +10,7 @@ use App\Models\SerieCorrelativo;
 use App\Models\Sucursal;
 use App\Services\ComprobantePdfService;
 use App\Support\CertificadoDigital;
+use App\Support\DatoExtra;
 use App\Support\DisenoComprobante;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -61,6 +62,9 @@ class EmpresaController extends Controller
                 'compras_contable_activo' => (bool) $empresa->compras_contable_activo,
                 // opción: n.º de orden de compra del cliente al cotizar y al vender
                 'orden_cliente_activo' => (bool) $empresa->orden_cliente_activo,
+                // opción: dato adicional de la venta con el nombre que elige la empresa ("Placa", "Mesa"…)
+                'dato_extra_activo' => (bool) $empresa->dato_extra_activo,
+                'dato_extra_nombre' => $empresa->dato_extra_nombre,
                 // opción: órdenes de compra y de servicio a proveedores, y quién las firma
                 'ordenes_compra_activo' => (bool) $empresa->ordenes_compra_activo,
                 'orden_firma_nombre' => $empresa->orden_firma_nombre,
@@ -186,6 +190,8 @@ class EmpresaController extends Controller
             'retencion_activo' => ['nullable', 'boolean'],
             'compras_contable_activo' => ['nullable', 'boolean'],
             'orden_cliente_activo' => ['nullable', 'boolean'],
+            'dato_extra_activo' => ['nullable', 'boolean'],
+            'dato_extra_nombre' => ['nullable', 'string', 'max:'.DatoExtra::MAXIMO_NOMBRE],
             'ordenes_compra_activo' => ['nullable', 'boolean'],
             'orden_firma_nombre' => ['nullable', 'string', 'max:120'],
             'orden_firma_cargo' => ['nullable', 'string', 'max:80'],
@@ -201,6 +207,7 @@ class EmpresaController extends Controller
             'detraccion_cuenta_bn.regex' => 'La cuenta de detracciones lleva solo números y guiones (de 8 a 20 caracteres).',
             'detraccion_cuenta_bn.string' => 'La cuenta de detracciones lleva solo números y guiones (de 8 a 20 caracteres).',
             'color_menu.regex' => 'El color del menú no es válido.',
+            'dato_extra_nombre.max' => 'El nombre del dato adicional no debe pasar de '.DatoExtra::MAXIMO_NOMBRE.' caracteres.',
             ...DisenoComprobante::mensajes(),
             'pie_cotizacion.max' => 'El texto al pie de la cotización no debe pasar de 1000 caracteres.',
             'razon_social.required' => 'Ingresa la razón social.',
@@ -274,6 +281,21 @@ class EmpresaController extends Controller
             $datos['orden_cliente_activo'] = $request->boolean('orden_cliente_activo');
         } else {
             unset($datos['orden_cliente_activo']);
+        }
+        // dato adicional de la venta: el interruptor y su nombre, solo si el formulario los envía. Para tenerlo
+        // encendido hace falta el nombre: es la etiqueta que ve el cajero y la que sale impresa
+        if ($request->has('dato_extra_activo') || $request->has('dato_extra_nombre')) {
+            $activo = $request->has('dato_extra_activo') ? $request->boolean('dato_extra_activo') : (bool) $empresa->dato_extra_activo;
+            $nombre = $request->has('dato_extra_nombre') ? DatoExtra::nombre($datos['dato_extra_nombre'] ?? null) : $empresa->dato_extra_nombre;
+            if ($activo && blank($nombre)) {
+                throw ValidationException::withMessages([
+                    'dato_extra_nombre' => 'Escribe cómo se llama el dato (por ejemplo: Placa).',
+                ]);
+            }
+            $datos['dato_extra_activo'] = $activo;
+            $datos['dato_extra_nombre'] = $nombre;
+        } else {
+            unset($datos['dato_extra_activo'], $datos['dato_extra_nombre']);
         }
         // órdenes de compra: el interruptor y el nombre y cargo de quien firma, igual (solo si se envían y solo si
         // cambian). Guardar la empresa sin tocarlos no escribe esas columnas

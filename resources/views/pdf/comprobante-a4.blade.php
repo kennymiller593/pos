@@ -13,6 +13,8 @@
         $conCodigo = (bool) $diseno['mostrar_codigo'];
         // tamaño de letra: en el PDF lo aplica el zoom de la hoja; en la vista previa, el zoom de la página
         $ampliacion = \App\Support\DisenoComprobante::ampliacion($diseno);
+        // grosor de los bordes: lo que se suma al de siempre (0 = fino, el de siempre)
+        $masBorde = \App\Support\DisenoComprobante::BORDES[$diseno['borde'] ?? 'fino'] ?? 0;
     @endphp
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -102,6 +104,19 @@
         .totales td { border: 1px solid {{ $color }}; padding: 4px 8px; }
         .totales .etiqueta { color: #1c1917; }
         .totales .fila-total td { border-top: 1px solid {{ $color }}; padding-top: 5px; background: {{ $conColor ? $color : '#f4f4f5' }}; color: {{ $conColor ? $sobreColor : '#1c1917' }}; }
+        @endif
+        @if ($masBorde > 0)
+        /* bordes más gruesos (opción "Grosor de los bordes") */
+        .items th, .items td { border-width: {{ 1 + $masBorde }}px; }
+        @if ($recuadros)
+        .encabezado td.celda-emisor, .encabezado td.celda-doc { border-width: {{ 1.5 + $masBorde }}px; }
+        .caja-cliente, .letras, .detraccion { padding: {{ 1.5 + $masBorde }}px; }
+        .totales td { border-width: {{ 1 + $masBorde }}px; }
+        @else
+        .cuadro-doc { border-width: {{ 2 + $masBorde }}px; }
+        .caja-cliente, .letras, .detraccion { border-width: {{ 1 + $masBorde }}px; }
+        .totales .fila-total td { border-top-width: {{ 2 + $masBorde }}px; }
+        @endif
         @endif
         @if (! empty($previa))
         /* vista previa en pantalla: los márgenes que en el PDF pone la hoja. La hoja A4 (210 mm) se dibuja en
@@ -231,6 +246,13 @@
                     @endif
                 </td>
             </tr>
+            {{-- dato adicional de la venta, con el nombre que le puso la empresa ("Placa") --}}
+            @if (filled($comprobante->dato_extra_valor))
+                <tr>
+                    <td class="etiqueta">{{ $comprobante->dato_extra_nombre }}</td>
+                    <td colspan="3"><strong>{{ $comprobante->dato_extra_valor }}</strong></td>
+                </tr>
+            @endif
             {{-- n.º de orden de compra del cliente (solo si la venta lo trae) --}}
             @if (filled($comprobante->orden_compra_cliente))
                 <tr>

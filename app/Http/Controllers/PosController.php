@@ -29,6 +29,7 @@ use App\Services\TipoCambioService;
 use App\Services\VarianteService;
 use App\Services\VentaService;
 use App\Support\ContextoSucursal;
+use App\Support\DatoExtra;
 use App\Support\Detracciones;
 use App\Support\DocumentoIdentidad;
 use App\Support\Moneda;
@@ -138,6 +139,8 @@ class PosController extends Controller
             'retencion' => $this->propRetencion($request),
             // solo con la opción: el cobro muestra el campo "N.º de orden de compra del cliente"
             ...($request->user()->empresa->orden_cliente_activo ? ['ordenCliente' => true] : []),
+            // solo con la opción: el cobro muestra el dato adicional con el nombre que eligió la empresa ("Placa")
+            ...(($datoExtra = DatoExtra::nombreDe($request->user()->empresa)) !== null ? ['datoExtra' => $datoExtra] : []),
             // QR de Yape/Plin para mostrar al cliente: el de la sucursal de la caja o, si no tiene, el de la empresa
             'cobrosQr' => app(CobroQrService::class)->de($request->user()->empresa, $apertura->caja->sucursal),
             'tiposDocumento' => TipoDocumentoIdentidad::orderBy('codigo')->get(['codigo', 'nombre']),
@@ -594,7 +597,10 @@ class PosController extends Controller
             'retencion.aplicar' => ['required_with:retencion', 'boolean'],
             // n.º de orden de compra del cliente: solo se valida (y se guarda) en empresas con la opción
             ...($empresa->orden_cliente_activo ? ['orden_compra_cliente' => OrdenCliente::reglas()] : []),
+            // dato adicional de la venta ("Placa"…): igual, solo en empresas con la opción
+            ...(DatoExtra::nombreDe($empresa) !== null ? ['dato_extra' => ['nullable', 'string', 'max:'.DatoExtra::MAXIMO_VALOR]] : []),
         ], [
+            'dato_extra.max' => 'Ese dato no debe pasar de '.DatoExtra::MAXIMO_VALOR.' caracteres.',
             ...OrdenCliente::mensajes(),
             'retencion.aplicar.required_with' => 'Indica si la venta lleva retención.',
             'retencion.aplicar.boolean' => 'Indica si la venta lleva retención.',
@@ -655,6 +661,13 @@ class PosController extends Controller
             $datos['orden_compra_cliente'] = $ordenCliente;
         }
 
+        // dato adicional de la venta: igual, solo queda si la empresa tiene la opción y vino escrito
+        $datoExtra = DatoExtra::nombreDe($empresa) !== null ? DatoExtra::valor($datos['dato_extra'] ?? null) : null;
+        unset($datos['dato_extra']);
+        if ($datoExtra !== null) {
+            $datos['dato_extra'] = $datoExtra;
+        }
+
         // la misma venta enviada dos veces (doble clic, recarga, respuesta que no llegó) se registra una sola vez:
         // el POS manda una clave por carrito y con ella se devuelve la venta ya hecha en vez de repetirla
         $claveCache = filled($datos['clave'] ?? null) ? "pos.venta.{$request->user()->id}.{$datos['clave']}" : null;
@@ -666,7 +679,9 @@ class PosController extends Controller
             // y el de la retención, solo si pidió no aplicarla
             ...($quitaRetencion ? [['retencion' => ['aplicar' => false]]] : []),
             // y el n.º de orden de compra del cliente, solo si vino
-            ...($ordenCliente !== null ? [['orden_compra_cliente' => $ordenCliente]] : [])]));
+            ...($ordenCliente !== null ? [['orden_compra_cliente' => $ordenCliente]] : []),
+            // y el dato adicional, solo si vino
+            ...($datoExtra !== null ? [['dato_extra' => $datoExtra]] : [])]));
         if ($claveCache && ($previa = Cache::get($claveCache)) && $previa['firma'] === $firma) {
             $registrada = Comprobante::whereKey($previa['id'])->where('empresa_id', $empresa->id)->first();
             if ($registrada) {

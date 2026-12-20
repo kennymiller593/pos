@@ -61,6 +61,9 @@ class Empresa extends Model
         'compras_contable_activo',
         // opción: n.º de orden de compra del cliente al cotizar y al vender
         'orden_cliente_activo',
+        // opción: dato adicional de la venta con nombre propio ("Placa", "Mesa"…), solo impreso
+        'dato_extra_activo',
+        'dato_extra_nombre',
         // opción: órdenes de compra y de servicio a proveedores, y quién las firma
         'ordenes_compra_activo',
         'orden_firma_nombre',
@@ -118,6 +121,7 @@ class Empresa extends Model
             'retencion_activo' => 'boolean',
             'compras_contable_activo' => 'boolean',
             'orden_cliente_activo' => 'boolean',
+            'dato_extra_activo' => 'boolean',
             'ordenes_compra_activo' => 'boolean',
             'tienda_publicada' => 'boolean',
             // adicional de pago: solo lo cambia la plataforma (no es fillable a proposito)

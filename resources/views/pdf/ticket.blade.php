@@ -110,6 +110,10 @@
     @if (filled($comprobante->orden_compra_cliente))
         <div>Orden de compra: {{ $comprobante->orden_compra_cliente }}</div>
     @endif
+    {{-- dato adicional de la venta, con el nombre que le puso la empresa ("Placa: ABC-123") --}}
+    @if (filled($comprobante->dato_extra_valor))
+        <div class="negrita">{{ $comprobante->dato_extra_nombre }}: {{ $comprobante->dato_extra_valor }}</div>
+    @endif
     @if ($comprobante->cliente_nombre)
         <div>Cliente: {{ $comprobante->cliente_nombre }}</div>
         @if ($comprobante->cliente_numero_doc)

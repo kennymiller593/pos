@@ -54,7 +54,7 @@ class DisenoComprobantePdfTest extends TestCase
         $this->assertEquals([
             'plantilla' => 'recuadros', 'color' => '#b91c1c', 'lema' => 'Venta de aceites y filtros', 'telefono' => '999 605 013',
             'correo' => 'ventas@prueba.pe', 'mostrar_codigo' => true, 'pie' => "Gracias por su preferencia.\nGarantía de 7 días.",
-            'tamano' => 115, 'reportes' => true, 'margen_superior' => 8, 'margen_lateral' => 6, 'descripcion_mayusculas' => true,
+            'tamano' => 115, 'reportes' => true, 'margen_superior' => 8, 'margen_lateral' => 6, 'descripcion_mayusculas' => true, 'borde' => 'fino',
         ], $this->empresa->fresh()->pdf_config);
 
         // guardar la empresa desde una pantalla que no envía el diseño no lo toca
