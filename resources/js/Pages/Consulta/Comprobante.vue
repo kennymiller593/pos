@@ -43,7 +43,8 @@ const claseDescarga = 'inline-flex h-11 items-center justify-center gap-2 rounde
     <div class="min-h-screen bg-[#F4F6FA] px-4 py-8 text-neutral-900 sm:py-12">
         <div class="mx-auto w-full max-w-xl">
             <div class="mb-6 flex justify-center">
-                <LogoInkaPos class="h-10 w-auto" />
+                <!-- la página es siempre clara: el logo va en azul aunque el equipo esté en modo oscuro -->
+                <LogoInkaPos azul class="h-10 w-auto" />
             </div>
 
             <div class="rounded-2xl border border-neutral-200 bg-white p-5 shadow-sm sm:p-7">

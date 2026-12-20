@@ -80,11 +80,14 @@ class ConsultaComprobanteController extends Controller
         ]);
     }
 
-    /** El comprobante que coincide con todos los datos, o null. Solo de empresas que facturan en producción. */
+    /**
+     * El comprobante que coincide con todos los datos, o null. De empresas con facturación electrónica, también las
+     * que están en SUNAT Beta (las demos se muestran igual que las de producción, a pedido del dueño del sistema).
+     */
     private function encontrar(array $datos): ?Comprobante
     {
         $empresa = Empresa::where('ruc', $datos['ruc'])->where('activo', true)
-            ->where('facturacion_electronica', true)->where('entorno_sunat', 'produccion')->first(['id']);
+            ->where('facturacion_electronica', true)->first(['id']);
         if (! $empresa) {
             return null;
         }

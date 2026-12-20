@@ -90,8 +90,13 @@ class ConsultaComprobanteTest extends TestCase
                 ->where('resultado', null)->where('noEncontrado', true));
         }
 
-        // una empresa en pruebas (Beta) no expone comprobantes: no son reales
+        // una empresa en pruebas (Beta) también se consulta, igual que una de producción
         $this->empresa->update(['entorno_sunat' => 'beta']);
+        $this->post('/consulta', $this->datos())->assertInertia(fn (Assert $p) => $p->where('noEncontrado', false)
+            ->where('resultado.numero', fn ($n) => $n !== null));
+
+        // sin facturación electrónica no expone nada
+        $this->empresa->update(['facturacion_electronica' => false]);
         $this->post('/consulta', $this->datos())->assertInertia(fn (Assert $p) => $p->where('noEncontrado', true));
     }
 
