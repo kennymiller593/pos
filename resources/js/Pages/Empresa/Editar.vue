@@ -33,6 +33,8 @@ const form = useForm({
         correo: props.empresa.pdf_config?.correo ?? '',
         mostrar_codigo: !!props.empresa.pdf_config?.mostrar_codigo,
         pie: props.empresa.pdf_config?.pie ?? '',
+        tamano: props.empresa.pdf_config?.tamano ?? 100,
+        reportes: !!props.empresa.pdf_config?.reportes,
     },
     mezclas_activo: !!props.empresa.mezclas_activo,
     variantes_activo: !!props.empresa.variantes_activo,
@@ -89,6 +91,12 @@ const PLANTILLAS_PDF = [
     { valor: 'clasica', nombre: 'Clásico', ayuda: 'Limpio, con el logo arriba.' },
     { valor: 'recuadros', nombre: 'Recuadros', ayuda: 'Todo en recuadros con borde.' },
 ]
+// tamaño de letra en % del de siempre: se escribe o se cambia de 5 en 5 con − y +
+const TAMANO_PDF = { minimo: 80, maximo: 150, paso: 5 }
+const ajustarTamanoPdf = (valor) => {
+    const numero = Math.round(Number(valor))
+    form.pdf_config.tamano = Number.isFinite(numero) && numero > 0 ? Math.min(TAMANO_PDF.maximo, Math.max(TAMANO_PDF.minimo, numero)) : 100
+}
 const colorPdfPropio = computed(() => !!form.pdf_config.color && !COLORES_MENU.some((c) => c.valor.toLowerCase() === form.pdf_config.color.toLowerCase()))
 const consultaPrevia = () => {
     const consulta = new URLSearchParams()
@@ -777,6 +785,43 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <p v-else class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">Pinta el recuadro del número, los títulos de la tabla y el total.</p>
                         </div>
 
+                        <div data-pdf-tamano>
+                            <label :class="claseLabel" for="pdf_tamano">Tamaño de letra</label>
+                            <div class="flex flex-wrap items-center gap-3">
+                                <div class="inline-flex h-10 items-stretch overflow-hidden rounded-xl border border-stone-300 bg-white dark:border-neutral-700 dark:bg-neutral-950">
+                                    <button
+                                        type="button" class="grid w-10 place-items-center text-lg font-medium hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-neutral-800"
+                                        :disabled="form.pdf_config.tamano <= TAMANO_PDF.minimo" aria-label="Letra más chica" data-pdf-tamano-menos
+                                        @click="ajustarTamanoPdf(Number(form.pdf_config.tamano) - TAMANO_PDF.paso)"
+                                    >−</button>
+                                    <div class="flex items-center border-x border-stone-300 px-2 dark:border-neutral-700">
+                                        <input
+                                            id="pdf_tamano" :value="form.pdf_config.tamano" type="number" inputmode="numeric"
+                                            :min="TAMANO_PDF.minimo" :max="TAMANO_PDF.maximo" :step="TAMANO_PDF.paso"
+                                            class="w-12 [appearance:textfield] border-0 bg-transparent p-0 text-center text-sm font-semibold tabular-nums focus:ring-0 focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                                            data-pdf-tamano-valor
+                                            @change="ajustarTamanoPdf($event.target.value); $event.target.value = form.pdf_config.tamano"
+                                        />
+                                        <span class="text-sm text-neutral-500">%</span>
+                                    </div>
+                                    <button
+                                        type="button" class="grid w-10 place-items-center text-lg font-medium hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-neutral-800"
+                                        :disabled="form.pdf_config.tamano >= TAMANO_PDF.maximo" aria-label="Letra más grande" data-pdf-tamano-mas
+                                        @click="ajustarTamanoPdf(Number(form.pdf_config.tamano) + TAMANO_PDF.paso)"
+                                    >+</button>
+                                </div>
+                                <button
+                                    v-if="form.pdf_config.tamano !== 100" type="button"
+                                    class="text-sm font-medium text-emerald-700 hover:underline dark:text-emerald-400" data-pdf-tamano-normal
+                                    @click="form.pdf_config.tamano = 100"
+                                >
+                                    Volver a 100 %
+                                </button>
+                            </div>
+                            <p v-if="form.errors['pdf_config.tamano']" :class="claseError">{{ form.errors['pdf_config.tamano'] }}</p>
+                            <p v-else class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">100 % es el tamaño de siempre. De {{ TAMANO_PDF.minimo }} a {{ TAMANO_PDF.maximo }} %.</p>
+                        </div>
+
                         <div>
                             <label :class="claseLabel" for="pdf_lema">Frase bajo el nombre <span class="font-normal text-neutral-400">(opcional)</span></label>
                             <input id="pdf_lema" v-model="form.pdf_config.lema" type="text" maxlength="160" :class="claseInput" placeholder="Ej.: Venta de aceites, filtros y lubricantes" data-pdf-lema />
@@ -815,6 +860,15 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <p v-if="form.errors['pdf_config.pie']" :class="claseError">{{ form.errors['pdf_config.pie'] }}</p>
                             <p v-else class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">Sale centrado al final del comprobante: agradecimiento, garantía, horario…</p>
                         </div>
+
+                        <label class="flex cursor-pointer items-center gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                            <span class="min-w-0 flex-1">
+                                <span class="block text-sm font-semibold">Usar también en los reportes</span>
+                                <span class="block text-xs text-neutral-500 dark:text-neutral-400">Los reportes en PDF salen con tu logo, este color y este tamaño de letra.</span>
+                            </span>
+                            <input v-model="form.pdf_config.reportes" type="checkbox" class="peer sr-only" data-pdf-reportes />
+                            <span :class="claseInterruptor" />
+                        </label>
                     </div>
 
                     <!-- ejemplo: una factura inventada con el diseño elegido; cambia sola, sin guardar -->

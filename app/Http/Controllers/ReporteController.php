@@ -9,6 +9,7 @@ use App\Models\Producto;
 use App\Models\UnidadMedida;
 use App\Services\ReportesComprasService;
 use App\Services\ReportesNegocioService;
+use App\Support\DisenoComprobante;
 use App\Support\ExportadorExcel;
 use App\Support\Moneda;
 use Barryvdh\Snappy\Facades\SnappyPdf;
@@ -123,8 +124,14 @@ class ReporteController extends Controller
                 ->descargar($nombre);
         }
 
+        // diseño de la empresa (Empresa → Comprobante PDF): con "también en los reportes", logo, color y tamaño de letra
+        $empresa = $request->user()->empresa;
+        $diseno = $empresa->disenoPdf();
+
         return SnappyPdf::loadView('pdf.reporte', [
-            'empresa' => $request->user()->empresa,
+            'empresa' => $empresa,
+            'diseno' => $diseno,
+            'logo' => $diseno['reportes'] ? $empresa->logoParaPdf() : null,
             'titulo' => $datos['titulo'],
             // en el PDF las fechas se leen como en el resto del sistema: 01/09/2026
             'subtitulo' => ($datos['periodo'] ?? 'Del '.Carbon::parse($desde)->format('d/m/Y').' al '.Carbon::parse($hasta)->format('d/m/Y')).$contexto,
@@ -137,6 +144,7 @@ class ReporteController extends Controller
         ])
             ->setOption('encoding', 'utf-8')
             ->setOption('page-size', 'A4')
+            ->setOption('zoom', $diseno['reportes'] ? DisenoComprobante::ampliacion($diseno) : 1)
             ->setOption('orientation', count($datos['columnas']) > 6 ? 'Landscape' : 'Portrait')
             ->download("{$nombre}.pdf");
     }

@@ -47,12 +47,14 @@ class DisenoComprobantePdfTest extends TestCase
         $this->guardar(['pdf_config' => [
             'plantilla' => 'recuadros', 'color' => '#B91C1C', 'lema' => '  Venta de aceites y filtros  ', 'telefono' => '999 605 013',
             'correo' => 'ventas@prueba.pe', 'mostrar_codigo' => '1', 'pie' => "Gracias por su preferencia.\nGarantía de 7 días.",
+            'tamano' => '115', 'reportes' => '1',
         ]])->assertSessionHas('success');
 
         // (jsonb no conserva el orden de las claves)
         $this->assertEquals([
             'plantilla' => 'recuadros', 'color' => '#b91c1c', 'lema' => 'Venta de aceites y filtros', 'telefono' => '999 605 013',
             'correo' => 'ventas@prueba.pe', 'mostrar_codigo' => true, 'pie' => "Gracias por su preferencia.\nGarantía de 7 días.",
+            'tamano' => 115, 'reportes' => true,
         ], $this->empresa->fresh()->pdf_config);
 
         // guardar la empresa desde una pantalla que no envía el diseño no lo toca
@@ -69,6 +71,7 @@ class DisenoComprobantePdfTest extends TestCase
     {
         $this->guardar(['pdf_config' => ['plantilla' => 'otra', 'color' => 'rojo', 'correo' => 'sin-arroba', 'lema' => str_repeat('a', 161), 'pie' => str_repeat('b', 501)]])
             ->assertSessionHasErrors(['pdf_config.plantilla', 'pdf_config.color', 'pdf_config.correo', 'pdf_config.lema', 'pdf_config.pie']);
+        $this->guardar(['pdf_config' => ['tamano' => 300]])->assertSessionHasErrors(['pdf_config.tamano']);
 
         $this->assertNull($this->empresa->fresh()->pdf_config);
     }
@@ -154,6 +157,29 @@ class DisenoComprobantePdfTest extends TestCase
 
         // en A5 sale la misma plantilla
         $this->assertStringContainsString('Todo para tu motor', $this->html($pdf->a4(Comprobante::findOrFail($venta->id), 'A5')));
+    }
+
+    public function test_tamano_de_letra_y_reportes_con_logo_y_color(): void
+    {
+        // tamaño de letra: cuánto se amplía la hoja entera
+        $this->assertSame(1.25, DisenoComprobante::ampliacion(DisenoComprobante::normalizar(['tamano' => 125])));
+        $this->assertSame(1.0, DisenoComprobante::ampliacion(DisenoComprobante::normalizar(null)));
+        // fuera de rango se ajusta al límite; lo que no es un número, al de siempre
+        $this->assertSame(150, DisenoComprobante::normalizar(['tamano' => 400])['tamano']);
+        $this->assertSame(80, DisenoComprobante::normalizar(['tamano' => '10'])['tamano']);
+        $this->assertSame(100, DisenoComprobante::normalizar(['tamano' => 'gigante'])['tamano']);
+        // un diseño guardado antes de existir estas opciones sigue valiendo
+        $this->assertSame([100, false], array_values(array_intersect_key(DisenoComprobante::normalizar(['plantilla' => 'recuadros']), ['tamano' => 1, 'reportes' => 1])));
+
+        // reportes: sin la opción salen como siempre, con el verde de siempre y sin logo
+        $datos = ['empresa' => $this->empresa, 'titulo' => 'Ventas', 'subtitulo' => 'Hoy', 'columnas' => ['A'], 'filas' => [['1']], 'resumen' => []];
+        $html = view('pdf.reporte', $datos + ['diseno' => DisenoComprobante::normalizar(['color' => '#B91C1C']), 'logo' => null])->render();
+        $this->assertStringContainsString('border-bottom: 2px solid #059669', $html);
+        $this->assertStringNotContainsString('col-logo">', $html);
+
+        $html = view('pdf.reporte', $datos + ['diseno' => DisenoComprobante::normalizar(['color' => '#B91C1C', 'reportes' => true]), 'logo' => 'data:image/png;base64,AAAA'])->render();
+        $this->assertStringContainsString('background: #b91c1c; color: #ffffff', $html);
+        $this->assertStringContainsString('col-logo"><img src="data:image/png;base64,AAAA"', $html);
     }
 
     public function test_texto_sobre_el_color_se_lee(): void

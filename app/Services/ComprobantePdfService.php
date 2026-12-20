@@ -10,6 +10,7 @@ use App\Models\Pago;
 use App\Models\Producto;
 use App\Models\Sucursal;
 use App\Support\Detracciones;
+use App\Support\DisenoComprobante;
 use App\Support\Moneda;
 use App\Support\NumeroALetras;
 use App\Support\Retenciones;
@@ -49,7 +50,7 @@ class ComprobantePdfService
             $comprobante->detalles->loadMissing('producto:id,codigo_interno');
         }
 
-        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', $this->datos($comprobante, $diseno)), $hoja);
+        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', $this->datos($comprobante, $diseno)), $hoja, DisenoComprobante::ampliacion($diseno));
     }
 
     /**
@@ -101,7 +102,7 @@ class ComprobantePdfService
     /** El ejemplo de datosEjemplo() ya como PDF, para verlo tal como saldrá impreso. */
     public function ejemplo(Empresa $empresa, array $diseno, ?Sucursal $sucursal = null): PdfWrapper
     {
-        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', ['previa' => false] + $this->datosEjemplo($empresa, $diseno, $sucursal)), 'A4');
+        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', ['previa' => false] + $this->datosEjemplo($empresa, $diseno, $sucursal)), 'A4', DisenoComprobante::ampliacion($diseno));
     }
 
     /** Datos de la plantilla A4 para un comprobante con sus relaciones ya cargadas. */
@@ -132,13 +133,13 @@ class ComprobantePdfService
         ];
     }
 
-    /** Tamaño de hoja y márgenes: A4, o A5 con la misma plantilla reducida. */
-    private function enHoja(PdfWrapper $pdf, string $hoja): PdfWrapper
+    /** Tamaño de hoja y márgenes: A4, o A5 con la misma plantilla reducida. $ampliacion: el tamaño de letra elegido. */
+    private function enHoja(PdfWrapper $pdf, string $hoja, float $ampliacion = 1.0): PdfWrapper
     {
         return $pdf
             ->setOption('page-size', $hoja === 'A5' ? 'A5' : 'A4')
             // en A5 la plantilla A4 entra reducida al 70 %
-            ->setOption('zoom', $hoja === 'A5' ? 0.7 : 1)
+            ->setOption('zoom', round(($hoja === 'A5' ? 0.7 : 1) * $ampliacion, 3))
             ->setOption('margin-top', $hoja === 'A5' ? '8' : '12')
             ->setOption('margin-bottom', $hoja === 'A5' ? '8' : '12')
             ->setOption('margin-left', $hoja === 'A5' ? '8' : '14')

@@ -11,6 +11,8 @@
         $color = $diseno['color'] ?? \App\Support\DisenoComprobante::COLOR_BASE;
         $sobreColor = \App\Support\DisenoComprobante::textoSobre($color);
         $conCodigo = (bool) $diseno['mostrar_codigo'];
+        // tamaño de letra: en el PDF lo aplica el zoom de la hoja; en la vista previa, el zoom de la página
+        $ampliacion = \App\Support\DisenoComprobante::ampliacion($diseno);
     @endphp
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -104,8 +106,8 @@
         @if (! empty($previa))
         /* vista previa en pantalla: los márgenes que en el PDF pone la hoja. wkhtmltopdf reparte el ancho útil de
            la A4 (182 mm) en 859 px, así que la hoja entera mide 991 px y sus márgenes de 12 y 14 mm, 57 y 66 px */
-        html { background: #fff; }
-        body { padding: 57px 66px; }
+        html { background: #fff; zoom: {{ $ampliacion }}; }
+        body { padding: {{ round(57 / $ampliacion, 1) }}px {{ round(66 / $ampliacion, 1) }}px; }
         @endif
     </style>
 </head>

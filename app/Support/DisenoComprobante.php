@@ -14,6 +14,11 @@ class DisenoComprobante
     /** Color de los bordes y títulos cuando la empresa no elige uno. */
     public const COLOR_BASE = '#1c1917';
 
+    /** Tamaño de letra en porcentaje del de siempre (100): lo que se puede elegir. */
+    public const TAMANO_MINIMO = 80;
+
+    public const TAMANO_MAXIMO = 150;
+
     public const PREDETERMINADO = [
         'plantilla' => 'clasica',
         'color' => null,
@@ -22,13 +27,22 @@ class DisenoComprobante
         'correo' => null,
         'mostrar_codigo' => false,
         'pie' => null,
+        'tamano' => 100,
+        // los reportes en PDF llevan también el logo, el color y el tamaño de letra
+        'reportes' => false,
     ];
+
+    /** Cuánto se amplía el documento según el tamaño de letra elegido. */
+    public static function ampliacion(array $diseno): float
+    {
+        return ((int) ($diseno['tamano'] ?? 100)) / 100;
+    }
 
     /**
      * La configuración completa a partir de lo guardado o lo enviado: lo que falta o no vale toma su valor
      * predeterminado, así que siempre se puede usar tal cual en la plantilla.
      *
-     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string}
+     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string, tamano: int, reportes: bool}
      */
     public static function normalizar(mixed $config): array
     {
@@ -51,6 +65,8 @@ class DisenoComprobante
             'correo' => $texto('correo', 120),
             'mostrar_codigo' => filter_var($config['mostrar_codigo'] ?? false, FILTER_VALIDATE_BOOLEAN),
             'pie' => $texto('pie', 500),
+            'tamano' => is_numeric($config['tamano'] ?? null) ? max(self::TAMANO_MINIMO, min(self::TAMANO_MAXIMO, (int) round((float) $config['tamano']))) : 100,
+            'reportes' => filter_var($config['reportes'] ?? false, FILTER_VALIDATE_BOOLEAN),
         ];
     }
 
@@ -73,6 +89,8 @@ class DisenoComprobante
             $prefijo.'correo' => ['nullable', 'email', 'max:120'],
             $prefijo.'mostrar_codigo' => ['nullable', 'boolean'],
             $prefijo.'pie' => ['nullable', 'string', 'max:500'],
+            $prefijo.'tamano' => ['nullable', 'integer', 'between:'.self::TAMANO_MINIMO.','.self::TAMANO_MAXIMO],
+            $prefijo.'reportes' => ['nullable', 'boolean'],
         ];
     }
 
@@ -85,6 +103,8 @@ class DisenoComprobante
             $prefijo.'correo.email' => 'Escribe un correo válido para el comprobante.',
             $prefijo.'correo.max' => 'El correo no debe pasar de 120 caracteres.',
             $prefijo.'pie.max' => 'El texto al pie del comprobante no debe pasar de 500 caracteres.',
+            $prefijo.'tamano.integer' => 'El tamaño de letra va de '.self::TAMANO_MINIMO.' a '.self::TAMANO_MAXIMO.' %.',
+            $prefijo.'tamano.between' => 'El tamaño de letra va de '.self::TAMANO_MINIMO.' a '.self::TAMANO_MAXIMO.' %.',
         ];
     }
 
