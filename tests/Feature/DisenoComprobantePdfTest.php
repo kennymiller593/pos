@@ -47,14 +47,14 @@ class DisenoComprobantePdfTest extends TestCase
         $this->guardar(['pdf_config' => [
             'plantilla' => 'recuadros', 'color' => '#B91C1C', 'lema' => '  Venta de aceites y filtros  ', 'telefono' => '999 605 013',
             'correo' => 'ventas@prueba.pe', 'mostrar_codigo' => '1', 'pie' => "Gracias por su preferencia.\nGarantía de 7 días.",
-            'tamano' => '115', 'reportes' => '1',
+            'tamano' => '115', 'reportes' => '1', 'margen_superior' => '8', 'margen_lateral' => '6', 'descripcion_mayusculas' => '1',
         ]])->assertSessionHas('success');
 
         // (jsonb no conserva el orden de las claves)
         $this->assertEquals([
             'plantilla' => 'recuadros', 'color' => '#b91c1c', 'lema' => 'Venta de aceites y filtros', 'telefono' => '999 605 013',
             'correo' => 'ventas@prueba.pe', 'mostrar_codigo' => true, 'pie' => "Gracias por su preferencia.\nGarantía de 7 días.",
-            'tamano' => 115, 'reportes' => true,
+            'tamano' => 115, 'reportes' => true, 'margen_superior' => 8, 'margen_lateral' => 6, 'descripcion_mayusculas' => true,
         ], $this->empresa->fresh()->pdf_config);
 
         // guardar la empresa desde una pantalla que no envía el diseño no lo toca
@@ -71,7 +71,8 @@ class DisenoComprobantePdfTest extends TestCase
     {
         $this->guardar(['pdf_config' => ['plantilla' => 'otra', 'color' => 'rojo', 'correo' => 'sin-arroba', 'lema' => str_repeat('a', 161), 'pie' => str_repeat('b', 501)]])
             ->assertSessionHasErrors(['pdf_config.plantilla', 'pdf_config.color', 'pdf_config.correo', 'pdf_config.lema', 'pdf_config.pie']);
-        $this->guardar(['pdf_config' => ['tamano' => 300]])->assertSessionHasErrors(['pdf_config.tamano']);
+        $this->guardar(['pdf_config' => ['tamano' => 300, 'margen_superior' => 1, 'margen_lateral' => 60]])
+            ->assertSessionHasErrors(['pdf_config.tamano', 'pdf_config.margen_superior', 'pdf_config.margen_lateral']);
 
         $this->assertNull($this->empresa->fresh()->pdf_config);
     }
@@ -96,10 +97,18 @@ class DisenoComprobantePdfTest extends TestCase
             ->assertSee('border: 1.5px solid #b91c1c', false)
             ->assertSee('celda-emisor');
 
+        // márgenes y mayúsculas en el ejemplo: 5 mm son 23.6 px de la hoja dibujada
+        $this->actingAs($this->admin)->get('/empresa/comprobante-previa?margen_superior=5&margen_lateral=5&descripcion_mayusculas=1')
+            ->assertOk()
+            ->assertSee('padding: 23.6px 23.6px', false)
+            ->assertSee('PRODUCTO DE EJEMPLO, PRESENTACIÓN GRANDE');
+
         // sin opciones: el diseño de siempre, sin columna de código ni pie
         $this->actingAs($this->admin)->get('/empresa/comprobante-previa')
             ->assertOk()
             ->assertSee('border: 2px solid '.DisenoComprobante::COLOR_BASE, false)
+            ->assertSee('padding: 56.6px 66.1px', false)
+            ->assertSee('Producto de ejemplo, presentación grande')
             ->assertDontSee('Código')
             ->assertDontSee('pie-texto">', false)
             ->assertDontSee('border-radius: 10px', false);
@@ -153,7 +162,7 @@ class DisenoComprobantePdfTest extends TestCase
         $this->assertStringContainsString('Gracias por su compra.', $html);
         $this->assertStringContainsString('border: 1.5px solid #0b3d91', $html);
         // el PDF real no lleva los márgenes de la vista previa en pantalla
-        $this->assertStringNotContainsString('padding: 57px 66px', $html);
+        $this->assertStringNotContainsString('body { padding:', $html);
 
         // en A5 sale la misma plantilla
         $this->assertStringContainsString('Todo para tu motor', $this->html($pdf->a4(Comprobante::findOrFail($venta->id), 'A5')));

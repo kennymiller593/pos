@@ -50,7 +50,7 @@ class ComprobantePdfService
             $comprobante->detalles->loadMissing('producto:id,codigo_interno');
         }
 
-        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', $this->datos($comprobante, $diseno)), $hoja, DisenoComprobante::ampliacion($diseno));
+        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', $this->datos($comprobante, $diseno)), $hoja, $diseno);
     }
 
     /**
@@ -102,7 +102,7 @@ class ComprobantePdfService
     /** El ejemplo de datosEjemplo() ya como PDF, para verlo tal como saldrá impreso. */
     public function ejemplo(Empresa $empresa, array $diseno, ?Sucursal $sucursal = null): PdfWrapper
     {
-        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', ['previa' => false] + $this->datosEjemplo($empresa, $diseno, $sucursal)), 'A4', DisenoComprobante::ampliacion($diseno));
+        return $this->enHoja(SnappyPdf::loadView('pdf.comprobante-a4', ['previa' => false] + $this->datosEjemplo($empresa, $diseno, $sucursal)), 'A4', $diseno);
     }
 
     /** Datos de la plantilla A4 para un comprobante con sus relaciones ya cargadas. */
@@ -133,17 +133,29 @@ class ComprobantePdfService
         ];
     }
 
-    /** Tamaño de hoja y márgenes: A4, o A5 con la misma plantilla reducida. $ampliacion: el tamaño de letra elegido. */
-    private function enHoja(PdfWrapper $pdf, string $hoja, float $ampliacion = 1.0): PdfWrapper
+    /**
+     * Tamaño de hoja y márgenes: A4, o A5 con la misma plantilla reducida. Del diseño de la empresa salen el
+     * tamaño de letra (amplía la hoja entera) y los márgenes; en A5 los márgenes se reducen en la misma proporción.
+     */
+    private function enHoja(PdfWrapper $pdf, string $hoja, array $diseno): PdfWrapper
     {
+        $a5 = $hoja === 'A5';
+        $superior = (int) $diseno['margen_superior'];
+        $lateral = (int) $diseno['margen_lateral'];
+        if ($a5) {
+            // los de siempre en A5 son 8 y 8 (para 12 y 14 en A4)
+            $superior = max(2, (int) round($superior * 8 / 12));
+            $lateral = max(2, (int) round($lateral * 8 / 14));
+        }
+
         return $pdf
-            ->setOption('page-size', $hoja === 'A5' ? 'A5' : 'A4')
+            ->setOption('page-size', $a5 ? 'A5' : 'A4')
             // en A5 la plantilla A4 entra reducida al 70 %
-            ->setOption('zoom', round(($hoja === 'A5' ? 0.7 : 1) * $ampliacion, 3))
-            ->setOption('margin-top', $hoja === 'A5' ? '8' : '12')
-            ->setOption('margin-bottom', $hoja === 'A5' ? '8' : '12')
-            ->setOption('margin-left', $hoja === 'A5' ? '8' : '14')
-            ->setOption('margin-right', $hoja === 'A5' ? '8' : '14')
+            ->setOption('zoom', round(($a5 ? 0.7 : 1) * DisenoComprobante::ampliacion($diseno), 3))
+            ->setOption('margin-top', (string) $superior)
+            ->setOption('margin-bottom', (string) $superior)
+            ->setOption('margin-left', (string) $lateral)
+            ->setOption('margin-right', (string) $lateral)
             ->setOption('encoding', 'utf-8');
     }
 

@@ -19,6 +19,11 @@ class DisenoComprobante
 
     public const TAMANO_MAXIMO = 150;
 
+    /** Márgenes de la hoja A4 en milímetros: lo que se puede elegir (los de siempre son 12 arriba y 14 a los lados). */
+    public const MARGEN_MINIMO = 3;
+
+    public const MARGEN_MAXIMO = 25;
+
     public const PREDETERMINADO = [
         'plantilla' => 'clasica',
         'color' => null,
@@ -28,6 +33,11 @@ class DisenoComprobante
         'mostrar_codigo' => false,
         'pie' => null,
         'tamano' => 100,
+        // márgenes de la hoja A4 en mm: arriba (y abajo) y a los lados
+        'margen_superior' => 12,
+        'margen_lateral' => 14,
+        // el nombre del producto, en mayúsculas
+        'descripcion_mayusculas' => false,
         // los reportes en PDF llevan también el logo, el color y el tamaño de letra
         'reportes' => false,
     ];
@@ -42,7 +52,7 @@ class DisenoComprobante
      * La configuración completa a partir de lo guardado o lo enviado: lo que falta o no vale toma su valor
      * predeterminado, así que siempre se puede usar tal cual en la plantilla.
      *
-     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string, tamano: int, reportes: bool}
+     * @return array{plantilla: string, color: ?string, lema: ?string, telefono: ?string, correo: ?string, mostrar_codigo: bool, pie: ?string, tamano: int, margen_superior: int, margen_lateral: int, descripcion_mayusculas: bool, reportes: bool}
      */
     public static function normalizar(mixed $config): array
     {
@@ -53,6 +63,10 @@ class DisenoComprobante
 
             return $valor === '' ? null : mb_substr($valor, 0, $maximo);
         };
+
+        $margen = fn (string $campo, int $siempre): int => is_numeric($config[$campo] ?? null)
+            ? max(self::MARGEN_MINIMO, min(self::MARGEN_MAXIMO, (int) round((float) $config[$campo])))
+            : $siempre;
 
         $plantilla = $config['plantilla'] ?? null;
         $color = $config['color'] ?? null;
@@ -66,6 +80,9 @@ class DisenoComprobante
             'mostrar_codigo' => filter_var($config['mostrar_codigo'] ?? false, FILTER_VALIDATE_BOOLEAN),
             'pie' => $texto('pie', 500),
             'tamano' => is_numeric($config['tamano'] ?? null) ? max(self::TAMANO_MINIMO, min(self::TAMANO_MAXIMO, (int) round((float) $config['tamano']))) : 100,
+            'margen_superior' => $margen('margen_superior', 12),
+            'margen_lateral' => $margen('margen_lateral', 14),
+            'descripcion_mayusculas' => filter_var($config['descripcion_mayusculas'] ?? false, FILTER_VALIDATE_BOOLEAN),
             'reportes' => filter_var($config['reportes'] ?? false, FILTER_VALIDATE_BOOLEAN),
         ];
     }
@@ -75,7 +92,7 @@ class DisenoComprobante
     {
         $normal = self::normalizar($config);
 
-        return $normal === self::PREDETERMINADO ? null : $normal;
+        return $normal == self::PREDETERMINADO ? null : $normal;
     }
 
     /** Reglas de validación de los campos, con el prefijo del formulario ("pdf_config."). */
@@ -91,6 +108,9 @@ class DisenoComprobante
             $prefijo.'pie' => ['nullable', 'string', 'max:500'],
             $prefijo.'tamano' => ['nullable', 'integer', 'between:'.self::TAMANO_MINIMO.','.self::TAMANO_MAXIMO],
             $prefijo.'reportes' => ['nullable', 'boolean'],
+            $prefijo.'margen_superior' => ['nullable', 'integer', 'between:'.self::MARGEN_MINIMO.','.self::MARGEN_MAXIMO],
+            $prefijo.'margen_lateral' => ['nullable', 'integer', 'between:'.self::MARGEN_MINIMO.','.self::MARGEN_MAXIMO],
+            $prefijo.'descripcion_mayusculas' => ['nullable', 'boolean'],
         ];
     }
 
@@ -103,6 +123,10 @@ class DisenoComprobante
             $prefijo.'correo.email' => 'Escribe un correo válido para el comprobante.',
             $prefijo.'correo.max' => 'El correo no debe pasar de 120 caracteres.',
             $prefijo.'pie.max' => 'El texto al pie del comprobante no debe pasar de 500 caracteres.',
+            $prefijo.'margen_superior.integer' => 'El margen va de '.self::MARGEN_MINIMO.' a '.self::MARGEN_MAXIMO.' mm.',
+            $prefijo.'margen_superior.between' => 'El margen va de '.self::MARGEN_MINIMO.' a '.self::MARGEN_MAXIMO.' mm.',
+            $prefijo.'margen_lateral.integer' => 'El margen va de '.self::MARGEN_MINIMO.' a '.self::MARGEN_MAXIMO.' mm.',
+            $prefijo.'margen_lateral.between' => 'El margen va de '.self::MARGEN_MINIMO.' a '.self::MARGEN_MAXIMO.' mm.',
             $prefijo.'tamano.integer' => 'El tamaño de letra va de '.self::TAMANO_MINIMO.' a '.self::TAMANO_MAXIMO.' %.',
             $prefijo.'tamano.between' => 'El tamaño de letra va de '.self::TAMANO_MINIMO.' a '.self::TAMANO_MAXIMO.' %.',
         ];

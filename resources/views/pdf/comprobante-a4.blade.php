@@ -104,10 +104,10 @@
         .totales .fila-total td { border-top: 1px solid {{ $color }}; padding-top: 5px; background: {{ $conColor ? $color : '#f4f4f5' }}; color: {{ $conColor ? $sobreColor : '#1c1917' }}; }
         @endif
         @if (! empty($previa))
-        /* vista previa en pantalla: los márgenes que en el PDF pone la hoja. wkhtmltopdf reparte el ancho útil de
-           la A4 (182 mm) en 859 px, así que la hoja entera mide 991 px y sus márgenes de 12 y 14 mm, 57 y 66 px */
+        /* vista previa en pantalla: los márgenes que en el PDF pone la hoja. La hoja A4 (210 mm) se dibuja en
+           991 px, así que cada milímetro de margen son 4.72 px */
         html { background: #fff; zoom: {{ $ampliacion }}; }
-        body { padding: {{ round(57 / $ampliacion, 1) }}px {{ round(66 / $ampliacion, 1) }}px; }
+        body { padding: {{ round($diseno['margen_superior'] * 4.72 / $ampliacion, 1) }}px {{ round($diseno['margen_lateral'] * 4.72 / $ampliacion, 1) }}px; }
         @endif
     </style>
 </head>
@@ -267,7 +267,7 @@
                         @endif
                         <td class="centrado">{{ rtrim(rtrim(number_format($detalle->cantidad, 3), '0'), '.') }}</td>
                         <td class="centrado">{{ trim((string) $detalle->unidad_codigo) ?: 'NIU' }}</td>
-                        <td>{{ $detalle->descripcion }}@if ($detalle->textoSeries() !== '')<div style="word-break: break-all;">{{ $detalle->textoSeries() }}</div>@endif</td>
+                        <td>{{ $diseno['descripcion_mayusculas'] ? mb_strtoupper((string) $detalle->descripcion) : $detalle->descripcion }}@if ($detalle->textoSeries() !== '')<div style="word-break: break-all;">{{ $detalle->textoSeries() }}</div>@endif</td>
                         <td class="num">{{ number_format($detalle->precio_unitario, 2) }}</td>
                         <td class="num">{{ (float) $detalle->descuento > 0 ? number_format($detalle->descuento, 2) : '—' }}</td>
                         <td class="num">{{ number_format($detalle->total, 2) }}</td>

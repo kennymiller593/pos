@@ -34,6 +34,9 @@ const form = useForm({
         mostrar_codigo: !!props.empresa.pdf_config?.mostrar_codigo,
         pie: props.empresa.pdf_config?.pie ?? '',
         tamano: props.empresa.pdf_config?.tamano ?? 100,
+        margen_superior: props.empresa.pdf_config?.margen_superior ?? 12,
+        margen_lateral: props.empresa.pdf_config?.margen_lateral ?? 14,
+        descripcion_mayusculas: !!props.empresa.pdf_config?.descripcion_mayusculas,
         reportes: !!props.empresa.pdf_config?.reportes,
     },
     mezclas_activo: !!props.empresa.mezclas_activo,
@@ -97,11 +100,22 @@ const ajustarTamanoPdf = (valor) => {
     const numero = Math.round(Number(valor))
     form.pdf_config.tamano = Number.isFinite(numero) && numero > 0 ? Math.min(TAMANO_PDF.maximo, Math.max(TAMANO_PDF.minimo, numero)) : 100
 }
+// márgenes de la hoja en milímetros (los de siempre: 12 arriba y 14 a los lados)
+const MARGEN_PDF = { minimo: 3, maximo: 25 }
+const MARGENES_PDF = [
+    { campo: 'margen_superior', nombre: 'Margen de arriba', siempre: 12 },
+    { campo: 'margen_lateral', nombre: 'Margen de los lados', siempre: 14 },
+]
+const ajustarMargenPdf = (campo, valor, siempre) => {
+    const numero = Math.round(Number(valor))
+    form.pdf_config[campo] = Number.isFinite(numero) && String(valor).trim() !== '' ? Math.min(MARGEN_PDF.maximo, Math.max(MARGEN_PDF.minimo, numero)) : siempre
+}
 const colorPdfPropio = computed(() => !!form.pdf_config.color && !COLORES_MENU.some((c) => c.valor.toLowerCase() === form.pdf_config.color.toLowerCase()))
 const consultaPrevia = () => {
     const consulta = new URLSearchParams()
     for (const [campo, valor] of Object.entries(form.pdf_config)) {
         if (typeof valor === 'boolean') valor && consulta.set(campo, '1')
+        else if (typeof valor === 'number') consulta.set(campo, String(valor))
         else if (valor !== null && String(valor).trim() !== '') consulta.set(campo, String(valor).trim())
     }
     return consulta.toString()
@@ -822,6 +836,35 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <p v-else class="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">100 % es el tamaño de siempre. De {{ TAMANO_PDF.minimo }} a {{ TAMANO_PDF.maximo }} %.</p>
                         </div>
 
+                        <div class="grid grid-cols-2 gap-4" data-pdf-margenes>
+                            <div v-for="m in MARGENES_PDF" :key="m.campo">
+                                <label :class="claseLabel" :for="`pdf_${m.campo}`">{{ m.nombre }}</label>
+                                <div class="inline-flex h-10 items-stretch overflow-hidden rounded-xl border border-stone-300 bg-white dark:border-neutral-700 dark:bg-neutral-950">
+                                    <button
+                                        type="button" class="grid w-9 place-items-center text-lg font-medium hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-neutral-800"
+                                        :disabled="form.pdf_config[m.campo] <= MARGEN_PDF.minimo" :aria-label="`${m.nombre}: menos`" :data-pdf-margen-menos="m.campo"
+                                        @click="ajustarMargenPdf(m.campo, Number(form.pdf_config[m.campo]) - 1, m.siempre)"
+                                    >−</button>
+                                    <div class="flex items-center border-x border-stone-300 px-2 dark:border-neutral-700">
+                                        <input
+                                            :id="`pdf_${m.campo}`" :value="form.pdf_config[m.campo]" type="number" inputmode="numeric" :min="MARGEN_PDF.minimo" :max="MARGEN_PDF.maximo"
+                                            class="w-8 [appearance:textfield] border-0 bg-transparent p-0 text-center text-sm font-semibold tabular-nums focus:ring-0 focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                                            :data-pdf-margen="m.campo"
+                                            @change="ajustarMargenPdf(m.campo, $event.target.value, m.siempre); $event.target.value = form.pdf_config[m.campo]"
+                                        />
+                                        <span class="text-sm text-neutral-500">mm</span>
+                                    </div>
+                                    <button
+                                        type="button" class="grid w-9 place-items-center text-lg font-medium hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-neutral-800"
+                                        :disabled="form.pdf_config[m.campo] >= MARGEN_PDF.maximo" :aria-label="`${m.nombre}: más`" :data-pdf-margen-mas="m.campo"
+                                        @click="ajustarMargenPdf(m.campo, Number(form.pdf_config[m.campo]) + 1, m.siempre)"
+                                    >+</button>
+                                </div>
+                                <p v-if="form.errors[`pdf_config.${m.campo}`]" :class="claseError">{{ form.errors[`pdf_config.${m.campo}`] }}</p>
+                            </div>
+                            <p class="col-span-2 -mt-2 text-xs text-neutral-400 dark:text-neutral-500">Espacio en blanco al borde de la hoja. Los de siempre: 12 y 14 mm.</p>
+                        </div>
+
                         <div>
                             <label :class="claseLabel" for="pdf_lema">Frase bajo el nombre <span class="font-normal text-neutral-400">(opcional)</span></label>
                             <input id="pdf_lema" v-model="form.pdf_config.lema" type="text" maxlength="160" :class="claseInput" placeholder="Ej.: Venta de aceites, filtros y lubricantes" data-pdf-lema />
@@ -847,6 +890,15 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <span class="block text-xs text-neutral-500 dark:text-neutral-400">Agrega la columna "Código" a la tabla.</span>
                             </span>
                             <input v-model="form.pdf_config.mostrar_codigo" type="checkbox" class="peer sr-only" data-pdf-codigo />
+                            <span :class="claseInterruptor" />
+                        </label>
+
+                        <label class="flex cursor-pointer items-center gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                            <span class="min-w-0 flex-1">
+                                <span class="block text-sm font-semibold">Nombre del producto en MAYÚSCULAS</span>
+                                <span class="block text-xs text-neutral-500 dark:text-neutral-400">La descripción de cada producto sale toda en mayúsculas.</span>
+                            </span>
+                            <input v-model="form.pdf_config.descripcion_mayusculas" type="checkbox" class="peer sr-only" data-pdf-mayusculas />
                             <span :class="claseInterruptor" />
                         </label>
 
