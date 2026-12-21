@@ -65,6 +65,8 @@ class EmpresaController extends Controller
                 // opción: dato adicional de la venta con el nombre que elige la empresa ("Placa", "Mesa"…)
                 'dato_extra_activo' => (bool) $empresa->dato_extra_activo,
                 'dato_extra_nombre' => $empresa->dato_extra_nombre,
+                // opción: editar la descripción de una línea al vender
+                'descripcion_venta_activo' => (bool) $empresa->descripcion_venta_activo,
                 // opción: órdenes de compra y de servicio a proveedores, y quién las firma
                 'ordenes_compra_activo' => (bool) $empresa->ordenes_compra_activo,
                 'orden_firma_nombre' => $empresa->orden_firma_nombre,
@@ -191,6 +193,7 @@ class EmpresaController extends Controller
             'compras_contable_activo' => ['nullable', 'boolean'],
             'orden_cliente_activo' => ['nullable', 'boolean'],
             'dato_extra_activo' => ['nullable', 'boolean'],
+            'descripcion_venta_activo' => ['nullable', 'boolean'],
             'dato_extra_nombre' => ['nullable', 'string', 'max:'.DatoExtra::MAXIMO_NOMBRE],
             'ordenes_compra_activo' => ['nullable', 'boolean'],
             'orden_firma_nombre' => ['nullable', 'string', 'max:120'],
@@ -281,6 +284,12 @@ class EmpresaController extends Controller
             $datos['orden_cliente_activo'] = $request->boolean('orden_cliente_activo');
         } else {
             unset($datos['orden_cliente_activo']);
+        }
+        // editar la descripción al vender: igual, solo si el formulario lo envía y cambia
+        if ($request->has('descripcion_venta_activo') && $request->boolean('descripcion_venta_activo') !== (bool) $empresa->descripcion_venta_activo) {
+            $datos['descripcion_venta_activo'] = $request->boolean('descripcion_venta_activo');
+        } else {
+            unset($datos['descripcion_venta_activo']);
         }
         // dato adicional de la venta: el interruptor y su nombre, solo si el formulario los envía. Para tenerlo
         // encendido hace falta el nombre: es la etiqueta que ve el cajero y la que sale impresa

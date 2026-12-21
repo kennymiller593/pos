@@ -4,6 +4,8 @@ import { Link, router, useForm, usePage } from '@inertiajs/vue3'
 import { StorageSerializers, useIntersectionObserver, useMediaQuery, useResizeObserver, useStorage, watchDebounced } from '@vueuse/core'
 import {
     BadgePercent,
+    Check,
+    PencilLine,
     Banknote,
     CheckCircle2,
     ClipboardList,
@@ -87,6 +89,8 @@ const props = defineProps({
     ordenCliente: { type: Boolean, default: false },
     // dato adicional de la venta (opción de la empresa): su nombre ("Placa"), o null si no la usa
     datoExtra: { type: String, default: null },
+    // opción de la empresa: cada línea del carrito tiene un lápiz para cambiar su descripción en esa venta
+    descripcionVenta: { type: Boolean, default: false },
 })
 
 const page = usePage()
@@ -405,11 +409,14 @@ function agregar(producto, presentacion = null, conSonido = true) {
         }
     }
 
-    const existente = carrito.value.find((i) => i.presentacion.id === presentacion.id)
+    // una línea con descripción propia ("SERVICIO DE ESCAPE") no se junta: el mismo producto entra como otra línea
+    const existente = carrito.value.find((i) => i.presentacion.id === presentacion.id && !i.descripcion)
     if (existente) {
         existente.cantidad = Math.round((Number(existente.cantidad) + cantidad) * 1000) / 1000
     } else {
-        carrito.value.push({ producto, presentacion, cantidad, precio: '', precioCotizado: null, descuento: '', conDescuento: false })
+        // (si ya hay una línea de este producto con descripción propia, la nueva lleva su propia clave de lista)
+        const repetida = carrito.value.some((i) => i.presentacion.id === presentacion.id)
+        carrito.value.push({ producto, presentacion, cantidad, precio: '', precioCotizado: null, descuento: '', conDescuento: false, ...(repetida ? { uid: nuevaClave() } : {}) })
     }
     if (conSonido) pitido('ok')
     return true
@@ -615,6 +622,56 @@ function leerCodigoCamara(codigo) {
     return { ok: true, mensaje: `${producto.nombre} agregado`, detalle: dinero(precioUnitario(item)) }
 }
 
+// ---- editar una línea (opción de la empresa): descripción, precio y cantidad solo para esta venta ----
+const claveLinea = (item) => item.uid ?? item.presentacion.id
+// el nombre con que sale la línea si nadie lo cambia: el producto y, si la presentación tiene nombre propio, entre paréntesis
+function descripcionBase(item) {
+    const presentacion = String(item.presentacion.nombre ?? '').trim()
+    const producto = String(item.producto.nombre ?? '').trim()
+    return !presentacion || presentacion === 'Unidad' || presentacion.toLowerCase() === producto.toLowerCase() ? producto : `${producto} (${presentacion})`
+}
+const nombreLinea = (item) => item.descripcion || item.producto.nombre
+const puedeEditarLinea = computed(() => props.descripcionVenta && puede('pos.precio_manual'))
+// "guardar también en el producto": con permiso de editar productos y solo si la línea sale con el nombre del producto tal cual
+const puedeGuardarEnProducto = (item) => puede('productos.gestionar') && descripcionBase(item) === String(item.producto.nombre ?? '').trim()
+const edicionLinea = ref(null) // { item, descripcion, precio, cantidad, guardar }
+
+// importe de la línea con lo que hay escrito en la ventana (precio × cantidad)
+const importeEdicionLinea = computed(() => {
+    const e = edicionLinea.value
+    if (!e) return 0
+    const precio = Number(String(e.precio ?? '').replace(',', '.'))
+    const cantidad = Number(e.cantidad)
+    return precio > 0 && cantidad > 0 ? Math.round(precio * cantidad * 100) / 100 : 0
+})
+
+function abrirEdicionLinea(item) {
+    edicionLinea.value = { item, descripcion: item.descripcion || descripcionBase(item), precio: textoPrecio(item), cantidad: Number(item.cantidad), guardar: !!item.guardar }
+    nextTick(() => document.getElementById('pos_linea_descripcion')?.select())
+}
+
+function aplicarEdicionLinea() {
+    const edicion = edicionLinea.value
+    if (!edicion) return
+    const item = edicion.item
+    const texto = String(edicion.descripcion ?? '').replace(/\s+/g, ' ').trim()
+    item.descripcion = texto && texto !== descripcionBase(item) ? texto : ''
+    if (item.descripcion && !item.uid) item.uid = nuevaClave()
+
+    const precio = Number(String(edicion.precio ?? '').replace(',', '.'))
+    if (precio > 0) {
+        item.precio = String(Math.round(precio * 100) / 100)
+        normalizarPrecio(item)
+    }
+    const cantidad = Number(edicion.cantidad)
+    if (!conSerie(item) && cantidad > 0) {
+        item.cantidad = item.producto.permite_fraccion ? Math.round(cantidad * 1000) / 1000 : Math.max(1, Math.round(cantidad))
+    }
+    // guardar en el producto solo tiene sentido si algo cambió: el nombre o el precio
+    item.guardar = !!edicion.guardar && puedeGuardarEnProducto(item) && (!!item.descripcion || precioManual(item) !== null)
+    edicionLinea.value = null
+}
+
 function quitar(indice) {
     carrito.value.splice(indice, 1)
 }
@@ -622,7 +679,7 @@ function quitar(indice) {
 function cambiarPresentacion(item, presentacionId) {
     const nueva = item.producto.presentaciones.find((p) => p.id === presentacionId)
     if (!nueva) return
-    const existente = carrito.value.find((i) => i !== item && i.presentacion.id === nueva.id)
+    const existente = item.descripcion ? null : carrito.value.find((i) => i !== item && i.presentacion.id === nueva.id && !i.descripcion)
     if (existente) {
         if (conSerie(item)) {
             existente.series = [...(existente.series ?? []), ...(item.series ?? [])]
@@ -795,6 +852,9 @@ if (props.productos.length && carritoGuardado.value.length) {
                     precioCotizado: monedaCaducada ? null : (guardado.precioCotizado ?? null),
                     descuento: monedaCaducada ? '' : (guardado.descuento ?? ''),
                     conDescuento: !monedaCaducada && !!guardado.conDescuento,
+                    // descripción escrita para esta venta (solo con la opción de la empresa)
+                    ...(props.descripcionVenta && guardado.descripcion ? { descripcion: String(guardado.descripcion), guardar: !!guardado.guardar } : {}),
+                    ...(guardado.uid ? { uid: guardado.uid } : {}),
                     // unidades elegidas (si ya se vendieron en otra caja, el servidor lo dice al cobrar)
                     ...(producto.controla_serie ? { series: Array.isArray(guardado.series) ? guardado.series : [] } : {}),
                 })
@@ -814,6 +874,9 @@ watch(carrito, (items) => {
         descuento: i.descuento,
         conDescuento: i.conDescuento,
         series: i.series,
+        descripcion: i.descripcion || undefined,
+        guardar: i.guardar || undefined,
+        uid: i.uid,
     }))
     // carrito vacío: ya no se está vendiendo ninguna cotización ni entregando un pedido
     if (!items.length) {
@@ -1706,6 +1769,9 @@ function cobrar() {
             descuento: descuentoTotalItem(i) > 0 ? Number(descuentoTotalItem(i).toFixed(2)) : 0,
             // solo en productos que controlan serie / IMEI: el id de cada unidad que se entrega
             ...(conSerie(i) ? { series: (i.series ?? []).map((s) => s.id) } : {}),
+            // descripción escrita para esta venta y "guardar también en el producto" (solo con la opción)
+            ...(props.descripcionVenta && i.descripcion ? { descripcion: i.descripcion } : {}),
+            ...(props.descripcionVenta && i.guardar ? { guardar: true } : {}),
         })),
         pagos: esCredito || sinSaldo.value
             ? []
@@ -1862,7 +1928,7 @@ const claseInput =
                         <div
                             v-for="(item, i) in carrito"
                             :id="`escaner-item-${item.presentacion.id}`"
-                            :key="item.presentacion.id"
+                            :key="claveLinea(item)"
                             class="flex items-center gap-3 rounded-2xl border bg-white p-2.5 transition-colors dark:bg-neutral-900"
                             :class="ultimoEscaneado === item.presentacion.id
                                 ? 'border-emerald-400 ring-2 ring-emerald-400/25'
@@ -1873,7 +1939,7 @@ const claseInput =
                                 <Package v-else class="size-5" />
                             </div>
                             <div class="min-w-0 flex-1">
-                                <p class="truncate text-sm font-semibold">{{ item.producto.nombre }}</p>
+                                <p class="truncate text-sm font-semibold">{{ nombreLinea(item) }}</p>
                                 <p class="truncate text-xs text-neutral-500 dark:text-neutral-400">
                                     {{ dinero(precioUnitario(item)) }} c/u<template v-if="item.producto.presentaciones.length > 1"> · {{ item.presentacion.nombre }}</template>
                                 </p>
@@ -2323,17 +2389,38 @@ const claseInput =
                         </div>
                         <div
                             v-for="(item, i) in carrito"
-                            :key="item.presentacion.id"
+                            :key="claveLinea(item)"
                             class="border-b border-stone-100 p-3.5 last:border-0 dark:border-neutral-800"
+                            data-pos-linea
                         >
                             <div class="flex items-start justify-between gap-2">
-                                <p class="min-w-0 flex-1 text-sm leading-tight font-medium">{{ item.producto.nombre }}</p>
+                                <div class="min-w-0 flex-1">
+                                    <p class="text-sm leading-tight font-medium break-words" data-pos-linea-nombre>{{ nombreLinea(item) }}</p>
+                                    <!-- descripción cambiada para esta venta: debajo, el producto del que sale -->
+                                    <p v-if="item.descripcion" class="mt-0.5 text-[11px] leading-tight text-neutral-500 dark:text-neutral-400">
+                                        {{ item.producto.nombre }}<template v-if="item.guardar"> · se guardará en el producto</template>
+                                    </p>
+                                </div>
                                 <div class="shrink-0 text-right">
                                     <p class="text-sm font-semibold">{{ dinero(subtotalItem(item)) }}</p>
                                     <p v-if="descuentoTotalItem(item) > 0 && !descuentoInvalido(item)" class="text-[11px] text-amber-600 dark:text-amber-400">
                                         −{{ dinero(descuentoTotalItem(item)) }}
                                     </p>
                                 </div>
+                                <button
+                                    v-if="puedeEditarLinea"
+                                    type="button"
+                                    class="shrink-0 rounded-lg p-1 transition-colors"
+                                    :class="item.descripcion
+                                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                                        : 'text-neutral-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-400'"
+                                    title="Editar descripción y precio para esta venta"
+                                    :aria-label="`Editar ${nombreLinea(item)}`"
+                                    data-pos-linea-editar
+                                    @click="abrirEdicionLinea(item)"
+                                >
+                                    <PencilLine class="size-4" />
+                                </button>
                                 <button
                                     class="shrink-0 rounded-lg p-1 text-neutral-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                                     @click="quitar(i)"
@@ -2616,6 +2703,119 @@ const claseInput =
             @confirmar="confirmarSeries"
             @cerrar="seriesDe = null"
         />
+
+        <!-- ============ Editar una línea: descripción, precio y cantidad solo para esta venta ============ -->
+        <Teleport to="body">
+            <div v-if="edicionLinea" class="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4" data-pos-linea-modal @keydown.esc="edicionLinea = null">
+                <div class="fixed inset-0 bg-neutral-950/60" @click="edicionLinea = null" />
+                <form
+                    class="relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-stone-200 bg-white text-neutral-900 shadow-2xl sm:max-w-md sm:rounded-2xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    @submit.prevent="aplicarEdicionLinea"
+                >
+                    <!-- cabecera: el producto del que sale la línea -->
+                    <div class="flex items-center gap-3 border-b border-stone-100 px-4 py-3 sm:px-5 dark:border-neutral-800">
+                        <div class="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-stone-100 text-neutral-400 dark:bg-neutral-800 dark:text-neutral-500">
+                            <img v-if="edicionLinea.item.producto.imagen_url" :src="edicionLinea.item.producto.imagen_url" alt="" class="size-full bg-white object-contain" />
+                            <Package v-else class="size-5" />
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <p class="text-[11px] font-semibold tracking-wider text-neutral-500 uppercase dark:text-neutral-400">Editar línea</p>
+                            <p class="truncate text-sm font-semibold">{{ edicionLinea.item.producto.nombre }}</p>
+                        </div>
+                        <span class="shrink-0 text-right text-xs text-neutral-500 dark:text-neutral-400">
+                            Lista<br /><span class="font-semibold text-neutral-800 tabular-nums dark:text-neutral-200">{{ dinero(precioLista(edicionLinea.item)) }}</span>
+                        </span>
+                        <button type="button" class="-mr-1.5 grid size-9 shrink-0 place-items-center rounded-lg text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200" title="Cerrar" @click="edicionLinea = null">
+                            <X class="size-5" />
+                        </button>
+                    </div>
+
+                    <div class="scroll-fino min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+                        <div class="flex items-baseline justify-between gap-3">
+                            <label class="text-sm font-medium" for="pos_linea_descripcion">Descripción en el comprobante</label>
+                            <button
+                                v-if="edicionLinea.descripcion !== descripcionBase(edicionLinea.item)"
+                                type="button" class="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-neutral-500 hover:text-emerald-700 dark:text-neutral-400 dark:hover:text-emerald-400"
+                                @click="edicionLinea.descripcion = descripcionBase(edicionLinea.item)"
+                            >
+                                <RotateCcw class="size-3" />
+                                Original
+                            </button>
+                        </div>
+                        <textarea
+                            id="pos_linea_descripcion" v-model="edicionLinea.descripcion" rows="2" maxlength="200" autocomplete="off"
+                            class="mt-1.5 w-full resize-none rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-base leading-snug font-medium placeholder-neutral-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none sm:text-sm dark:border-neutral-700 dark:bg-neutral-950"
+                            data-pos-linea-descripcion
+                            @keydown.enter.prevent="aplicarEdicionLinea"
+                        />
+
+                        <div class="mt-4 flex items-end gap-3">
+                            <div class="min-w-0 flex-1">
+                                <label class="mb-1.5 block text-sm font-medium" for="pos_linea_precio">Precio unitario</label>
+                                <div class="relative">
+                                    <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-medium text-neutral-500 dark:text-neutral-400">{{ simbolo }}</span>
+                                    <input
+                                        id="pos_linea_precio" v-model="edicionLinea.precio" type="text" inputmode="decimal" autocomplete="off"
+                                        class="h-12 w-full rounded-xl border border-stone-300 bg-white pr-3 pl-10 text-lg font-semibold tabular-nums focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                                        data-pos-linea-precio
+                                        @focus="$event.target.select()"
+                                    />
+                                </div>
+                            </div>
+                            <div class="shrink-0">
+                                <label class="mb-1.5 block text-sm font-medium" for="pos_linea_cantidad">Cantidad</label>
+                                <div class="flex h-12 items-stretch overflow-hidden rounded-xl border border-stone-300 dark:border-neutral-700">
+                                    <button
+                                        type="button" class="grid w-11 place-items-center text-neutral-600 hover:bg-stone-100 disabled:pointer-events-none disabled:opacity-30 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        :disabled="conSerie(edicionLinea.item) || Number(edicionLinea.cantidad) <= 1" aria-label="Menos"
+                                        @click="edicionLinea.cantidad = Math.max(1, Number(edicionLinea.cantidad) - 1)"
+                                    >
+                                        <Minus class="size-4" />
+                                    </button>
+                                    <input
+                                        id="pos_linea_cantidad" v-model="edicionLinea.cantidad" type="number" min="0"
+                                        :step="edicionLinea.item.producto.permite_fraccion ? '0.001' : '1'" :disabled="conSerie(edicionLinea.item)"
+                                        class="sin-flechas w-14 border-x border-stone-200 bg-white text-center text-lg font-semibold tabular-nums focus:outline-none disabled:text-neutral-500 dark:border-neutral-700 dark:bg-neutral-950"
+                                        data-pos-linea-cantidad
+                                    />
+                                    <button
+                                        type="button" class="grid w-11 place-items-center text-neutral-600 hover:bg-stone-100 disabled:pointer-events-none disabled:opacity-30 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        :disabled="conSerie(edicionLinea.item)" aria-label="Más"
+                                        @click="edicionLinea.cantidad = Number(edicionLinea.cantidad || 0) + 1"
+                                    >
+                                        <Plus class="size-4" />
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- guardar también en el catálogo: interruptor, apagado por defecto -->
+                        <label v-if="puedeGuardarEnProducto(edicionLinea.item)" class="mt-4 flex cursor-pointer items-center gap-3 border-t border-dashed border-stone-200 pt-4 dark:border-neutral-800">
+                            <span class="min-w-0 flex-1">
+                                <span class="block text-sm font-medium">Guardar en el producto</span>
+                                <span class="block text-xs text-neutral-500 dark:text-neutral-400">
+                                    {{ edicionLinea.guardar ? 'Al cobrar, el producto queda con este nombre y precio.' : 'Solo cambia esta venta.' }}
+                                </span>
+                            </span>
+                            <input v-model="edicionLinea.guardar" type="checkbox" class="peer sr-only" data-pos-linea-guardar />
+                            <span class="relative h-6 w-11 shrink-0 rounded-full bg-stone-300 transition-colors after:absolute after:top-0.5 after:left-0.5 after:size-5 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-amber-500 peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-400/50 dark:bg-neutral-700" />
+                        </label>
+                    </div>
+
+                    <!-- pie: importe de la línea y aplicar -->
+                    <div class="flex items-center gap-3 border-t border-stone-200 bg-stone-50 px-4 py-3 sm:px-5 dark:border-neutral-800 dark:bg-neutral-950/60">
+                        <div class="min-w-0 flex-1">
+                            <p class="text-[11px] font-semibold tracking-wider text-neutral-500 uppercase dark:text-neutral-400">Importe</p>
+                            <p class="truncate text-xl leading-tight font-bold tabular-nums" data-pos-linea-importe>{{ dinero(importeEdicionLinea) }}</p>
+                        </div>
+                        <button type="submit" class="inline-flex h-12 shrink-0 items-center gap-2 rounded-xl bg-emerald-600 px-6 text-sm font-semibold text-white hover:bg-emerald-700" data-pos-linea-listo>
+                            <Check class="size-4" />
+                            Aplicar
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </Teleport>
 
         <!-- ============ La serie escaneada está en más de un producto: elegir cuál ============ -->
         <Teleport to="body">

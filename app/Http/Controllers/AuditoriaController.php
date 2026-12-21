@@ -17,6 +17,7 @@ class AuditoriaController extends Controller
         'venta.precio_modificado' => 'Venta con precio modificado',
         'venta.tipo_cambio_manual' => 'Venta en dólares con tipo de cambio manual',
         'producto.precio_actualizado' => 'Precio de producto cambiado',
+        'producto.nombre_actualizado' => 'Nombre de producto cambiado en una venta',
         'usuario.creado' => 'Usuario creado',
         'usuario.actualizado' => 'Usuario actualizado',
         'caja.cierre_con_diferencia' => 'Cierre de caja con diferencia',
@@ -99,6 +100,7 @@ class AuditoriaController extends Controller
                 '%s por US$ %s con tipo de cambio %s escrito a mano (no había oficial)',
                 $d['comprobante'] ?? '?', number_format((float) ($d['total'] ?? 0), 2), number_format((float) ($d['tipo_cambio'] ?? 0), 3)
             ),
+            'producto.nombre_actualizado' => sprintf('"%s" pasó a llamarse "%s"', $d['de'] ?? '?', $d['a'] ?? '?'),
             'producto.precio_actualizado' => ($d['producto'] ?? '?').': '.collect($d['cambios'] ?? [])
                 ->map(fn ($c) => sprintf('%s de %s a %s', $c['presentacion'], $soles($c['de']), $soles($c['a'])))
                 ->implode('; '),

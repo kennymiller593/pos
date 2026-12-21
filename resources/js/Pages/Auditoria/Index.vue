@@ -18,6 +18,7 @@ const COLORES_ACCION = {
     'comprobante.anulado': 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-400',
     'venta.precio_modificado': 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
     'producto.precio_actualizado': 'bg-sky-100 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300',
+    'producto.nombre_actualizado': 'bg-sky-100 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300',
     'usuario.creado': 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300',
     'usuario.actualizado': 'bg-violet-100 text-violet-800 dark:bg-violet-500/15 dark:text-violet-300',
     'caja.cierre_con_diferencia': 'bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300',

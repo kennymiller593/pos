@@ -30,6 +30,7 @@ use App\Services\VarianteService;
 use App\Services\VentaService;
 use App\Support\ContextoSucursal;
 use App\Support\DatoExtra;
+use App\Support\DescripcionVenta;
 use App\Support\Detracciones;
 use App\Support\DocumentoIdentidad;
 use App\Support\Moneda;
@@ -141,6 +142,8 @@ class PosController extends Controller
             ...($request->user()->empresa->orden_cliente_activo ? ['ordenCliente' => true] : []),
             // solo con la opción: el cobro muestra el dato adicional con el nombre que eligió la empresa ("Placa")
             ...(($datoExtra = DatoExtra::nombreDe($request->user()->empresa)) !== null ? ['datoExtra' => $datoExtra] : []),
+            // solo con la opción: cada línea del carrito tiene un lápiz para cambiar su descripción en esa venta
+            ...($request->user()->empresa->descripcion_venta_activo ? ['descripcionVenta' => true] : []),
             // QR de Yape/Plin para mostrar al cliente: el de la sucursal de la caja o, si no tiene, el de la empresa
             'cobrosQr' => app(CobroQrService::class)->de($request->user()->empresa, $apertura->caja->sucursal),
             'tiposDocumento' => TipoDocumentoIdentidad::orderBy('codigo')->get(['codigo', 'nombre']),
@@ -599,7 +602,13 @@ class PosController extends Controller
             ...($empresa->orden_cliente_activo ? ['orden_compra_cliente' => OrdenCliente::reglas()] : []),
             // dato adicional de la venta ("Placa"…): igual, solo en empresas con la opción
             ...(DatoExtra::nombreDe($empresa) !== null ? ['dato_extra' => ['nullable', 'string', 'max:'.DatoExtra::MAXIMO_VALOR]] : []),
+            // descripción escrita al vender y "guardar también en el producto": igual, solo en empresas con la opción
+            ...($empresa->descripcion_venta_activo ? [
+                'items.*.descripcion' => ['nullable', 'string', 'max:'.DescripcionVenta::MAXIMO],
+                'items.*.guardar' => ['nullable', 'boolean'],
+            ] : []),
         ], [
+            'items.*.descripcion.max' => 'La descripción no debe pasar de '.DescripcionVenta::MAXIMO.' caracteres.',
             'dato_extra.max' => 'Ese dato no debe pasar de '.DatoExtra::MAXIMO_VALOR.' caracteres.',
             ...OrdenCliente::mensajes(),
             'retencion.aplicar.required_with' => 'Indica si la venta lleva retención.',
@@ -666,6 +675,25 @@ class PosController extends Controller
         unset($datos['dato_extra']);
         if ($datoExtra !== null) {
             $datos['dato_extra'] = $datoExtra;
+        }
+
+        // descripción escrita al vender: cada línea queda en su forma mínima (sin la opción el validador ya no las trae)
+        if ($empresa->descripcion_venta_activo) {
+            $datos['items'] = array_map(function (array $item) {
+                $descripcion = DescripcionVenta::limpiar($item['descripcion'] ?? null);
+                $guardar = filter_var($item['guardar'] ?? false, FILTER_VALIDATE_BOOLEAN);
+                unset($item['descripcion'], $item['guardar']);
+
+                return $item + ($descripcion !== null ? ['descripcion' => $descripcion] : []) + ($guardar ? ['guardar' => true] : []);
+            }, $datos['items']);
+
+            $items = collect($datos['items']);
+            if ($items->contains(fn ($i) => isset($i['descripcion'])) && ! $request->user()->can('pos.precio_manual')) {
+                return back()->with('error', 'Tu rol no puede cambiar la descripción de un producto en la venta. Pide a un administrador o cajero que lo haga.');
+            }
+            if ($items->contains(fn ($i) => isset($i['guardar'])) && ! $request->user()->can('productos.gestionar')) {
+                return back()->with('error', 'Tu rol no puede editar productos: quita la marca "Guardar también en el producto".');
+            }
         }
 
         // la misma venta enviada dos veces (doble clic, recarga, respuesta que no llegó) se registra una sola vez:

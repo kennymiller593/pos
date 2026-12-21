@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, ExternalLink, FileKey, FileText, FlaskConical, ImageIcon, Landmark, Palette, Plug, QrCode, ScanBarcode, Shirt, SlidersHorizontal, Store, Tag, Trash2, Upload } from '@lucide/vue'
+import { BadgePercent, Building2, Calculator, ChevronRight, CircleDollarSign, ClipboardCheck, ClipboardList, ExternalLink, FileKey, FileText, FlaskConical, ImageIcon, Landmark, Palette, PencilLine, Plug, QrCode, ScanBarcode, Shirt, SlidersHorizontal, Store, Tag, Trash2, Upload } from '@lucide/vue'
 import { claseInterruptor } from '@/Components/Tienda/clases'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { COLORES_MENU, ZONAS_MENU, previaColorMenu, previaZonaMenu } from '@/composables/colorMenu'
@@ -52,6 +52,7 @@ const form = useForm({
     orden_cliente_activo: !!props.empresa.orden_cliente_activo,
     // dato adicional de la venta con nombre propio ("Placa", "Mesa"…)
     dato_extra_activo: !!props.empresa.dato_extra_activo,
+    descripcion_venta_activo: !!props.empresa.descripcion_venta_activo,
     dato_extra_nombre: props.empresa.dato_extra_nombre ?? '',
     // órdenes de compra y de servicio a proveedores: el interruptor y quién las firma (la imagen es opcional)
     ordenes_compra_activo: !!props.empresa.ordenes_compra_activo,
@@ -614,6 +615,20 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <p v-if="form.errors.dato_extra_nombre" :class="claseError">{{ form.errors.dato_extra_nombre }}</p>
                                 <p v-else class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">Así lo verá el cajero y así saldrá impreso: "Placa: ABC-123".</p>
                             </div>
+                        </div>
+                        <!-- opción: editar la descripción de una línea al vender -->
+                        <div>
+                            <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 transition-colors has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:border-neutral-800 dark:has-[:checked]:border-emerald-600 dark:has-[:checked]:bg-emerald-950/20">
+                                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                    <PencilLine class="size-5" />
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold">Editar la descripción al vender</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Para negocios que venden servicios o trabajos a medida. En el carrito aparece un lápiz en cada producto: el cajero cambia el nombre y el precio solo para esa venta ("SERVICIO" pasa a "SERVICIO DE ESCAPE") y así sale en el ticket, en el PDF y en SUNAT. Tu lista de productos no cambia, salvo que marque "Guardar también en el producto".</span>
+                                </span>
+                                <input v-model="form.descripcion_venta_activo" type="checkbox" class="peer sr-only" data-descripcion-venta-activo />
+                                <span :class="[claseInterruptor, 'mt-2']" />
+                            </label>
                         </div>
                         <!-- opción: órdenes de compra y de servicio a proveedores (quién firma se pide solo al activarla) -->
                         <div

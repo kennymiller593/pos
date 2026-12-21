@@ -15,11 +15,13 @@ use App\Models\Empresa;
 use App\Models\MedioPago;
 use App\Models\Pago;
 use App\Models\Pedido;
+use App\Models\Producto;
 use App\Models\ProductoPresentacion;
 use App\Models\SerieCorrelativo;
 use App\Models\TipoAfectacionIgv;
 use App\Models\Usuario;
 use App\Support\DatoExtra;
+use App\Support\DescripcionVenta;
 use App\Support\DocumentoIdentidad;
 use App\Support\Moneda;
 use App\Support\OrdenCliente;
@@ -340,6 +342,9 @@ class VentaService
             foreach ($lineas as $linea) {
                 $this->registrarDetalle($comprobante, $linea, $sucursalId, $usuario);
             }
+
+            // "Guardar también en el producto": el nombre y el precio escritos en la venta pasan al catálogo
+            $this->guardarEnProductos($lineas, $usuario, $enDolares);
 
             // constancia de las lineas vendidas con precio distinto al de lista
             $editadas = collect($lineas)
@@ -896,6 +901,10 @@ class VentaService
                 'descuento' => $descuento,
                 'igv' => $igvLinea,
                 'total' => $totalLinea,
+                // descripción escrita al vender (empresas con la opción; el POS es el único que la envía) y si además
+                // se guarda en el producto del catálogo
+                'descripcion' => DescripcionVenta::limpiar($item['descripcion'] ?? null),
+                'guardar' => ! empty($item['guardar']),
                 // ids de las unidades elegidas (solo productos que controlan serie; cotizaciones y pedidos no las envían)
                 // en minúsculas: el mismo id escrito con mayúsculas es la misma unidad
                 'series' => $producto->controla_serie ? array_values(array_unique(array_map('strtolower', array_filter((array) ($item['series'] ?? []), 'is_string')))) : [],
@@ -1192,6 +1201,56 @@ class VentaService
         return $prefijo.str_pad((string) ($mayorUsada + 1), strlen($porDefecto) - strlen($prefijo), '0', STR_PAD_LEFT);
     }
 
+    /**
+     * Líneas marcadas con "Guardar también en el producto": el nombre escrito pasa a productos.nombre y el precio
+     * cambiado a mano pasa a la presentación vendida. Va dentro de la transacción de la venta: si la venta falla,
+     * el catálogo queda como estaba.
+     */
+    private function guardarEnProductos(array $lineas, Usuario $usuario, bool $enDolares): void
+    {
+        foreach ($lineas as $linea) {
+            if (empty($linea['guardar'])) {
+                continue;
+            }
+            if (! $usuario->can('productos.gestionar')) {
+                throw new ErrorDeNegocio('Tu rol no puede editar productos: quita la marca "Guardar también en el producto".');
+            }
+
+            $presentacion = $linea['presentacion'];
+            // el producto de la línea vino con pocas columnas: se vuelve a leer entero (y bloqueado) para guardarlo
+            $producto = Producto::where('empresa_id', $presentacion->empresa_id)->lockForUpdate()->find($linea['producto']->id);
+            if (! $producto) {
+                continue;
+            }
+
+            $nombre = $linea['descripcion'] ?? null;
+            if ($nombre !== null && $nombre !== $producto->nombre) {
+                // con una presentación con nombre propio la línea sale "Producto (Caja x12)": eso no es un nombre de producto
+                if ($presentacion->descripcionConProducto($producto->nombre) !== trim((string) $producto->nombre)) {
+                    throw new ErrorDeNegocio("\"{$producto->nombre}\" se vende en varias presentaciones: cambia su nombre desde Productos.");
+                }
+                $anterior = $producto->nombre;
+                $producto->nombre = $nombre;
+                $producto->save();
+                Auditoria::registrar($usuario, 'producto.nombre_actualizado', 'producto', $producto->id, ['de' => $anterior, 'a' => $nombre, 'origen' => 'venta']);
+            }
+
+            // el precio solo se guarda si el cajero lo cambió a mano (no el mayorista automático) y en soles: la lista está en soles
+            $precio = (float) $linea['precio_unitario'];
+            if (! $enDolares && abs($precio - (float) $linea['precio_lista']) >= 0.005 && abs($precio - (float) $presentacion->precio_venta) >= 0.005) {
+                if (! $usuario->can('productos.precios')) {
+                    throw new ErrorDeNegocio('Tu rol no puede cambiar precios de venta: quita la marca "Guardar también en el producto".');
+                }
+                $antes = (float) $presentacion->precio_venta;
+                $presentacion->update(['precio_venta' => $precio]);
+                Auditoria::registrar($usuario, 'producto.precio_actualizado', 'producto', $producto->id, [
+                    'producto' => $producto->nombre,
+                    'cambios' => [['presentacion' => $presentacion->nombre, 'de' => $antes, 'a' => $precio]],
+                ]);
+            }
+        }
+    }
+
     private function registrarDetalle(Comprobante $comprobante, array $linea, string $sucursalId, Usuario $usuario): void
     {
         $producto = $linea['producto'];
@@ -1206,7 +1265,8 @@ class VentaService
             'producto_id' => $producto->id,
             'presentacion_id' => $linea['presentacion']->id,
             'lote_id' => $consumo['consumos'][0]['lote_id'] ?? null,
-            'descripcion' => $linea['presentacion']->descripcionConProducto($producto->nombre),
+            // lo escrito al vender, si lo hay; si no, el nombre del producto con su presentación
+            'descripcion' => ($linea['descripcion'] ?? null) ?? $linea['presentacion']->descripcionConProducto($producto->nombre),
             // la unidad que va a SUNAT es la de la presentacion vendida (1 saco = SA, no 1 KGM)
             'unidad_codigo' => trim((string) $linea['presentacion']->unidad_codigo) ?: $producto->unidad_base_codigo,
             'tipo_afectacion_codigo' => $linea['afectacion'],
