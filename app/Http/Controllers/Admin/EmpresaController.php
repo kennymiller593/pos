@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Exceptions\ErrorDeNegocio;
 use App\Http\Controllers\Controller;
 use App\Models\AgenteEmpresa;
 use App\Models\AgenteIa;
@@ -9,12 +10,12 @@ use App\Models\Auditoria;
 use App\Models\Comprobante;
 use App\Models\Empresa;
 use App\Models\Plan;
+use App\Models\PseFirma;
 use App\Models\Suscripcion;
 use App\Models\SuscripcionPago;
-use App\Exceptions\ErrorDeNegocio;
-use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 use App\Services\DominioTiendaService;
 use App\Services\IA\AsistenteIaService;
+use App\Services\Pse\ProveedoresPse;
 use App\Services\SuscripcionService;
 use App\Support\Tienda;
 use Illuminate\Http\RedirectResponse;
@@ -22,6 +23,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 
 /** Panel de la plataforma: todas las empresas, sus planes y su actividad. */
 class EmpresaController extends Controller
@@ -123,6 +125,9 @@ class EmpresaController extends Controller
                 'facturacion_electronica' => (bool) $empresa->facturacion_electronica,
                 'entorno_sunat' => $empresa->entorno_sunat,
                 'certificado_vence_en' => $empresa->certificado_vence_en?->toDateString(),
+                'tiene_certificado' => filled($empresa->certificado_digital),
+                // con qué firma sus comprobantes: certificado propio o un PSE (se configura aquí, no lo ve el dueño)
+                'firma' => $this->firmaDe($empresa),
                 'creado_en' => $empresa->creado_en?->toDateTimeString(),
                 'usuarios' => (int) $empresa->usuarios_activos,
                 'sucursales' => (int) $empresa->sucursales_activas,
@@ -147,6 +152,24 @@ class EmpresaController extends Controller
                 ->get(['codigo', 'nombre', 'precio_mensual', 'max_sucursales', 'max_usuarios', 'max_comprobantes_mes']),
             'agentes' => $this->agentesDe($empresa),
         ]);
+    }
+
+    /** Modo de firma de la empresa y su situación en el PSE. */
+    private function firmaDe(Empresa $empresa): array
+    {
+        $proveedores = app(ProveedoresPse::class);
+        $proveedor = $proveedores->de($proveedores->existe($empresa->pse_proveedor) ? $empresa->pse_proveedor : ProveedoresPse::POR_DEFECTO);
+
+        return [
+            'modo' => $empresa->firma_modo ?? 'propio',
+            'proveedor' => $proveedor->nombre(),
+            'configurado' => $proveedor->configurado(),
+            'alta' => $proveedor->datosAlta(),
+            'registrada' => filled($empresa->pse_usuario),
+            'pse_entorno' => $empresa->pse_entorno,
+            'registrado_en' => $empresa->pse_registrado_en?->toDateTimeString(),
+            'firmas_mes' => PseFirma::where('empresa_id', $empresa->id)->where('creado_en', '>=', now()->startOfMonth())->count(),
+        ];
     }
 
     /** Agentes de IA de la plataforma con su estado en esta empresa (adicional de pago). */

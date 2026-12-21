@@ -4,6 +4,9 @@ namespace App\Services\Sunat;
 
 use App\Exceptions\ErrorDeNegocio;
 use App\Models\Empresa;
+use App\Services\Pse\ErrorPse;
+use App\Services\Pse\FirmadorPse;
+use App\Services\Pse\FirmaPseGreenter;
 use App\Support\CertificadoDigital;
 use DOMDocument;
 use Greenter\Api;
@@ -39,7 +42,8 @@ class EnviadorGuia
     /** Firma y envía la guía. Si SUNAT la recibe, la respuesta queda "en proceso" con su ticket. */
     public function enviar(Empresa $empresa, Despatch $guia): RespuestaSunat
     {
-        $api = $this->armarApi($empresa);
+        // el nombre con que se firma lleva siempre el RUC de la empresa (en Beta la guía viaja con el del simulador)
+        $api = $this->armarApi($empresa, $empresa->ruc.substr((string) $guia->getName(), 11));
 
         // el simulador de pruebas solo recibe documentos de su propio RUC: en beta la guia viaja
         // con ese RUC (no valida el contenido; sirve para ejercitar el flujo ticket -> aceptada)
@@ -47,7 +51,12 @@ class EnviadorGuia
             $guia = (clone $guia)->setCompany((clone $guia->getCompany())->setRuc(self::CREDENCIALES_BETA['ruc']));
         }
 
-        $resultado = $api->send($guia);
+        try {
+            $resultado = $api->send($guia);
+        } catch (ErrorPse $e) {
+            // el PSE no firmó: nada llegó a SUNAT y la guía queda pendiente con el motivo
+            return new RespuestaSunat(aceptado: false, codigo: 'PSE', mensaje: $e->getMessage(), errorComunicacion: true);
+        }
         $xml = $api->getLastXml();
         $hash = $xml ? $this->hashDelXml($xml) : null;
 
@@ -120,7 +129,8 @@ class EnviadorGuia
         );
     }
 
-    protected function armarApi(Empresa $empresa): Api
+    /** $nombreFirma: nombre SUNAT del documento que se va a firmar (solo hace falta para enviar, no para consultar). */
+    protected function armarApi(Empresa $empresa, ?string $nombreFirma = null): Api
     {
         $produccion = $empresa->entorno_sunat === 'produccion';
 
@@ -128,7 +138,17 @@ class EnviadorGuia
             throw new ErrorDeNegocio('Faltan las credenciales de la API de guías (Client ID y Client Secret). Cárgalas en la pantalla de Empresa.');
         }
 
-        $api = new Api($produccion ? null : self::ENDPOINTS_BETA);
+        // con PSE la firma la pone el proveedor: ocupa el lugar del firmador local y no hay certificado propio
+        $pse = $empresa->firmaConPse();
+        $api = new Api(
+            $produccion ? null : self::ENDPOINTS_BETA,
+            null,
+            $pse && $nombreFirma !== null ? new FirmaPseGreenter(app(FirmadorPse::class), $empresa, $nombreFirma) : null,
+        );
+
+        if (! $pse) {
+            $api->setCertificate($this->certificadoPem($empresa));
+        }
 
         return $api
             ->setApiCredentials(
@@ -139,8 +159,7 @@ class EnviadorGuia
                 $produccion ? $empresa->ruc : self::CREDENCIALES_BETA['ruc'],
                 $produccion ? (string) $empresa->usuario_sol : self::CREDENCIALES_BETA['usuario'],
                 $produccion ? (string) $empresa->clave_sol : self::CREDENCIALES_BETA['clave'],
-            )
-            ->setCertificate($this->certificadoPem($empresa));
+            );
     }
 
     /** Los errores de validación (códigos numéricos 2000-3999) son rechazo definitivo; el resto admite reintento. */

@@ -48,4 +48,10 @@ class PlataformaAjuste extends Model
         static::updateOrCreate(['clave' => $clave], ['valor' => $valor]);
         Cache::forget(self::claveDeCache($clave));
     }
+
+    public static function borrar(string $clave): void
+    {
+        static::whereKey($clave)->delete();
+        Cache::forget(self::claveDeCache($clave));
+    }
 }

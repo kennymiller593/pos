@@ -5,6 +5,7 @@ use App\Http\Controllers\Admin\CuentaConsultaController as AdminCuentaConsultaCo
 use App\Http\Controllers\Admin\CuentaController as AdminCuentaController;
 use App\Http\Controllers\Admin\EmpresaController as AdminEmpresaController;
 use App\Http\Controllers\Admin\ErrorClienteController as AdminErrorClienteController;
+use App\Http\Controllers\Admin\FirmaPseController as AdminFirmaPseController;
 use App\Http\Controllers\Admin\ImpersonacionController;
 use App\Http\Controllers\Admin\InvitacionController as AdminInvitacionController;
 use App\Http\Controllers\Admin\PlanController as AdminPlanController;
@@ -259,6 +260,13 @@ Route::middleware('auth')->group(function () {
         Route::post('/consultas/{cuenta}/usar', [AdminCuentaConsultaController::class, 'usar'])->whereUuid('cuenta')->name('consultas.usar');
         Route::post('/consultas/{cuenta}/probar', [AdminCuentaConsultaController::class, 'probar'])->whereUuid('cuenta')->middleware('throttle:20,1')->name('consultas.probar');
         Route::delete('/consultas/{cuenta}', [AdminCuentaConsultaController::class, 'destroy'])->whereUuid('cuenta')->name('consultas.destroy');
+        // firma de comprobantes con PSE: la cuenta de la plataforma en el proveedor y, por empresa, alta, producción y modo de firma
+        Route::get('/firma-pse', [AdminFirmaPseController::class, 'index'])->name('firma-pse.index');
+        Route::put('/firma-pse/{proveedor}/token', [AdminFirmaPseController::class, 'guardarToken'])->name('firma-pse.token');
+        Route::post('/firma-pse/{proveedor}/probar', [AdminFirmaPseController::class, 'probar'])->middleware('throttle:20,1')->name('firma-pse.probar');
+        Route::post('/empresas/{empresa}/pse/registrar', [AdminFirmaPseController::class, 'registrar'])->middleware('throttle:20,1')->name('empresas.pse.registrar');
+        Route::post('/empresas/{empresa}/pse/produccion', [AdminFirmaPseController::class, 'produccion'])->middleware('throttle:20,1')->name('empresas.pse.produccion');
+        Route::post('/empresas/{empresa}/firma', [AdminFirmaPseController::class, 'modo'])->name('empresas.firma');
         Route::get('/planes', [AdminPlanController::class, 'index'])->name('planes.index');
         Route::post('/planes', [AdminPlanController::class, 'store'])->name('planes.store');
         Route::put('/planes/{plan}', [AdminPlanController::class, 'update'])->whereUuid('plan')->name('planes.update');

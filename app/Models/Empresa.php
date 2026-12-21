@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\DisenoComprobante;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -88,6 +89,13 @@ class Empresa extends Model
         'facturacion_electronica',
         'entorno_sunat',
         'certificado_vence_en',
+        'firma_modo',
+        'pse_proveedor',
+        'pse_usuario',
+        'pse_clave',
+        'pse_external_id',
+        'pse_entorno',
+        'pse_registrado_en',
         'activo',
     ];
 
@@ -96,7 +104,14 @@ class Empresa extends Model
         'clave_sol',
         'clave_certificado',
         'gre_client_secret',
+        'pse_clave',
     ];
+
+    /** Sus XML los firma un PSE (con el certificado del proveedor) y no su certificado propio. */
+    public function firmaConPse(): bool
+    {
+        return $this->firma_modo === 'pse';
+    }
 
     /** Activó el canal de venta o tiene ventas con ese dato: si la apaga, su historial sigue visible. */
     public function usaCanalVenta(): bool
@@ -140,6 +155,8 @@ class Empresa extends Model
             // la llave privada de firma no puede quedar en claro en un backup
             'certificado_digital' => 'encrypted',
             'certificado_vence_en' => 'date',
+            'pse_clave' => 'encrypted',
+            'pse_registrado_en' => 'datetime',
         ];
     }
 
@@ -150,7 +167,7 @@ class Empresa extends Model
      */
     public function disenoPdf(): array
     {
-        return \App\Support\DisenoComprobante::normalizar($this->pdf_config);
+        return DisenoComprobante::normalizar($this->pdf_config);
     }
 
     /**

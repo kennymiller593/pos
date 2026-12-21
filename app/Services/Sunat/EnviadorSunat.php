@@ -4,6 +4,9 @@ namespace App\Services\Sunat;
 
 use App\Exceptions\ErrorDeNegocio;
 use App\Models\Empresa;
+use App\Services\Pse\ErrorPse;
+use App\Services\Pse\FirmadorPse;
+use App\Services\Pse\FirmaPseGreenter;
 use App\Support\CertificadoDigital;
 use DOMDocument;
 use Greenter\Model\DocumentInterface;
@@ -22,6 +25,7 @@ use Greenter\Ws\Services\WsdlProvider;
 
 /**
  * Capa delgada sobre Greenter: firma el XML con el certificado de la empresa
+ * (o, si la empresa firma con PSE, se lo pide firmado a su proveedor)
  * y lo envía al servicio de SUNAT que corresponda a su entorno.
  * En tests se reemplaza por un doble que devuelve respuestas armadas.
  */
@@ -34,8 +38,13 @@ class EnviadorSunat
     public function enviar(Empresa $empresa, DocumentInterface $documento): RespuestaSunat
     {
         $see = $this->armarSee($empresa);
+        $this->firmarConPse($see, $empresa, $documento);
 
-        $resultado = $see->send($documento);
+        try {
+            $resultado = $see->send($documento);
+        } catch (ErrorPse $e) {
+            return $this->sinFirma($e);
+        }
         $xml = $see->getFactory()->getLastXml();
         $hash = $xml ? $this->hashDelXml($xml) : null;
 
@@ -87,8 +96,13 @@ class EnviadorSunat
     public function enviarBaja(Empresa $empresa, Voided|Summary $documento): RespuestaSunat
     {
         $see = $this->armarSee($empresa);
+        $this->firmarConPse($see, $empresa, $documento);
 
-        $resultado = $see->send($documento);
+        try {
+            $resultado = $see->send($documento);
+        } catch (ErrorPse $e) {
+            return $this->sinFirma($e);
+        }
         $xml = $see->getFactory()->getLastXml();
 
         if ($resultado?->isSuccess()) {
@@ -222,13 +236,38 @@ class EnviadorSunat
     protected function armarSee(Empresa $empresa): See
     {
         $see = new See;
-        $see->setCertificate($this->certificadoPem($empresa));
+        // con PSE no hay certificado propio: la firma la pone el proveedor (ver firmarConPse)
+        if (! $empresa->firmaConPse()) {
+            $see->setCertificate($this->certificadoPem($empresa));
+        }
         $see->setService($empresa->entorno_sunat === 'produccion'
             ? SunatEndpoints::FE_PRODUCCION
             : SunatEndpoints::FE_BETA);
         $see->setClaveSOL($empresa->ruc, (string) $empresa->usuario_sol, (string) $empresa->clave_sol);
 
         return $see;
+    }
+
+    /** Si la empresa firma con PSE, el firmador local de Greenter se cambia por el del proveedor. */
+    private function firmarConPse(See $see, Empresa $empresa, DocumentInterface $documento): void
+    {
+        if ($empresa->firmaConPse()) {
+            $see->getFactory()->setSigner(new FirmaPseGreenter(app(FirmadorPse::class), $empresa, $documento->getName()));
+        }
+    }
+
+    /**
+     * El PSE no firmó: nada llegó a SUNAT. Una caída del proveedor deja el comprobante pendiente (se reintenta);
+     * lo que no se arregla solo (sin saldo de firmas, sin alta) también queda pendiente, con el motivo a la vista.
+     */
+    private function sinFirma(ErrorPse $e): RespuestaSunat
+    {
+        return new RespuestaSunat(
+            aceptado: false,
+            codigo: 'PSE',
+            mensaje: $e->getMessage(),
+            errorComunicacion: true,
+        );
     }
 
     /** PEM llave + certificado que espera el firmador (ver App\Support\CertificadoDigital). */

@@ -8,6 +8,7 @@ import {
     CalendarClock,
     CalendarPlus,
     CreditCard,
+    FileSignature,
     FileText,
     Pencil,
     Globe,
@@ -173,6 +174,35 @@ async function alternarDominio() {
         if (!ok) return
     }
     formDominio.post(`/admin/empresas/${props.empresa.id}/dominio`, { preserveScroll: true })
+}
+
+// firma de comprobantes: certificado propio (por defecto) o PSE. Registrar y pasar a producción hablan con el proveedor
+const firmaEnCurso = ref(null)
+const firma = computed(() => props.empresa.firma)
+const entornoPseEsperado = computed(() => (props.empresa.entorno_sunat === 'produccion' ? 'produccion' : 'demo'))
+const pseListo = computed(() => firma.value.registrada && firma.value.pse_entorno === entornoPseEsperado.value)
+function accionFirma(ruta, datos = {}) {
+    firmaEnCurso.value = ruta
+    router.post(`/admin/empresas/${props.empresa.id}/${ruta}`, datos, { preserveScroll: true, onFinish: () => (firmaEnCurso.value = null) })
+}
+async function pasarPseAProduccion() {
+    const ok = await confirmar({
+        titulo: `Pasar a producción en ${firma.value.proveedor}`,
+        mensaje: `No tiene vuelta atrás: ${props.empresa.razon_social} dejará el entorno de pruebas del PSE y cada firma consumirá una del paquete. Hazlo cuando SUNAT ya aceptó el alta de ${firma.value.alta.razon_social} como su PSE.`,
+        textoConfirmar: 'Pasar a producción',
+        peligro: true,
+    })
+    if (ok) accionFirma('pse/produccion')
+}
+async function cambiarModoFirma(modo) {
+    const ok = await confirmar({
+        titulo: modo === 'pse' ? `Firmar con ${firma.value.proveedor}` : 'Volver al certificado propio',
+        mensaje: modo === 'pse'
+            ? `Desde ahora los comprobantes de ${props.empresa.razon_social} los firma el PSE y ya no se usa su certificado. El envío a SUNAT sigue igual.`
+            : `${props.empresa.razon_social} volverá a firmar con su propio certificado digital.`,
+        textoConfirmar: modo === 'pse' ? 'Firmar con PSE' : 'Usar certificado propio',
+    })
+    if (ok) accionFirma('firma', { modo })
 }
 
 // adicional "Tienda en línea": al quitarlo, la tienda publicada deja de verse
@@ -576,6 +606,84 @@ const claseBoton =
                             @click="alternarDominio"
                         >
                             {{ formDominio.processing ? 'Procesando...' : (empresa.dominio.habilitado ? 'Quitar el adicional' : 'Activar dominio propio') }}
+                        </button>
+                    </section>
+
+                    <!-- Firma de comprobantes: certificado propio o PSE -->
+                    <section :class="claseTarjeta" data-firma>
+                        <h3 class="flex items-center gap-2 font-semibold tracking-tight">
+                            <FileSignature class="size-4" :class="firma.modo === 'pse' ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-400'" />
+                            Firma de comprobantes
+                            <span class="ml-auto inline-flex rounded-full px-2.5 py-1 text-xs font-semibold" :class="firma.modo === 'pse' ? VERDE : GRIS" data-firma-modo>
+                                {{ firma.modo === 'pse' ? `PSE · ${firma.proveedor}` : 'Certificado propio' }}
+                            </span>
+                        </h3>
+                        <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
+                            <template v-if="firma.modo === 'pse'">Sus XML los firma {{ firma.proveedor }} con el certificado del PSE; inkaPos los envía a SUNAT como siempre. {{ firma.firmas_mes }} firma(s) este mes.</template>
+                            <template v-else-if="empresa.tiene_certificado">Firma con su propio certificado digital. El PSE es para empresas que no pueden tener uno (Nuevo RUS o sin certificado gratuito).</template>
+                            <template v-else>No tiene certificado propio cargado. Si no puede conseguir uno, puede firmar con el PSE.</template>
+                        </p>
+
+                        <p v-if="!firma.configurado" class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+                            Falta el token de la cuenta en <Link href="/admin/firma-pse" class="font-semibold underline underline-offset-2">Firma PSE</Link>.
+                        </p>
+
+                        <ol v-else class="mt-3 space-y-2 text-sm">
+                            <li class="flex items-center gap-3 rounded-xl bg-stone-50 px-3 py-2.5 dark:bg-neutral-950">
+                                <span class="grid size-6 shrink-0 place-items-center rounded-full text-xs font-bold" :class="firma.registrada ? VERDE : GRIS">1</span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="font-medium">Registrar en {{ firma.proveedor }}</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">{{ firma.registrada ? `Registrada · en ${firma.pse_entorno === 'produccion' ? 'producción' : 'pruebas'}` : 'Da de alta el RUC en la cuenta del proveedor.' }}</span>
+                                </span>
+                                <button v-if="!firma.registrada" type="button" class="inline-flex h-9 shrink-0 items-center rounded-xl bg-emerald-600 px-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60" :disabled="!!firmaEnCurso" data-pse-registrar @click="accionFirma('pse/registrar')">
+                                    {{ firmaEnCurso === 'pse/registrar' ? 'Registrando...' : 'Registrar' }}
+                                </button>
+                            </li>
+                            <li class="flex items-start gap-3 rounded-xl bg-stone-50 px-3 py-2.5 dark:bg-neutral-950">
+                                <span class="grid size-6 shrink-0 place-items-center rounded-full text-xs font-bold" :class="GRIS">2</span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="font-medium">Alta del PSE en SUNAT SOL</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">Con la clave SOL del cliente: Altas/Bajas de PSE → autorizar a {{ firma.alta.razon_social }}, RUC <b class="tabular-nums">{{ firma.alta.ruc }}</b>. Hasta 72 h. Solo hace falta para producción.</span>
+                                </span>
+                            </li>
+                            <li class="flex items-center gap-3 rounded-xl bg-stone-50 px-3 py-2.5 dark:bg-neutral-950">
+                                <span class="grid size-6 shrink-0 place-items-center rounded-full text-xs font-bold" :class="firma.pse_entorno === 'produccion' ? VERDE : GRIS">3</span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="font-medium">Pasar a producción en el PSE</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">{{ firma.pse_entorno === 'produccion' ? 'Ya está en producción.' : 'Cuando SUNAT aceptó el alta. No tiene vuelta atrás.' }}</span>
+                                </span>
+                                <button v-if="firma.registrada && firma.pse_entorno !== 'produccion'" type="button" class="inline-flex h-9 shrink-0 items-center rounded-xl border border-stone-300 px-3 text-sm font-medium hover:bg-stone-100 disabled:opacity-60 dark:border-neutral-700 dark:hover:bg-neutral-800" :disabled="!!firmaEnCurso" data-pse-produccion @click="pasarPseAProduccion">
+                                    {{ firmaEnCurso === 'pse/produccion' ? 'Pasando...' : 'Pasar' }}
+                                </button>
+                            </li>
+                        </ol>
+
+                        <p v-if="firma.configurado && firma.registrada && !pseListo && firma.modo !== 'pse'" class="mt-3 text-xs text-amber-700 dark:text-amber-400" data-firma-aviso-entorno>
+                            {{ entornoPseEsperado === 'produccion'
+                                ? 'La empresa está en SUNAT producción: para firmar con el PSE falta el paso 3.'
+                                : 'La empresa está en SUNAT Beta y en el PSE ya está en producción: cambia su entorno SUNAT a producción para firmar con el PSE.' }}
+                        </p>
+
+                        <button
+                            v-if="firma.modo === 'pse'"
+                            type="button"
+                            class="mt-3 inline-flex h-10 w-full items-center justify-center rounded-xl border border-stone-300 px-5 text-sm font-semibold hover:bg-stone-50 disabled:opacity-60 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                            :disabled="!!firmaEnCurso"
+                            data-firma-propio
+                            @click="cambiarModoFirma('propio')"
+                        >
+                            Volver al certificado propio
+                        </button>
+                        <button
+                            v-else-if="firma.configurado"
+                            type="button"
+                            class="mt-3 inline-flex h-10 w-full items-center justify-center rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            :disabled="!!firmaEnCurso || !pseListo"
+                            :title="pseListo ? '' : 'Completa los pasos de arriba'"
+                            data-firma-pse
+                            @click="cambiarModoFirma('pse')"
+                        >
+                            Firmar con {{ firma.proveedor }}
                         </button>
                     </section>
                 </div>

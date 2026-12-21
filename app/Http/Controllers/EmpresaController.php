@@ -101,6 +101,8 @@ class EmpresaController extends Controller
                 'facturacion_electronica' => (bool) $empresa->facturacion_electronica,
                 'entorno_sunat' => $empresa->entorno_sunat,
                 'certificado_vence_en' => $empresa->certificado_vence_en?->toDateString(),
+                // firma a cargo de un PSE (lo configura la plataforma): no hace falta certificado propio
+                'firma_pse' => $empresa->firmaConPse(),
             ],
             'requisitosFacturacion' => $this->requisitosFacturacion($request),
         ]);
@@ -130,6 +132,7 @@ class EmpresaController extends Controller
         if ($faltantes->isNotEmpty()) {
             $etiquetas = [
                 'certificado' => 'el certificado digital',
+                'pse' => 'el registro de la empresa en el PSE (lo hace inkaPos: escríbenos)',
                 'clave_certificado' => 'la contraseña del certificado',
                 'credenciales_sol' => 'el usuario y la clave SOL',
                 'serie' => 'una serie de boleta (B...) o factura (F...) en Sucursales',
@@ -153,9 +156,13 @@ class EmpresaController extends Controller
     {
         $empresa = $request->user()->empresa;
 
+        // con PSE la firma la pone el proveedor: en vez del certificado se pide que la empresa esté registrada en él
+        $firma = $empresa->firmaConPse()
+            ? ['pse' => filled($empresa->pse_usuario) && filled($empresa->pse_clave)]
+            : ['certificado' => filled($empresa->certificado_digital), 'clave_certificado' => filled($empresa->clave_certificado)];
+
         return [
-            'certificado' => filled($empresa->certificado_digital),
-            'clave_certificado' => filled($empresa->clave_certificado),
+            ...$firma,
             'credenciales_sol' => filled($empresa->usuario_sol) && filled($empresa->clave_sol),
             'serie' => SerieCorrelativo::query()
                 ->where('empresa_id', $empresa->id)

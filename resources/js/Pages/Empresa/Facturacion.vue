@@ -12,14 +12,19 @@ const props = defineProps({
 
 const { confirmar } = useConfirmar()
 
-const REQUISITOS = [
-    { clave: 'certificado', label: 'Certificado digital cargado' },
-    { clave: 'clave_certificado', label: 'Contraseña del certificado' },
+// con firma a cargo del PSE no se pide certificado propio: basta con que inkaPos haya registrado la empresa en el proveedor
+const REQUISITOS = computed(() => [
+    ...(props.empresa.firma_pse
+        ? [{ clave: 'pse', label: 'Firma electrónica a cargo de inkaPos (PSE)' }]
+        : [
+              { clave: 'certificado', label: 'Certificado digital cargado' },
+              { clave: 'clave_certificado', label: 'Contraseña del certificado' },
+          ]),
     { clave: 'credenciales_sol', label: 'Usuario y clave SOL' },
     { clave: 'serie', label: 'Serie de boleta o factura configurada (Sucursales)' },
-]
+])
 
-const listoParaActivar = computed(() => REQUISITOS.every((r) => props.requisitosFacturacion[r.clave]))
+const listoParaActivar = computed(() => REQUISITOS.value.every((r) => props.requisitosFacturacion[r.clave]))
 
 async function alternarFacturacion() {
     const activando = !props.empresa.facturacion_electronica
@@ -179,7 +184,10 @@ const certificadoVencimiento = computed(() => {
                             :placeholder="empresa.tiene_clave_sol ? '••••••• (guardada, escribe para cambiarla)' : 'Tu clave SOL'"
                         />
                     </div>
-                    <div class="sm:col-span-2">
+                    <p v-if="empresa.firma_pse" class="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800 sm:col-span-2 dark:bg-emerald-500/10 dark:text-emerald-300" data-firma-pse>
+                        Tus comprobantes los firma inkaPos a través de un proveedor autorizado por SUNAT (PSE): no necesitas certificado digital propio.
+                    </p>
+                    <div v-if="!empresa.firma_pse" class="sm:col-span-2">
                         <label :class="claseLabel" for="certificado">Certificado digital</label>
                         <textarea
                             id="certificado"
@@ -208,7 +216,7 @@ const certificadoVencimiento = computed(() => {
                         </p>
                         <p v-if="form.errors.certificado_digital" :class="claseError">{{ form.errors.certificado_digital }}</p>
                     </div>
-                    <div>
+                    <div v-if="!empresa.firma_pse">
                         <label :class="claseLabel" for="clave_certificado">Contraseña del certificado</label>
                         <input
                             id="clave_certificado"

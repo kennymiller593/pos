@@ -46,6 +46,14 @@ return [
         'url' => env('DECOLECTA_URL', 'https://api.decolecta.com/v1'),
     ],
 
+    // PSE que firma los XML de las empresas sin certificado propio. El token de la cuenta se guarda cifrado desde
+    // el superadmin (Firma PSE); el del .env solo sirve de respaldo para desarrollo
+    'qpse' => [
+        'token' => env('QPSE_API_TOKEN'),
+        'url_demo' => env('QPSE_URL_DEMO', 'https://demo-cpe.qpse.pe'),
+        'url_produccion' => env('QPSE_URL_PRODUCCION', 'https://cpe.qpse.pe'),
+    ],
+
     // otra API de DNI y RUC: sus cuentas solo se registran desde el superadmin
     'apisperu' => [
         'url' => env('APISPERU_URL', 'https://dniruc.apisperu.com/api/v1'),

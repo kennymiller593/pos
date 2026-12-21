@@ -166,7 +166,7 @@ class NotificacionController extends Controller
 
         // el certificado de firma vence pronto: sin el no se factura
         $empresa = $request->user()->empresa;
-        if ($request->user()->can('empresa.gestionar') && $empresa->certificado_vence_en && $empresa->certificado_vence_en->lte(now()->addDays(30))) {
+        if ($request->user()->can('empresa.gestionar') && ! $empresa->firmaConPse() && $empresa->certificado_vence_en && $empresa->certificado_vence_en->lte(now()->addDays(30))) {
             $dias = (int) now()->startOfDay()->diffInDays($empresa->certificado_vence_en->startOfDay(), false);
             $items[] = [
                 'clave' => 'certificado',
