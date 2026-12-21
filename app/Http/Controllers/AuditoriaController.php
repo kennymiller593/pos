@@ -18,6 +18,7 @@ class AuditoriaController extends Controller
         'venta.tipo_cambio_manual' => 'Venta en dólares con tipo de cambio manual',
         'producto.precio_actualizado' => 'Precio de producto cambiado',
         'producto.nombre_actualizado' => 'Nombre de producto cambiado en una venta',
+        'stock.corregido' => 'Stock y costo corregidos',
         'usuario.creado' => 'Usuario creado',
         'usuario.actualizado' => 'Usuario actualizado',
         'caja.cierre_con_diferencia' => 'Cierre de caja con diferencia',
@@ -104,6 +105,11 @@ class AuditoriaController extends Controller
             'producto.precio_actualizado' => ($d['producto'] ?? '?').': '.collect($d['cambios'] ?? [])
                 ->map(fn ($c) => sprintf('%s de %s a %s', $c['presentacion'], $soles($c['de']), $soles($c['a'])))
                 ->implode('; '),
+            'stock.corregido' => sprintf(
+                '%s: stock de %s a %s, costo %s c/u — %s',
+                $d['producto'] ?? '?', rtrim(rtrim(number_format((float) ($d['stock_antes'] ?? 0), 3, '.', ''), '0'), '.'),
+                rtrim(rtrim(number_format((float) ($d['stock_ahora'] ?? 0), 3, '.', ''), '0'), '.'), $soles($d['costo_unitario'] ?? 0), $d['motivo'] ?? ''
+            ),
             'usuario.creado' => sprintf(
                 '%s (%s) con rol %s', $d['nombre'] ?? '?', $d['email'] ?? '?', $d['rol'] ?? '?'
             ),

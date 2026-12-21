@@ -30,6 +30,7 @@ use App\Http\Controllers\CobroQrController;
 use App\Http\Controllers\CompraController;
 use App\Http\Controllers\ComprobanteController;
 use App\Http\Controllers\ConsultaComprobanteController;
+use App\Http\Controllers\CorreccionStockController;
 use App\Http\Controllers\ConsultaController;
 use App\Http\Controllers\CotizacionController;
 use App\Http\Controllers\CuentaPorCobrarController;
@@ -344,6 +345,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/productos', [ProductoController::class, 'index'])->middleware('can:productos.ver')->name('productos.index');
     Route::get('/productos/exportar', [ProductoController::class, 'exportar'])->middleware('can:productos.ver')->name('productos.exportar');
     Route::get('/productos/{producto}/historial', HistorialProductoController::class)->middleware('can:productos.ver')->name('productos.historial');
+    // corregir stock y costo de un producto mal registrado (mismo ajuste de Stock, en un solo paso)
+    Route::get('/productos/{producto}/correccion-stock', [CorreccionStockController::class, 'mostrar'])->middleware(['can:stock.ajustar', 'can:stock.costos'])->name('productos.correccion-stock');
+    Route::post('/productos/{producto}/correccion-stock', [CorreccionStockController::class, 'guardar'])->middleware(['can:stock.ajustar', 'can:stock.costos'])->name('productos.correccion-stock.guardar');
     Route::post('/productos', [ProductoController::class, 'store'])->middleware('can:productos.gestionar')->name('productos.store');
     // etiquetas con codigo de barras (ticketera o impresora de etiquetas)
     Route::get('/productos/etiquetas', [EtiquetaController::class, 'index'])->middleware('can:productos.ver')->name('productos.etiquetas');

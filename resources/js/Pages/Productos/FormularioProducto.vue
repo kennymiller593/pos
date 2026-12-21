@@ -1,13 +1,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useForm, usePage } from '@inertiajs/vue3'
-import { ImagePlus, LoaderCircle, Package, Plus, ScanBarcode, Sparkles, Trash2, X } from '@lucide/vue'
+import { Boxes, ImagePlus, LoaderCircle, Package, Plus, ScanBarcode, Sparkles, Trash2, X } from '@lucide/vue'
 import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
 import { optimizarImagenProducto } from '@/composables/imagenProducto'
 import { puedeEscanear } from '@/composables/escaner'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import SelectorBuscable from '@/Components/SelectorBuscable.vue'
+import CorregirStock from './CorregirStock.vue'
 import { etiquetaDetraccion, gruposDetraccion } from '@/utils/detraccion'
 import { gananciaDePrecio, gananciaEnSoles, precioConGanancia } from '@/utils/ganancia'
 import { limpiarNumero } from '@/utils/numeros'
@@ -98,6 +99,25 @@ function cambiarPrecioVenta(pres) {
     pres.ganancia_manual = false
     recalcular(pres)
 }
+// "Corregir stock y costo" (lo que se registró mal): productos con stock simple, para quien ajusta stock y ve costos.
+// Lote, serie y variantes se corrigen desde Stock, donde se elige qué lote o qué unidad
+const puedeCorregirStock = computed(() => {
+    const p = props.producto
+    return !!p && p.controla_stock && !p.controla_lote && !p.controla_serie && !p.grupo_id && puede('stock.ajustar') && puede('stock.costos')
+})
+const corrigiendoStock = ref(false)
+const correccionHecha = ref(null) // { stock, costo, sucursal } de la última corrección, para mostrarla en la tarjeta
+// tras corregir, el "Último costo" de cada presentación pasa a ser el nuevo (por su equivalencia)
+function stockCorregido(c) {
+    correccionHecha.value = c
+    for (const pres of form.presentaciones) {
+        if (pres.id === null) continue
+        pres.costo_unidad = Number(c.costo)
+        pres.precio_compra = Number((Number(c.costo) * factorDe(pres)).toFixed(4))
+        pres.ganancia = gananciaDePrecio(pres.precio_compra, pres.precio_venta) ?? ''
+    }
+}
+
 // al editar, el costo es el último conocido (solo lectura: se cambia con compras) y solo lo ve quien ve costos
 const muestraCosto = computed(() => !props.producto || puede('stock.costos'))
 const costoFijo = (pres) => pres.costo_unidad !== null
@@ -204,6 +224,7 @@ const unidadPorDefecto = () =>
 function cargar() {
     const p = props.producto
     form.clearErrors()
+    correccionHecha.value = null
     form.codigo_interno = p?.codigo_interno ?? ''
     form.nombre = p?.nombre ?? ''
     form.categoria_id = p?.categoria_id ?? ''
@@ -561,6 +582,30 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     Activo
                                 </label>
                             </div>
+                        </div>
+
+                        <!-- Corregir stock y costo (producto ya creado y registrado mal) -->
+                        <div
+                            v-if="puedeCorregirStock && !esServicio"
+                            class="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-950"
+                            data-tarjeta-corregir-stock
+                        >
+                            <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-emerald-600 ring-1 ring-stone-200 dark:bg-neutral-900 dark:ring-neutral-800"><Boxes class="size-5" /></span>
+                            <div class="min-w-[12rem] flex-1">
+                                <p class="text-sm font-medium">Stock y costo</p>
+                                <p v-if="correccionHecha" class="text-xs text-emerald-700 dark:text-emerald-400" data-corregir-hecho>
+                                    Corregido: {{ Number(correccionHecha.stock).toLocaleString('es-PE', { maximumFractionDigits: 3 }) }} en stock a S/ {{ Number(correccionHecha.costo).toFixed(2) }} c/u{{ correccionHecha.sucursal ? ` · ${correccionHecha.sucursal}` : '' }}
+                                </p>
+                                <p v-else class="text-xs text-neutral-500 dark:text-neutral-400">¿Lo registraste mal? Pon la cantidad real y su costo.</p>
+                            </div>
+                            <button
+                                type="button"
+                                class="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm font-medium hover:bg-stone-100 sm:w-auto dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+                                data-abrir-corregir-stock
+                                @click="corrigiendoStock = true"
+                            >
+                                Corregir stock y costo
+                            </button>
                         </div>
 
                         <!-- Presentaciones -->
@@ -943,4 +988,5 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
             @cerrar="escaneando = null"
         />
     </Teleport>
+    <CorregirStock v-if="puedeCorregirStock" :abierto="corrigiendoStock" :producto="producto" @cerrar="corrigiendoStock = false" @corregido="stockCorregido" />
 </template>
