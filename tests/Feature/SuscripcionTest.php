@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Comprobante;
 use App\Models\Empresa;
 use App\Models\Plan;
 use App\Models\PlataformaAjuste;
@@ -211,6 +212,13 @@ class SuscripcionTest extends TestCase
         $producto = $this->crearProducto(precio: 5.00);
         $this->darStock($producto, 10, 1.00);
         $this->abrirCaja();
+        $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('success');
+        $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('error', fn ($m) => str_contains($m, 'límite'));
+
+        // un comprobante anulado no cuenta para el plan: libera su cupo
+        $emitido = Comprobante::where('empresa_id', $this->empresa->id)->firstOrFail();
+        $emitido->forceFill(['estado' => 'anulado'])->save();
+        $this->assertSame(0, app(SuscripcionService::class)->comprobantesDelMes($this->empresa));
         $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('success');
         $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('error', fn ($m) => str_contains($m, 'límite'));
 

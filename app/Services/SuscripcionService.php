@@ -11,10 +11,11 @@ use App\Models\Sucursal;
 use App\Models\Suscripcion;
 use App\Models\SuscripcionPago;
 use App\Models\Usuario;
-use Carbon\CarbonInterface;
 use App\Support\NumeroALetras;
 use Barryvdh\Snappy\Facades\SnappyPdf;
 use Barryvdh\Snappy\PdfWrapper;
+use Carbon\Carbon;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -169,7 +170,7 @@ class SuscripcionService
                 throw new ErrorDeNegocio('La empresa no tiene ninguna suscripción.');
             }
 
-            $nueva = \Carbon\Carbon::parse($fecha)->startOfDay();
+            $nueva = Carbon::parse($fecha)->startOfDay();
 
             if ($nueva->lte($suscripcion->fecha_inicio)) {
                 throw new ErrorDeNegocio('La fecha de vencimiento debe ser posterior al inicio de la suscripción ('.$suscripcion->fecha_inicio->format('d/m/Y').').');
@@ -271,6 +272,18 @@ class SuscripcionService
     }
 
     /**
+     * Comprobantes del mes que cuentan para el plan: los anulados no son uso. Es el mismo número
+     * que frena la venta, el que ve el dueño en Suscripción y el que ve el superadmin.
+     */
+    public function comprobantesDelMes(Empresa $empresa): int
+    {
+        return Comprobante::where('empresa_id', $empresa->id)
+            ->where('estado', '!=', 'anulado')
+            ->where('fecha_emision', '>=', now()->startOfMonth()->toDateString())
+            ->count();
+    }
+
+    /**
      * Comprueba un límite del plan antes de crear un usuario, una sucursal o un comprobante.
      *
      * @param  'usuarios'|'sucursales'|'comprobantes'  $recurso
@@ -298,9 +311,7 @@ class SuscripcionService
             ],
             'comprobantes' => [
                 $plan->max_comprobantes_mes,
-                Comprobante::where('empresa_id', $empresa->id)
-                    ->where('fecha_emision', '>=', now()->startOfMonth()->toDateString())
-                    ->count(),
+                $this->comprobantesDelMes($empresa),
                 'comprobantes este mes',
             ],
         };

@@ -134,8 +134,7 @@ class EmpresaController extends Controller
                 'productos' => (int) $empresa->productos_count,
                 'clientes' => (int) $empresa->clientes_count,
                 // los anulados no cuentan como uso
-                'comprobantes_mes' => Comprobante::where('empresa_id', $empresa->id)->where('estado', '!=', 'anulado')
-                    ->where('fecha_emision', '>=', now()->startOfMonth()->toDateString())->count(),
+                'comprobantes_mes' => $this->suscripciones->comprobantesDelMes($empresa),
                 'comprobantes_total' => Comprobante::where('empresa_id', $empresa->id)->where('estado', '!=', 'anulado')->count(),
                 'ultima_venta' => Comprobante::where('empresa_id', $empresa->id)->max('creado_en'),
             ],

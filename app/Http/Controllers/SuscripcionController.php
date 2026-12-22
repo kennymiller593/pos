@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Comprobante;
 use App\Models\Plan;
 use App\Models\Sucursal;
 use App\Models\SuscripcionPago;
@@ -28,9 +27,7 @@ class SuscripcionController extends Controller
             'uso' => [
                 'usuarios' => Usuario::where('empresa_id', $empresa->id)->where('activo', true)->where('es_superadmin', false)->count(),
                 'sucursales' => Sucursal::where('empresa_id', $empresa->id)->where('activo', true)->count(),
-                'comprobantes_mes' => Comprobante::where('empresa_id', $empresa->id)
-                    ->where('fecha_emision', '>=', now()->startOfMonth()->toDateString())
-                    ->count(),
+                'comprobantes_mes' => $this->suscripciones->comprobantesDelMes($empresa),
             ],
             'limites' => $vigente?->plan ? [
                 'usuarios' => $vigente->plan->max_usuarios,

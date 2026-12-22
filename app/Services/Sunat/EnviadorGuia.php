@@ -49,6 +49,15 @@ class EnviadorGuia
         // con ese RUC (no valida el contenido; sirve para ejercitar el flujo ticket -> aceptada)
         if ($empresa->entorno_sunat !== 'produccion' && $guia->getCompany()) {
             $guia = (clone $guia)->setCompany((clone $guia->getCompany())->setRuc(self::CREDENCIALES_BETA['ruc']));
+
+            // el comprobante relacionado (la factura o boleta que sustenta el traslado) lo emitió la misma empresa:
+            // tiene que viajar con el mismo RUC que el emisor de la guía, o el simulador la rechaza (3381)
+            if ($guia->getAddDocs()) {
+                $guia->setAddDocs(array_map(
+                    fn ($doc) => $doc->getEmisor() === $empresa->ruc ? (clone $doc)->setEmisor(self::CREDENCIALES_BETA['ruc']) : $doc,
+                    $guia->getAddDocs(),
+                ));
+            }
         }
 
         try {
