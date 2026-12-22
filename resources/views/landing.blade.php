@@ -587,5 +587,10 @@
             document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.removeAttribute('open') })
         })
     </script>
+
+    {{-- chat de la portada: lo configura el superadmin (Plataforma → Portada); solo viajan la clave y el color --}}
+    @if (! empty($chat))
+        <script src="{{ $chat['script'] }}" data-widget="{{ $chat['widget'] }}" data-color="{{ $chat['color'] }}" async></script>
+    @endif
 </body>
 </html>

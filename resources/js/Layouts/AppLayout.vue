@@ -190,6 +190,7 @@ const menuPlataforma = [
         items: [
             { label: 'Empresas', href: '/admin/empresas', icon: Building2 },
             { label: 'Planes', href: '/admin/planes', icon: CreditCard },
+            { label: 'Portada', href: '/admin/portada', icon: MessageCircle },
             { label: 'Unidades de medida', href: '/admin/unidades', icon: Ruler },
             { label: 'Rubros', href: '/admin/rubros', icon: Tags },
             { label: 'Agentes de IA', href: '/admin/ia/agentes', icon: Bot },

@@ -5,9 +5,11 @@ namespace Tests\Feature;
 use App\Models\Comprobante;
 use App\Models\Empresa;
 use App\Models\Plan;
+use App\Models\PlataformaAjuste;
 use App\Models\Rol;
 use App\Models\Rubro;
 use App\Models\Suscripcion;
+use App\Models\UnidadMedida;
 use App\Models\Usuario;
 use App\Services\SuscripcionService;
 use App\Support\DocumentoIdentidad;
@@ -305,12 +307,12 @@ class SuperadminTest extends TestCase
             ->assertSessionHasErrors('codigo'); // minusculas: no es un codigo SUNAT
         $super->post('/admin/unidades', ['codigo' => 'BLI', 'nombre' => 'Blíster', 'descripcion_sunat' => 'blíster', 'permite_decimales' => false, 'activo' => true])
             ->assertSessionHas('success');
-        $this->assertSame('BLÍSTER', \App\Models\UnidadMedida::find('BLI')->descripcion_sunat);
+        $this->assertSame('BLÍSTER', UnidadMedida::find('BLI')->descripcion_sunat);
 
         // desactivada: deja de ofrecerse en el formulario de productos; NIU nunca se desactiva
         $super->put('/admin/unidades/BLI', ['nombre' => 'Blíster', 'descripcion_sunat' => 'BLÍSTER', 'permite_decimales' => false, 'activo' => false])->assertSessionHas('success');
         $super->put('/admin/unidades/NIU', ['nombre' => 'Unidad', 'descripcion_sunat' => 'UNIDAD (BIENES)', 'permite_decimales' => false, 'activo' => false])->assertSessionHas('success');
-        $this->assertTrue(\App\Models\UnidadMedida::find('NIU')->activo);
+        $this->assertTrue(UnidadMedida::find('NIU')->activo);
 
         $this->admin->forceFill(['es_superadmin' => false])->save();
         $this->actingAs($this->admin->fresh())->get('/productos')->assertInertia(fn ($p) => $p
@@ -324,7 +326,7 @@ class SuperadminTest extends TestCase
         $super = $this->actingAs($this->admin->fresh());
 
         $super->post('/admin/rubros', ['nombre' => 'Panadería y pastelería', 'activo' => true])->assertSessionHas('success');
-        $rubro = \App\Models\Rubro::where('nombre', 'Panadería y pastelería')->firstOrFail();
+        $rubro = Rubro::where('nombre', 'Panadería y pastelería')->firstOrFail();
         $this->assertSame('panaderia_y_past', $rubro->codigo); // slug recortado a 16
         $super->post('/admin/rubros', ['nombre' => 'Panadería y pastelería', 'activo' => true])->assertSessionHasErrors('nombre');
 
@@ -362,5 +364,56 @@ class SuperadminTest extends TestCase
 
         $this->actingAs($this->admin->fresh())->get("/admin/empresas/{$this->empresa->id}")->assertOk()
             ->assertInertia(fn ($p) => $p->where('empresa.comprobantes_mes', 1)->where('empresa.comprobantes_total', 1));
+    }
+
+    public function test_el_superadmin_pone_y_quita_el_chat_de_la_portada(): void
+    {
+        $codigo = '<script src="https://vendeizi.com/widget.js" data-widget="wk_mKv62Hzo3ysVJf2Rs7wBHqnV44KO40OY" data-color="#244BEB" async></script>';
+
+        // nadie mas que la plataforma
+        $this->actingAs($this->admin)->put('/admin/portada/chat', ['codigo' => $codigo, 'activo' => true])->assertForbidden();
+        $this->app['auth']->forgetGuards();
+        $this->get('/')->assertOk()->assertDontSee('vendeizi.com', false);
+
+        $this->artisan('superadmin:asignar', ['email' => $this->admin->email])->assertSuccessful();
+        $super = $this->admin->fresh();
+
+        // un codigo cualquiera no se guarda: jamas llega un script ajeno a la portada
+        $this->actingAs($super)->put('/admin/portada/chat', [
+            'codigo' => '<script src="https://malo.example/x.js"></script>',
+            'activo' => true,
+        ])->assertSessionHasErrors('codigo');
+
+        // se pega el codigo completo: se guarda solo la clave y el color que trae
+        $this->actingAs($super)->put('/admin/portada/chat', ['codigo' => $codigo, 'activo' => true])->assertSessionHas('success');
+        $this->assertEquals(
+            ['proveedor' => 'vendeizi', 'widget' => 'wk_mKv62Hzo3ysVJf2Rs7wBHqnV44KO40OY', 'color' => '#244beb', 'activo' => true],
+            PlataformaAjuste::valor('portada_chat'),
+        );
+        $this->actingAs($super)->get('/admin/portada')->assertOk()
+            ->assertInertia(fn ($p) => $p->component('Admin/Portada')
+                ->where('chat.widget', 'wk_mKv62Hzo3ysVJf2Rs7wBHqnV44KO40OY')
+                ->where('chat.activo', true));
+
+        // la portada (sin sesion) lleva el script armado con la direccion fija del proveedor
+        $this->app['auth']->forgetGuards();
+        $this->get('/')->assertOk()
+            ->assertSee('<script src="https://vendeizi.com/widget.js" data-widget="wk_mKv62Hzo3ysVJf2Rs7wBHqnV44KO40OY" data-color="#244beb" async></script>', false);
+
+        // apagado: sigue guardado y la portada ya no lo muestra; con otro color y solo la clave
+        $this->actingAs($super)->put('/admin/portada/chat', [
+            'codigo' => 'wk_mKv62Hzo3ysVJf2Rs7wBHqnV44KO40OY', 'color' => '#10b981', 'activo' => false,
+        ])->assertSessionHas('success');
+        $this->assertSame('#10b981', PlataformaAjuste::valor('portada_chat')['color']);
+        $this->app['auth']->forgetGuards();
+        $this->get('/')->assertOk()->assertDontSee('vendeizi.com', false);
+
+        // un color mal escrito se rechaza
+        $this->actingAs($super)->put('/admin/portada/chat', [
+            'codigo' => 'wk_mKv62Hzo3ysVJf2Rs7wBHqnV44KO40OY', 'color' => 'rojo"><script>', 'activo' => true,
+        ])->assertSessionHasErrors('color');
+
+        $this->actingAs($super)->delete('/admin/portada/chat')->assertSessionHas('success');
+        $this->assertNull(PlataformaAjuste::valor('portada_chat'));
     }
 }

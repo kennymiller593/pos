@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Plan;
 use App\Services\SuscripcionService;
+use App\Support\ChatPortada;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -30,6 +31,8 @@ class LandingController extends Controller
             'diasPrueba' => SuscripcionService::DIAS_PRUEBA,
             'whatsapp' => preg_replace('/\D/', '', (string) config('app.soporte_whatsapp')) ?: null,
             'email' => config('app.soporte_email') ?: null,
+            // widget de chat que el superadmin configura en Plataforma → Portada
+            'chat' => ChatPortada::paraLaPortada(),
         ]);
     }
 }
