@@ -28,6 +28,17 @@
     }
 }
 
+/*
+ * Fondo del documento del panel igual al del layout: un menú desplegable (absolute) que baja más allá del contenido
+ * alarga la página y lo que quedaba debajo salía blanco en modo oscuro (Compras → buscar producto).
+ */
+html.panel {
+    background-color: var(--color-stone-100);
+}
+html.panel.dark {
+    background-color: var(--color-neutral-950);
+}
+
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../storage/framework/views/*.php';
 

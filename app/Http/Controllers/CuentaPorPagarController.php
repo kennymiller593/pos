@@ -107,24 +107,27 @@ class CuentaPorPagarController extends Controller
             'monto' => ['required', 'numeric', 'gt:0', "max:{$saldo}"],
             'medio_pago_codigo' => ['required', MedioPago::reglaElegible()],
             'referencia' => ['nullable', 'string', 'max:100'],
+            // efectivo que no sale del cajón (el dueño paga de su bolsillo): apagado, el pago no toca la caja
+            'desde_caja' => ['sometimes', 'boolean'],
         ], [
             'monto.required' => 'Ingresa el monto del pago.',
             'monto.gt' => 'El monto debe ser mayor a 0.',
             'monto.max' => "El monto no puede superar el saldo (S/ {$saldo}).",
         ]);
 
-        // si el pago sale del cajon, necesita caja abierta y efectivo suficiente
+        // si el pago sale del cajon, necesita caja abierta y efectivo suficiente.
+        // Con "desde_caja" apagado el efectivo es de fuera de la caja: baja la deuda y la caja queda igual.
         $apertura = null;
-        if ($datos['medio_pago_codigo'] === 'efectivo') {
+        if ($datos['medio_pago_codigo'] === 'efectivo' && $request->boolean('desde_caja', true)) {
             $apertura = $this->caja->aperturaDe($usuario);
 
             if (! $apertura) {
-                return back()->with('error', 'Para pagar en efectivo necesitas abrir caja: el pago sale del cajón.');
+                return back()->with('error', 'Para pagar con efectivo de la caja necesitas abrir caja. Si pagas con dinero de fuera de la caja, apaga "Pagar con dinero de la caja".');
             }
 
             $disponible = $this->caja->resumen($apertura)['esperado'];
             if ((float) $datos['monto'] > $disponible) {
-                return back()->with('error', 'No hay suficiente efectivo en caja (disponible: S/ '.number_format($disponible, 2).').');
+                return back()->with('error', 'No hay suficiente efectivo en caja (disponible: S/ '.number_format($disponible, 2).'). Si pagas con dinero de fuera de la caja, apaga "Pagar con dinero de la caja".');
             }
         }
 

@@ -1,6 +1,6 @@
 <script setup>
 import { fechaLocal } from '@/utils/fechas'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
 import { AlertCircle, Banknote, CalendarClock, Search, Truck, X } from '@lucide/vue'
@@ -50,7 +50,11 @@ const formPago = useForm({
     monto: '',
     medio_pago_codigo: 'efectivo',
     referencia: '',
+    desde_caja: true,
 })
+
+// efectivo que sale del cajón: pide caja abierta. Apagado, es dinero de fuera de la caja y no la toca
+const efectivoDeCaja = computed(() => formPago.medio_pago_codigo === 'efectivo' && formPago.desde_caja)
 
 function abrirPago(cuenta) {
     cuentaPagar.value = cuenta
@@ -58,6 +62,8 @@ function abrirPago(cuenta) {
     formPago.monto = saldoDe(cuenta).toFixed(2)
     formPago.medio_pago_codigo = 'efectivo'
     formPago.referencia = ''
+    // sin caja abierta lo habitual es que el dinero venga de fuera: arranca apagado y no bloquea
+    formPago.desde_caja = props.cajaAbierta
 }
 
 function pagar() {
@@ -298,12 +304,29 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     {{ m.nombre }}
                                 </button>
                             </div>
+                            <label
+                                v-if="formPago.medio_pago_codigo === 'efectivo'"
+                                class="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-stone-200 px-3.5 py-3 dark:border-neutral-700"
+                            >
+                                <span class="min-w-0">
+                                    <span class="block text-sm font-medium">Pagar con dinero de la caja</span>
+                                    <span class="block text-xs text-neutral-500 dark:text-neutral-400">
+                                        <template v-if="formPago.desde_caja">El monto se resta de tu caja y se ve en su cierre.</template>
+                                        <template v-else>Dinero de fuera de la caja: baja la deuda y tu caja queda igual.</template>
+                                    </span>
+                                </span>
+                                <span class="relative inline-flex h-6 w-11 shrink-0 items-center">
+                                    <input v-model="formPago.desde_caja" type="checkbox" role="switch" class="peer absolute inset-0 z-10 m-0 size-full cursor-pointer opacity-0" aria-label="Pagar con dinero de la caja" />
+                                    <span class="absolute inset-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-emerald-600 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-400 peer-focus-visible:ring-offset-2 dark:bg-neutral-700 dark:peer-checked:bg-emerald-600 dark:peer-focus-visible:ring-offset-neutral-900" />
+                                    <span class="pointer-events-none absolute left-0.5 size-5 rounded-full bg-white shadow transition-transform peer-checked:translate-x-5" />
+                                </span>
+                            </label>
                             <p
-                                v-if="formPago.medio_pago_codigo === 'efectivo' && !cajaAbierta"
+                                v-if="efectivoDeCaja && !cajaAbierta"
                                 class="mt-1.5 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400"
                             >
                                 <AlertCircle class="size-3.5 shrink-0" />
-                                El efectivo sale del cajón: necesitas <Link href="/caja" class="font-semibold underline">abrir caja</Link>.
+                                <span>No tienes caja abierta: <Link href="/caja" class="font-semibold underline">abre caja</Link> o apaga esta opción.</span>
                             </p>
                         </div>
                         <div v-if="mediosPago.find((m) => m.codigo === formPago.medio_pago_codigo)?.requiere_referencia">
@@ -322,7 +345,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </button>
                         <button
                             type="submit"
-                            :disabled="formPago.processing || (formPago.medio_pago_codigo === 'efectivo' && !cajaAbierta)"
+                            :disabled="formPago.processing || (efectivoDeCaja && !cajaAbierta)"
                             class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {{ formPago.processing ? 'Registrando...' : 'Registrar pago' }}

@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Models\CuentaPorPagar;
+use App\Models\PagoProveedor;
 use App\Models\Proveedor;
+use App\Services\CajaService;
 use Tests\Concerns\CreaEscenarioPos;
 use Tests\TestCase;
 
@@ -80,8 +82,8 @@ class CuentaPorPagarTest extends TestCase
         $this->assertEqualsWithDelta(60.0, (float) $cuenta->monto_pagado, 0.001);
 
         // el arqueo refleja la salida de efectivo: 200 - 60 = 140
-        $apertura = app(\App\Services\CajaService::class)->aperturaDe($this->admin);
-        $this->assertEqualsWithDelta(140.0, app(\App\Services\CajaService::class)->resumen($apertura)['esperado'], 0.001);
+        $apertura = app(CajaService::class)->aperturaDe($this->admin);
+        $this->assertEqualsWithDelta(140.0, app(CajaService::class)->resumen($apertura)['esperado'], 0.001);
 
         // pagar mas que el saldo es rechazado
         $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$cuenta->id}/pagar", [
@@ -99,7 +101,7 @@ class CuentaPorPagarTest extends TestCase
 
         $cuenta->refresh();
         $this->assertSame('pagado', $cuenta->estado);
-        $this->assertEqualsWithDelta(140.0, app(\App\Services\CajaService::class)->resumen($apertura)['esperado'], 0.001);
+        $this->assertEqualsWithDelta(140.0, app(CajaService::class)->resumen($apertura)['esperado'], 0.001);
     }
 
     public function test_pagar_en_efectivo_sin_caja_abierta_es_bloqueado(): void
@@ -113,6 +115,46 @@ class CuentaPorPagarTest extends TestCase
         ])->assertSessionHas('error');
 
         $this->assertSame('pendiente', $cuenta->fresh()->estado);
+    }
+
+    public function test_efectivo_de_fuera_de_la_caja_baja_la_deuda_y_no_toca_la_caja(): void
+    {
+        $cuenta = $this->comprarACredito(100.0);
+        $apertura = $this->abrirCaja(20); // en el cajon solo hay 20
+
+        // 70 en efectivo del bolsillo del dueño: mas de lo que hay en caja, y pasa
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$cuenta->id}/pagar", [
+            'monto' => 70,
+            'medio_pago_codigo' => 'efectivo',
+            'desde_caja' => false,
+        ])->assertSessionHas('success');
+
+        $cuenta->refresh();
+        $this->assertSame('parcial', $cuenta->estado);
+        $this->assertEqualsWithDelta(70.0, (float) $cuenta->monto_pagado, 0.001);
+        $this->assertNull(PagoProveedor::where('cuenta_id', $cuenta->id)->value('apertura_id'));
+        $this->assertEqualsWithDelta(20.0, app(CajaService::class)->resumen($apertura)['esperado'], 0.001);
+
+        // el mismo monto saliendo de la caja sigue bloqueado: no alcanza
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$cuenta->id}/pagar", [
+            'monto' => 30,
+            'medio_pago_codigo' => 'efectivo',
+            'desde_caja' => true,
+        ])->assertSessionHas('error');
+        $this->assertEqualsWithDelta(70.0, (float) $cuenta->fresh()->monto_pagado, 0.001);
+    }
+
+    public function test_efectivo_de_fuera_de_la_caja_no_pide_caja_abierta(): void
+    {
+        $cuenta = $this->comprarACredito(50.0);
+
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$cuenta->id}/pagar", [
+            'monto' => 50,
+            'medio_pago_codigo' => 'efectivo',
+            'desde_caja' => false,
+        ])->assertSessionHas('success');
+
+        $this->assertSame('pagado', $cuenta->fresh()->estado);
     }
 
     public function test_no_se_puede_pagar_cuentas_de_otra_empresa(): void
