@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\AperturaCaja;
 use App\Models\CuentaPorCobrar;
+use App\Services\CajaService;
 use Tests\Concerns\CreaEscenarioPos;
 use Tests\TestCase;
 
@@ -86,5 +88,57 @@ class CobroTest extends TestCase
 
         $respuesta->assertSessionHas('error');
         $this->assertSame(0, $cuenta->cobros()->count());
+    }
+
+    public function test_cobro_mixto_con_varios_medios_en_una_sola_operacion(): void
+    {
+        $cuenta = $this->crearDeudaDe60();
+        $apertura = AperturaCaja::where('usuario_id', $this->admin->id)->whereNull('cerrada_en')->firstOrFail();
+        $caja = app(CajaService::class);
+        $efectivoAntes = $caja->resumen($apertura)['esperado'];
+
+        // S/ 35 en efectivo + S/ 15 por Yape: cobro parcial de 50
+        $this->actingAs($this->admin)->post("/cuentas-por-cobrar/{$cuenta->id}/cobrar", [
+            'pagos' => [
+                ['medio_pago_codigo' => 'efectivo', 'monto' => 35],
+                ['medio_pago_codigo' => 'yape', 'monto' => 15, 'referencia' => 'YP-77'],
+            ],
+        ])->assertSessionHas('success');
+
+        $cuenta->refresh();
+        $this->assertSame('parcial', $cuenta->estado);
+        $this->assertEqualsWithDelta(50, (float) $cuenta->monto_pagado, 0.001);
+        $this->assertSame(
+            ['efectivo' => '35.00', 'yape' => '15.00'],
+            $cuenta->cobros()->orderBy('medio_pago_codigo')->pluck('monto', 'medio_pago_codigo')->all(),
+        );
+        $this->assertSame('YP-77', $cuenta->cobros()->where('medio_pago_codigo', 'yape')->value('referencia'));
+        // a la caja solo entra en efectivo la parte en efectivo; el Yape queda en su medio
+        $this->assertEqualsWithDelta($efectivoAntes + 35, $caja->resumen($apertura)['esperado'], 0.001);
+        $porMedio = collect($caja->resumenPorMedio($apertura))->keyBy('codigo');
+        $this->assertEqualsWithDelta(15, $porMedio['yape']['cobros'], 0.001);
+
+        // la suma no puede pasar del saldo (quedan 10): no se guarda ninguna línea
+        $this->actingAs($this->admin)->post("/cuentas-por-cobrar/{$cuenta->id}/cobrar", [
+            'pagos' => [['medio_pago_codigo' => 'efectivo', 'monto' => 6], ['medio_pago_codigo' => 'yape', 'monto' => 6]],
+        ])->assertSessionHasErrors('monto');
+        $this->assertSame(2, $cuenta->cobros()->count());
+
+        // no se repite el medio ni se aceptan montos en cero o medios que no existen
+        foreach ([
+            [['medio_pago_codigo' => 'efectivo', 'monto' => 5], ['medio_pago_codigo' => 'efectivo', 'monto' => 5]],
+            [['medio_pago_codigo' => 'efectivo', 'monto' => 5], ['medio_pago_codigo' => 'yape', 'monto' => 0]],
+            [['medio_pago_codigo' => 'efectivo', 'monto' => 5], ['medio_pago_codigo' => 'inventado', 'monto' => 5]],
+        ] as $pagos) {
+            $this->actingAs($this->admin)->post("/cuentas-por-cobrar/{$cuenta->id}/cobrar", ['pagos' => $pagos])->assertSessionHasErrors();
+        }
+        $this->assertSame(2, $cuenta->cobros()->count());
+
+        // el saldo exacto entre dos medios salda la cuenta
+        $this->actingAs($this->admin)->post("/cuentas-por-cobrar/{$cuenta->id}/cobrar", [
+            'pagos' => [['medio_pago_codigo' => 'efectivo', 'monto' => 4.5], ['medio_pago_codigo' => 'yape', 'monto' => 5.5]],
+        ])->assertSessionHas('success');
+        $this->assertSame('pagado', $cuenta->fresh()->estado);
+        $this->assertSame(4, $cuenta->cobros()->count());
     }
 }

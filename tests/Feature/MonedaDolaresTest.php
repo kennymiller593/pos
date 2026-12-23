@@ -274,6 +274,37 @@ class MonedaDolaresTest extends TestCase
         $this->assertSame('pagado', $cuenta->fresh()->estado);
     }
 
+    public function test_cobro_mixto_de_una_deuda_en_dolares(): void
+    {
+        $cliente = $this->crearCliente(limiteCredito: 1000);
+        $this->venderUsd(['cliente_id' => $cliente->id, 'es_credito' => true, 'pagos' => []])->assertSessionHas('success');
+        $cuenta = CuentaPorCobrar::where('cliente_id', $cliente->id)->firstOrFail();
+
+        // no se mezcla un medio en soles en una deuda en dólares
+        $this->actingAs($this->admin)->post("/cuentas-por-cobrar/{$cuenta->id}/cobrar", [
+            'pagos' => [['medio_pago_codigo' => 'efectivo_usd', 'monto' => 20], ['medio_pago_codigo' => 'yape', 'monto' => 20]],
+        ])->assertSessionHasErrors();
+        $this->assertSame(0, Cobro::where('cuenta_id', $cuenta->id)->count());
+
+        // US$ 25.50 en efectivo + US$ 14.50 por transferencia, todo al tipo de cambio del día
+        $this->actingAs($this->admin)->post("/cuentas-por-cobrar/{$cuenta->id}/cobrar", [
+            'pagos' => [
+                ['medio_pago_codigo' => 'efectivo_usd', 'monto' => 25.50],
+                ['medio_pago_codigo' => 'transferencia_usd', 'monto' => 14.50, 'referencia' => 'TR-1'],
+            ],
+        ])->assertSessionHas('success', fn ($m) => str_contains($m, 'US$ 60.00'));
+
+        $cuenta->refresh();
+        $this->assertEqualsWithDelta(40.00, (float) $cuenta->monto_pagado, 0.001);
+        $cobros = Cobro::where('cuenta_id', $cuenta->id)->get()->keyBy('medio_pago_codigo');
+        $this->assertCount(2, $cobros);
+        $this->assertEqualsWithDelta(25.50, (float) $cobros['efectivo_usd']->monto_origen, 0.001);
+        $this->assertEqualsWithDelta(round(25.50 * self::TC, 2), (float) $cobros['efectivo_usd']->monto, 0.001);
+        $this->assertEqualsWithDelta(14.50, (float) $cobros['transferencia_usd']->monto_origen, 0.001);
+        $this->assertEqualsWithDelta(round(14.50 * self::TC, 2), (float) $cobros['transferencia_usd']->monto, 0.001);
+        $this->assertEqualsWithDelta(self::TC, (float) $cobros['transferencia_usd']->tipo_cambio, 0.0001);
+    }
+
     public function test_xml_en_dolares_lleva_cuota_y_leyenda_en_usd(): void
     {
         $cliente = $this->clienteConRuc(limiteCredito: 5000);

@@ -4,6 +4,7 @@ import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
 import { AlertCircle, Banknote, Eye, HandCoins, Plus, Printer, Search, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import MetodoPago from '@/Components/Caja/MetodoPago.vue'
 import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
 import { useImpresion } from '@/composables/impresion'
@@ -86,6 +87,10 @@ const tcManualValido = computed(() => {
 })
 const tcCobro = computed(() => props.tipoCambio ?? tcManualValido.value)
 
+// método de pago como en el punto de venta: un medio o pago mixto (una línea por medio)
+const pagosCobro = ref([])
+const pagosCobroValidos = ref(true)
+
 function abrirCobro(cuenta) {
     cuentaCobrar.value = cuenta
     formCobro.clearErrors()
@@ -93,6 +98,8 @@ function abrirCobro(cuenta) {
     formCobro.medio_pago_codigo = esDolares(cuenta.moneda) ? 'efectivo_usd' : 'efectivo'
     formCobro.referencia = ''
     formCobro.tipo_cambio_manual = ''
+    pagosCobro.value = [{ medio_pago_codigo: formCobro.medio_pago_codigo, monto: Number(formCobro.monto), referencia: '' }]
+    pagosCobroValidos.value = true
     // el comprobante de retención empieza cerrado: se abre con "+ Anotar…" (o con "Corregir" si ya lo anotaron)
     retencionAbierta.value = false
     formCobro.retencion_comprobante = ''
@@ -114,8 +121,10 @@ const deOtraSucursal = (c) => !!props.cajaSucursalId && !!c.comprobante?.sucursa
 
 function cobrar() {
     formCobro.transform(({ tipo_cambio_manual, retencion_comprobante, retencion_fecha, ...data }) => ({
-        ...data,
-        referencia: data.referencia || null,
+        // pago mixto: viaja una línea por medio; con un solo medio, el formato de siempre
+        ...(pagosCobro.value.length > 1
+            ? { pagos: pagosCobro.value.map((l) => ({ medio_pago_codigo: l.medio_pago_codigo, monto: Number(l.monto), referencia: l.referencia || null })) }
+            : { monto: data.monto, medio_pago_codigo: pagosCobro.value[0]?.medio_pago_codigo ?? data.medio_pago_codigo, referencia: pagosCobro.value[0]?.referencia || null }),
         // el comprobante de retención solo viaja si la factura lleva retención, abrieron su bloque y escribieron
         // su número (sin fecha, va hoy)
         ...(cuentaCobrar.value?.con_retencion && retencionAbierta.value && String(retencion_comprobante ?? '').trim()
@@ -322,8 +331,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
             <div v-if="cuentaCobrar" class="fixed inset-0 z-50 grid place-items-center p-4">
                 <div class="fixed inset-0 bg-neutral-950/60" @click="cuentaCobrar = null" />
                 <form
-                    class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
-                    :class="cuentaCobrar.con_retencion ? 'scroll-fino max-h-[calc(100dvh-2rem)] overflow-y-auto' : ''"
+                    class="scroll-fino relative max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
                     @submit.prevent="cobrar"
                 >
                     <div class="mb-4 flex items-center justify-between">
@@ -400,30 +408,15 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <p v-if="formCobro.errors.monto" :class="claseError">{{ formCobro.errors.monto }}</p>
                         </div>
                         <div>
-                            <p :class="claseLabel">Medio de pago *</p>
                             <p v-if="formCobro.errors.medio_pago_codigo" :class="claseError">{{ formCobro.errors.medio_pago_codigo }}</p>
-                            <div :class="cobroEnDolares ? 'grid grid-cols-3 gap-2' : 'flex flex-wrap gap-2'" data-cobro-medios>
-                                <button
-                                    v-for="m in mediosCobro"
-                                    :key="m.codigo"
-                                    type="button"
-                                    :data-cobro-medio="m.codigo"
-                                    class="rounded-xl border py-1.5 font-medium transition-colors"
-                                    :class="[
-                                        cobroEnDolares ? 'h-10 px-1 text-[13px] leading-tight' : 'px-3 text-sm',
-                                        formCobro.medio_pago_codigo === m.codigo
-                                            ? 'border-emerald-600 bg-emerald-600 text-white'
-                                            : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800',
-                                    ]"
-                                    @click="formCobro.medio_pago_codigo = m.codigo"
-                                >
-                                    {{ m.nombre }}
-                                </button>
-                            </div>
-                        </div>
-                        <div v-if="mediosCobro.find((m) => m.codigo === formCobro.medio_pago_codigo)?.requiere_referencia">
-                            <label :class="claseLabel" for="cobro_ref">N° de operación / referencia</label>
-                            <input id="cobro_ref" v-model="formCobro.referencia" type="text" :class="claseInput" />
+                            <MetodoPago
+                                v-model="pagosCobro"
+                                v-model:valido="pagosCobroValidos"
+                                :medios="mediosCobro"
+                                :total="formCobro.monto"
+                                :simbolo="cobroEnDolares ? 'US$' : 'S/'"
+                                :por-defecto="cobroEnDolares ? 'efectivo_usd' : 'efectivo'"
+                            />
                         </div>
                         <!-- factura con retención del IGV: el comprobante de retención que entrega el cliente al pagar (opcional) -->
                         <!-- cerrado por defecto: ya anotado (con "Corregir") o un enlace para anotarlo -->
@@ -482,7 +475,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </button>
                         <button
                             type="submit"
-                            :disabled="formCobro.processing || (cobroEnDolares && !tcCobro)"
+                            :disabled="formCobro.processing || (cobroEnDolares && !tcCobro) || !pagosCobroValidos"
                             class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {{ formCobro.processing ? 'Registrando...' : 'Registrar cobro' }}

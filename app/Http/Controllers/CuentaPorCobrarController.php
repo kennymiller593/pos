@@ -19,6 +19,9 @@ use Inertia\Response;
 
 class CuentaPorCobrarController extends Controller
 {
+    /** Cuántos medios de pago admite un cobro mixto. */
+    public const MAX_MEDIOS = 5;
+
     public function __construct(
         private readonly CajaService $caja,
         private readonly TipoCambioService $tipoCambio,
@@ -173,10 +176,21 @@ class CuentaPorCobrarController extends Controller
         $enDolares = $moneda === Moneda::USD;
         $simbolo = Moneda::simbolo($moneda);
 
+        // cobro mixto: llega "pagos" con una línea por medio (S/ 50 efectivo + S/ 30 Yape). Sin "pagos" es el cobro
+        // de siempre, con un solo medio
+        $mixto = is_array($request->input('pagos')) && $request->input('pagos') !== [];
+
         $datos = $request->validate([
-            'monto' => ['required', 'numeric', 'gt:0', "max:{$saldo}"],
-            'medio_pago_codigo' => ['required', MedioPago::reglaElegible($moneda)],
-            'referencia' => ['nullable', 'string', 'max:100'],
+            ...($mixto ? [
+                'pagos' => ['array', 'max:'.self::MAX_MEDIOS],
+                'pagos.*.monto' => ['required', 'numeric', 'gt:0'],
+                'pagos.*.medio_pago_codigo' => ['required', 'distinct', MedioPago::reglaElegible($moneda)],
+                'pagos.*.referencia' => ['nullable', 'string', 'max:100'],
+            ] : [
+                'monto' => ['required', 'numeric', 'gt:0', "max:{$saldo}"],
+                'medio_pago_codigo' => ['required', MedioPago::reglaElegible($moneda)],
+                'referencia' => ['nullable', 'string', 'max:100'],
+            ]),
             // solo en cuentas en dólares y solo si hoy no hay tipo de cambio oficial
             'tipo_cambio_manual' => ['nullable', 'numeric', 'min:'.TipoCambioService::MINIMO, 'max:'.TipoCambioService::MAXIMO],            // el tipo de cambio con que la pantalla calculó los precios: si el del servidor ya es otro, se rechaza
             'tipo_cambio_visto' => ['nullable', 'numeric', 'gt:0'],
@@ -190,8 +204,32 @@ class CuentaPorCobrarController extends Controller
             'tipo_cambio_manual.numeric' => 'Escribe el tipo de cambio (por ejemplo 3.75).',
             'tipo_cambio_manual.min' => 'El tipo de cambio escrito no parece correcto.',
             'tipo_cambio_manual.max' => 'El tipo de cambio escrito no parece correcto.',
-            ...($enDolares ? ['medio_pago_codigo.exists' => 'Esta deuda es en dólares: se cobra con un medio de pago en dólares.'] : []),
+            ...($enDolares ? [
+                'medio_pago_codigo.exists' => 'Esta deuda es en dólares: se cobra con un medio de pago en dólares.',
+                'pagos.*.medio_pago_codigo.exists' => 'Esta deuda es en dólares: se cobra con medios de pago en dólares.',
+            ] : []),
+            'pagos.max' => 'Un cobro admite hasta '.self::MAX_MEDIOS.' medios de pago.',
+            'pagos.*.monto.required' => 'Ingresa el monto de cada medio de pago.',
+            'pagos.*.monto.numeric' => 'Ingresa el monto de cada medio de pago.',
+            'pagos.*.monto.gt' => 'El monto de cada medio de pago debe ser mayor a 0.',
+            'pagos.*.medio_pago_codigo.required' => 'Elige el medio de pago de cada línea.',
+            'pagos.*.medio_pago_codigo.distinct' => 'No repitas el mismo medio de pago: suma sus montos en una sola línea.',
         ]);
+
+        // las líneas del cobro, una por medio (una sola en el cobro de siempre)
+        $lineas = collect($mixto ? $datos['pagos'] : [$datos])->map(fn (array $l) => [
+            'medio_pago_codigo' => $l['medio_pago_codigo'],
+            'monto' => round((float) $l['monto'], 2),
+            'referencia' => $l['referencia'] ?? null,
+        ])->values();
+        $totalCobro = round($lineas->sum('monto'), 2);
+
+        if ($lineas->contains(fn ($l) => $l['monto'] <= 0)) {
+            return back()->withErrors(['monto' => 'El monto de cada medio de pago debe ser mayor a 0.']);
+        }
+        if ($totalCobro > $saldo + 0.001) {
+            return back()->withErrors(['monto' => "El monto no puede superar el saldo ({$simbolo} {$saldo})."]);
+        }
 
         // a caja entra el equivalente en soles al tipo de cambio de HOY (no al de la venta). Una deuda en dólares
         // se sigue pudiendo cobrar aunque la empresa haya apagado después la venta en dólares
@@ -210,28 +248,31 @@ class CuentaPorCobrarController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($cuenta, $datos, $apertura, $usuario, $moneda, $enDolares, $simbolo, $tipoCambio) {
+            DB::transaction(function () use ($cuenta, $datos, $lineas, $totalCobro, $apertura, $usuario, $moneda, $enDolares, $simbolo, $tipoCambio) {
                 // se relee con bloqueo: un doble clic o dos cajeros no pueden cobrar de mas
                 $bloqueada = CuentaPorCobrar::lockForUpdate()->findOrFail($cuenta->id);
-                $monto = round((float) $datos['monto'], 2);
+                $monto = $totalCobro;
                 $saldo = round((float) $bloqueada->monto_total - (float) $bloqueada->monto_pagado, 2);
 
                 if ($bloqueada->estado === 'pagado' || $monto > $saldo + 0.001) {
                     throw new ErrorDeNegocio("El saldo cambió mientras registrabas el cobro (ahora es {$simbolo} ".number_format($saldo, 2).'). Revisa y vuelve a intentarlo.');
                 }
 
-                Cobro::create([
-                    'empresa_id' => $bloqueada->empresa_id,
-                    'cuenta_id' => $bloqueada->id,
-                    'apertura_id' => $apertura->id,
-                    'usuario_id' => $usuario->id,
-                    'medio_pago_codigo' => $datos['medio_pago_codigo'],
-                    // en dólares: monto = equivalente en soles; monto_origen = los dólares cobrados (lo que baja la deuda)
-                    ...($enDolares
-                        ? ['monto' => Moneda::enSoles($monto, $tipoCambio), 'moneda' => $moneda, 'monto_origen' => $monto, 'tipo_cambio' => $tipoCambio]
-                        : ['monto' => $monto]),
-                    'referencia' => $datos['referencia'] ?? null,
-                ]);
+                // un cobro por medio: caja, reportes y la ficha del cliente los suman por medio de pago
+                foreach ($lineas as $linea) {
+                    Cobro::create([
+                        'empresa_id' => $bloqueada->empresa_id,
+                        'cuenta_id' => $bloqueada->id,
+                        'apertura_id' => $apertura->id,
+                        'usuario_id' => $usuario->id,
+                        'medio_pago_codigo' => $linea['medio_pago_codigo'],
+                        // en dólares: monto = equivalente en soles; monto_origen = los dólares cobrados (lo que baja la deuda)
+                        ...($enDolares
+                            ? ['monto' => Moneda::enSoles($linea['monto'], $tipoCambio), 'moneda' => $moneda, 'monto_origen' => $linea['monto'], 'tipo_cambio' => $tipoCambio]
+                            : ['monto' => $linea['monto']]),
+                        'referencia' => $linea['referencia'],
+                    ]);
+                }
 
                 $nuevoPagado = round((float) $bloqueada->monto_pagado + $monto, 2);
 

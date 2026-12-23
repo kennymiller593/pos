@@ -5,6 +5,7 @@ import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
 import { AlertCircle, Banknote, CalendarClock, Search, Truck, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import MetodoPago from '@/Components/Caja/MetodoPago.vue'
 import { usePermisos } from '@/composables/permisos'
 import { useSucursales } from '@/composables/sucursales'
 
@@ -54,7 +55,12 @@ const formPago = useForm({
 })
 
 // efectivo que sale del cajón: pide caja abierta. Apagado, es dinero de fuera de la caja y no la toca
-const efectivoDeCaja = computed(() => formPago.medio_pago_codigo === 'efectivo' && formPago.desde_caja)
+// método de pago como en el punto de venta: un medio o pago mixto (una línea por medio)
+const pagosPago = ref([])
+const pagosPagoValidos = ref(true)
+// hay una parte en efectivo (el medio elegido o una línea del pago mixto)
+const hayEfectivo = computed(() => pagosPago.value.some((l) => l.medio_pago_codigo === 'efectivo'))
+const efectivoDeCaja = computed(() => hayEfectivo.value && formPago.desde_caja)
 
 function abrirPago(cuenta) {
     cuentaPagar.value = cuenta
@@ -62,14 +68,19 @@ function abrirPago(cuenta) {
     formPago.monto = saldoDe(cuenta).toFixed(2)
     formPago.medio_pago_codigo = 'efectivo'
     formPago.referencia = ''
+    pagosPago.value = [{ medio_pago_codigo: 'efectivo', monto: Number(formPago.monto), referencia: '' }]
+    pagosPagoValidos.value = true
     // sin caja abierta lo habitual es que el dinero venga de fuera: arranca apagado y no bloquea
     formPago.desde_caja = props.cajaAbierta
 }
 
 function pagar() {
     formPago.transform((data) => ({
-        ...data,
-        referencia: data.referencia || null,
+        // pago mixto: viaja una línea por medio; con un solo medio, el formato de siempre
+        ...(pagosPago.value.length > 1
+            ? { pagos: pagosPago.value.map((l) => ({ medio_pago_codigo: l.medio_pago_codigo, monto: Number(l.monto), referencia: l.referencia || null })) }
+            : { monto: data.monto, medio_pago_codigo: pagosPago.value[0]?.medio_pago_codigo ?? data.medio_pago_codigo, referencia: pagosPago.value[0]?.referencia || null }),
+        desde_caja: data.desde_caja,
     })).post(`/cuentas-por-pagar/${cuentaPagar.value.id}/pagar`, {
         preserveScroll: true,
         onSuccess: () => (cuentaPagar.value = null),
@@ -247,7 +258,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
             <div v-if="cuentaPagar" class="fixed inset-0 z-50 grid place-items-center p-4">
                 <div class="fixed inset-0 bg-neutral-950/60" @click="cuentaPagar = null" />
                 <form
-                    class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    class="scroll-fino relative max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
                     @submit.prevent="pagar"
                 >
                     <div class="mb-4 flex items-center justify-between">
@@ -289,23 +300,14 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                             <p v-if="formPago.errors.monto" :class="claseError">{{ formPago.errors.monto }}</p>
                         </div>
                         <div>
-                            <p :class="claseLabel">Medio de pago *</p>
-                            <div class="flex flex-wrap gap-2">
-                                <button
-                                    v-for="m in mediosPago"
-                                    :key="m.codigo"
-                                    type="button"
-                                    class="rounded-xl border px-3 py-1.5 text-sm font-medium transition-colors"
-                                    :class="formPago.medio_pago_codigo === m.codigo
-                                        ? 'border-emerald-600 bg-emerald-600 text-white'
-                                        : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                                    @click="formPago.medio_pago_codigo = m.codigo"
-                                >
-                                    {{ m.nombre }}
-                                </button>
-                            </div>
+                            <MetodoPago
+                                v-model="pagosPago"
+                                v-model:valido="pagosPagoValidos"
+                                :medios="mediosPago"
+                                :total="formPago.monto"
+                            />
                             <label
-                                v-if="formPago.medio_pago_codigo === 'efectivo'"
+                                v-if="hayEfectivo"
                                 class="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-stone-200 px-3.5 py-3 dark:border-neutral-700"
                             >
                                 <span class="min-w-0">
@@ -329,10 +331,6 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <span>No tienes caja abierta: <Link href="/caja" class="font-semibold underline">abre caja</Link> o apaga esta opción.</span>
                             </p>
                         </div>
-                        <div v-if="mediosPago.find((m) => m.codigo === formPago.medio_pago_codigo)?.requiere_referencia">
-                            <label :class="claseLabel" for="pago_ref">N° de operación / referencia</label>
-                            <input id="pago_ref" v-model="formPago.referencia" type="text" :class="claseInput" />
-                        </div>
                     </div>
 
                     <div class="mt-5 flex justify-end gap-2">
@@ -345,7 +343,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </button>
                         <button
                             type="submit"
-                            :disabled="formPago.processing || (efectivoDeCaja && !cajaAbierta)"
+                            :disabled="formPago.processing || (efectivoDeCaja && !cajaAbierta) || !pagosPagoValidos"
                             class="rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {{ formPago.processing ? 'Registrando...' : 'Registrar pago' }}

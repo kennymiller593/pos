@@ -157,6 +157,54 @@ class CuentaPorPagarTest extends TestCase
         $this->assertSame('pagado', $cuenta->fresh()->estado);
     }
 
+    public function test_pago_mixto_a_proveedor_solo_el_efectivo_sale_de_la_caja(): void
+    {
+        $cuenta = $this->comprarACredito(100.0);
+        $apertura = $this->abrirCaja(50); // en el cajon hay 50
+        $caja = app(CajaService::class);
+
+        // 30 en efectivo de la caja + 45 por transferencia
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$cuenta->id}/pagar", [
+            'pagos' => [
+                ['medio_pago_codigo' => 'efectivo', 'monto' => 30],
+                ['medio_pago_codigo' => 'transferencia', 'monto' => 45, 'referencia' => 'OP-9'],
+            ],
+        ])->assertSessionHas('success');
+
+        $cuenta->refresh();
+        $this->assertSame('parcial', $cuenta->estado);
+        $this->assertEqualsWithDelta(75.0, (float) $cuenta->monto_pagado, 0.001);
+        $pagos = PagoProveedor::where('cuenta_id', $cuenta->id)->get()->keyBy('medio_pago_codigo');
+        $this->assertSame($apertura->id, $pagos['efectivo']->apertura_id);
+        $this->assertNull($pagos['transferencia']->apertura_id);
+        $this->assertSame('OP-9', $pagos['transferencia']->referencia);
+        $this->assertEqualsWithDelta(20.0, $caja->resumen($apertura)['esperado'], 0.001);
+
+        // la parte en efectivo no alcanza en caja (quedan 20): no se guarda nada
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$cuenta->id}/pagar", [
+            'pagos' => [['medio_pago_codigo' => 'efectivo', 'monto' => 21], ['medio_pago_codigo' => 'yape', 'monto' => 4]],
+        ])->assertSessionHas('error');
+        $this->assertSame(2, PagoProveedor::where('cuenta_id', $cuenta->id)->count());
+
+        // la misma parte en efectivo, de fuera de la caja: pasa, salda la deuda y la caja queda igual
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$cuenta->id}/pagar", [
+            'pagos' => [['medio_pago_codigo' => 'efectivo', 'monto' => 21], ['medio_pago_codigo' => 'yape', 'monto' => 4]],
+            'desde_caja' => false,
+        ])->assertSessionHas('success');
+        $this->assertSame('pagado', $cuenta->fresh()->estado);
+        $this->assertEqualsWithDelta(20.0, $caja->resumen($apertura)['esperado'], 0.001);
+
+        // la suma no pasa del saldo ni se repite el medio
+        $otra = $this->comprarACredito(10.0);
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$otra->id}/pagar", [
+            'pagos' => [['medio_pago_codigo' => 'yape', 'monto' => 6], ['medio_pago_codigo' => 'transferencia', 'monto' => 6]],
+        ])->assertSessionHasErrors('monto');
+        $this->actingAs($this->admin)->post("/cuentas-por-pagar/{$otra->id}/pagar", [
+            'pagos' => [['medio_pago_codigo' => 'yape', 'monto' => 3], ['medio_pago_codigo' => 'yape', 'monto' => 3]],
+        ])->assertSessionHasErrors();
+        $this->assertSame('pendiente', $otra->fresh()->estado);
+    }
+
     public function test_no_se_puede_pagar_cuentas_de_otra_empresa(): void
     {
         $cuenta = $this->comprarACredito(50.0);
