@@ -1,9 +1,9 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Link, useForm } from '@inertiajs/vue3'
-import { watchDebounced } from '@vueuse/core'
 import { ChevronRight, FileText, Info, LoaderCircle, Minus, Package, Plus, RotateCcw, ScanBarcode, Search, Tag, Trash2, UserRound, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import { useBuscadorRemoto } from '@/composables/buscadorRemoto'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import { ayudaDocumento, esSinDocumento } from '@/composables/documentoIdentidad'
 import { puedeEscanear } from '@/composables/escaner'
@@ -95,18 +95,8 @@ const clienteSeleccionado = ref(props.inicial?.cliente ?? null)
 const buscarCliente = ref('')
 const resultadosCliente = ref([])
 
-watchDebounced(buscarCliente, async (texto) => {
-    if (!texto.trim()) {
-        resultadosCliente.value = []
-        return
-    }
-    try {
-        const r = await fetch(`/cotizaciones/clientes?buscar=${encodeURIComponent(texto)}`, { headers: { Accept: 'application/json' } })
-        resultadosCliente.value = r.ok ? await r.json() : []
-    } catch {
-        resultadosCliente.value = []
-    }
-}, { debounce: 300 })
+// al hacer clic, sin escribir, trae los recientes; al escribir, filtra
+const { abrir: abrirCliente, cerrar: cerrarCliente, mostrandoRecientes: recientesCliente } = useBuscadorRemoto('/cotizaciones/clientes', buscarCliente, resultadosCliente)
 
 function elegirCliente(cliente) {
     clienteSeleccionado.value = cliente
@@ -523,6 +513,8 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                         <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-neutral-400" />
                                         <input
                                             v-model="buscarCliente"
+                                            autocomplete="off"
+                                            @focus="abrirCliente" @blur="cerrarCliente" @keydown.esc="cerrarCliente"
                                             type="text"
                                             placeholder="Buscar por nombre, DNI o RUC..."
                                             :class="[claseInput, 'pl-9']"
@@ -530,8 +522,10 @@ const clasePrecio = (fila) => (precioCambiado(fila)
                                         />
                                         <div
                                             v-if="resultadosCliente.length"
-                                            class="absolute top-11 right-0 left-0 z-20 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+                                            @mousedown.prevent
+                                            class="absolute top-11 right-0 left-0 scroll-fino z-20 max-h-72 overflow-y-auto rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
                                         >
+                                            <p v-if="recientesCliente" class="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold tracking-wide text-neutral-400 uppercase dark:text-neutral-500" data-recientes>Clientes recientes</p>
                                             <button
                                                 v-for="c in resultadosCliente"
                                                 :key="c.id"

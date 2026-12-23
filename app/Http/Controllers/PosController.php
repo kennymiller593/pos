@@ -35,6 +35,7 @@ use App\Support\Detracciones;
 use App\Support\DocumentoIdentidad;
 use App\Support\Moneda;
 use App\Support\OrdenCliente;
+use App\Support\Recientes;
 use App\Support\Retenciones;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -369,31 +370,37 @@ class PosController extends Controller
         // con id el POS refresca el cliente que tenía guardado (su límite y deuda pueden haber cambiado)
         $id = trim((string) $request->query('id'));
 
-        if ($buscar === '' && $id === '') {
+        // sin texto, el buscador pide los recientes al hacer clic: así se ve que el cliente ya está registrado
+        $recientes = $buscar === '' && $id === '' && $request->boolean('recientes')
+            ? Recientes::clientes($request->user()->empresa_id)
+            : null;
+
+        if ($buscar === '' && $id === '' && $recientes === null) {
             return response()->json([]);
         }
 
-        return response()->json(
-            Cliente::query()
-                ->where('empresa_id', $request->user()->empresa_id)
-                ->addSelect([
-                    'id', 'nombre', 'tipo_documento_codigo', 'numero_documento', 'direccion', 'email', 'telefono', 'limite_credito', 'puntos',
-                    // solo con la opción de retenciones: si el cliente es agente de retención
-                    ...($request->user()->empresa->retencion_activo ? ['agente_retencion'] : []),
-                    'deuda' => CuentaPorCobrar::query()
-                        // en soles: el límite de crédito es en soles y la deuda puede incluir ventas en dólares
-                        ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0)')
-                        ->whereColumn('cliente_id', 'clientes.id')
-                        ->where('estado', '!=', 'pagado'),
-                ])
-                ->when($id !== '', fn ($q) => $q->whereKey($id))
-                ->when($id === '', fn ($q) => $q->where(fn ($w) => $w
-                    ->where('nombre', 'ilike', "%{$buscar}%")
-                    ->orWhere('numero_documento', 'ilike', "{$buscar}%")))
-                ->orderBy('nombre')
-                ->limit(10)
-                ->get()
-        );
+        $clientes = Cliente::query()
+            ->where('empresa_id', $request->user()->empresa_id)
+            ->addSelect([
+                'id', 'nombre', 'tipo_documento_codigo', 'numero_documento', 'direccion', 'email', 'telefono', 'limite_credito', 'puntos',
+                // solo con la opción de retenciones: si el cliente es agente de retención
+                ...($request->user()->empresa->retencion_activo ? ['agente_retencion'] : []),
+                'deuda' => CuentaPorCobrar::query()
+                    // en soles: el límite de crédito es en soles y la deuda puede incluir ventas en dólares
+                    ->selectRaw('COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0)')
+                    ->whereColumn('cliente_id', 'clientes.id')
+                    ->where('estado', '!=', 'pagado'),
+            ])
+            ->when($recientes !== null, fn ($q) => $q->whereIn('id', $recientes))
+            ->when($recientes === null && $id !== '', fn ($q) => $q->whereKey($id))
+            ->when($recientes === null && $id === '', fn ($q) => $q->where(fn ($w) => $w
+                ->where('nombre', 'ilike', "%{$buscar}%")
+                ->orWhere('numero_documento', 'ilike', "{$buscar}%")))
+            ->orderBy('nombre')
+            ->limit(Recientes::LIMITE)
+            ->get();
+
+        return response()->json($recientes !== null ? Recientes::ordenar($clientes, $recientes) : $clientes);
     }
 
     /**

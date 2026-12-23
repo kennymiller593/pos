@@ -44,7 +44,12 @@ class EmpresaController extends Controller
                 // productos registrados (sin los eliminados)
                 'productos',
             ])
-            ->with(['suscripciones' => fn ($q) => $q->with('plan:id,codigo,nombre')->orderByDesc('fecha_fin')->limit(1)])
+            ->with([
+                'suscripciones' => fn ($q) => $q->with('plan:id,codigo,nombre')->orderByDesc('fecha_fin')->limit(1),
+                'rubro:codigo,nombre',
+                // para el celular de contacto cuando la tienda en línea no tiene uno
+                'sucursales' => fn ($q) => $q->where('activo', true)->whereNotNull('telefono')->where('telefono', '!=', '')->orderBy('nombre')->select(['id', 'empresa_id', 'telefono']),
+            ])
             ->when($buscar !== '', fn ($q) => $q->where(fn ($w) => $w
                 ->where('razon_social', 'ilike', "%{$buscar}%")
                 ->orWhere('nombre_comercial', 'ilike', "%{$buscar}%")
@@ -61,6 +66,10 @@ class EmpresaController extends Controller
                     'ruc' => $e->ruc,
                     'razon_social' => $e->razon_social,
                     'nombre_comercial' => $e->nombre_comercial,
+                    'logo_url' => $e->logo_url,
+                    'rubro' => $e->rubro?->nombre,
+                    // celular de contacto: el WhatsApp o teléfono de su tienda en línea y, si no, el de una sucursal
+                    'telefono' => self::primerTexto($e->tienda_config['whatsapp'] ?? null, $e->tienda_config['telefono'] ?? null, $e->sucursales->first()?->telefono),
                     'activo' => (bool) $e->activo,
                     'facturacion_electronica' => (bool) $e->facturacion_electronica,
                     'entorno_sunat' => $e->entorno_sunat,
@@ -91,6 +100,18 @@ class EmpresaController extends Controller
                 'registradas_mes' => Empresa::where('creado_en', '>=', now()->startOfMonth())->count(),
             ],
         ]);
+    }
+
+    /** El primer texto con contenido, ya sin espacios sobrantes; null si ninguno tiene. */
+    private static function primerTexto(mixed ...$valores): ?string
+    {
+        foreach ($valores as $v) {
+            if (is_string($v) && trim($v) !== '') {
+                return trim($v);
+            }
+        }
+
+        return null;
     }
 
     public function show(Empresa $empresa): Response

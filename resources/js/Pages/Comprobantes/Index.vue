@@ -33,6 +33,7 @@ import {
     X,
 } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import { useBuscadorRemoto } from '@/composables/buscadorRemoto'
 import {
     AYUDA_REEMITIR,
     MOTIVOS_NC,
@@ -281,21 +282,8 @@ function abrirConversion(c) {
     erroresConversion.value = {}
 }
 
-watchDebounced(buscarClienteConv, async (texto) => {
-    if (!texto.trim()) {
-        resultadosClienteConv.value = []
-        return
-    }
-    buscandoClienteConv.value = true
-    try {
-        const r = await fetch(`/pos/clientes?buscar=${encodeURIComponent(texto)}`, { headers: { Accept: 'application/json' } })
-        resultadosClienteConv.value = r.ok ? await r.json() : []
-    } catch {
-        resultadosClienteConv.value = []
-    } finally {
-        buscandoClienteConv.value = false
-    }
-}, { debounce: 300 })
+// al hacer clic, sin escribir, trae los recientes; al escribir, filtra
+const { abrir: abrirClienteConv, cerrar: cerrarClienteConv, mostrandoRecientes: recientesClienteConv } = useBuscadorRemoto('/pos/clientes', buscarClienteConv, resultadosClienteConv, { buscando: buscandoClienteConv })
 
 function elegirClienteConversion(cliente) {
     clienteConversion.value = cliente
@@ -1241,6 +1229,8 @@ const claseInput =
                             <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-neutral-400" />
                             <input
                                 v-model="buscarClienteConv"
+                                autocomplete="off"
+                                @focus="abrirClienteConv" @blur="cerrarClienteConv" @keydown.esc="cerrarClienteConv"
                                 type="text"
                                 placeholder="Buscar por nombre, DNI o RUC..."
                                 class="h-10 w-full rounded-xl border border-stone-300 bg-white pr-9 pl-9 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:placeholder-neutral-500"
@@ -1249,8 +1239,10 @@ const claseInput =
                         </div>
                         <div
                             v-if="resultadosClienteConv.length"
+                            @mousedown.prevent
                             class="scroll-fino mt-1 max-h-48 divide-y divide-stone-100 overflow-y-auto rounded-xl border border-stone-200 dark:divide-neutral-800 dark:border-neutral-800"
                         >
+                            <p v-if="recientesClienteConv" class="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold tracking-wide text-neutral-400 uppercase dark:text-neutral-500" data-recientes>Clientes recientes</p>
                             <button
                                 v-for="cli in resultadosClienteConv"
                                 :key="cli.id"

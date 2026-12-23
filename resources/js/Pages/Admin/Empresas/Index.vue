@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { Link, router } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
-import { Building2, CalendarPlus, CheckCircle2, LogIn, ScrollText, Search } from '@lucide/vue'
+import { Building2, CalendarDays, CalendarPlus, CheckCircle2, FileText, LogIn, MapPin, Package, Phone, ScrollText, Search, Users } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { useConfirmar } from '@/composables/confirmar'
 
@@ -74,6 +74,16 @@ function badgeSunat(e) {
         : { texto: 'beta', clase: AMBAR }
 }
 
+// celular para abrir WhatsApp: solo dígitos, con 51 delante si es un celular peruano de 9 dígitos
+function enlaceWhatsapp(telefono) {
+    const d = String(telefono ?? '').replace(/\D/g, '')
+    if (d.length === 9 && d.startsWith('9')) return `https://wa.me/51${d}`
+    if (d.length === 11 && d.startsWith('519')) return `https://wa.me/${d}`
+    return null
+}
+
+const inicial = (e) => String(e.nombre_comercial || e.razon_social || '?').trim().charAt(0).toUpperCase()
+
 function abrir(e) {
     router.visit(`/admin/empresas/${e.id}`)
 }
@@ -144,131 +154,157 @@ const claseInput =
             </p>
         </div>
 
-        <div class="overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-            <div class="@container relative overflow-x-auto">
-                <table class="w-full text-left text-sm">
-                    <thead class="border-b border-stone-200 text-xs text-neutral-400 uppercase dark:border-neutral-800 dark:text-neutral-500">
-                        <tr>
-                            <th class="px-4 py-3.5 font-semibold tracking-wider">Empresa</th>
-                            <th class="px-4 py-3.5 font-semibold tracking-wider">Plan</th>
-                            <th class="px-4 py-3.5 font-semibold tracking-wider">Uso</th>
-                            <th class="px-4 py-3.5 text-right font-semibold tracking-wider">Productos</th>
-                            <th class="px-4 py-3.5 font-semibold tracking-wider">SUNAT</th>
-                            <th class="px-4 py-3.5 font-semibold tracking-wider">Alta</th>
-                            <th class="px-4 py-3.5 text-center font-semibold tracking-wider">Estado</th>
-                            <th class="px-4 py-3.5"><span class="sr-only">Acciones</span></th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-stone-100 dark:divide-neutral-800">
-                        <tr v-if="!empresas.data.length">
-                            <td colspan="8" class="px-4 py-12 text-center text-neutral-500 dark:text-neutral-400">
-                                <div class="sticky left-4 max-w-[calc(100cqw-2rem)]">
-                                    <Building2 class="mx-auto mb-2 size-8 text-neutral-300 dark:text-neutral-600" />
-                                    No hay empresas que mostrar.
-                                </div>
-                            </td>
-                        </tr>
-                        <tr
-                            v-for="e in empresas.data"
-                            :key="e.id"
-                            class="cursor-pointer transition-colors hover:bg-stone-50 dark:hover:bg-neutral-800/50"
-                            @click="abrir(e)"
-                        >
-                            <td class="px-4 py-3">
-                                <Link :href="`/admin/empresas/${e.id}`" class="font-medium hover:underline" @click.stop>
-                                    {{ e.razon_social }}
-                                </Link>
-                                <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                                    <span class="tabular-nums">RUC {{ e.ruc }}</span>
-                                    <template v-if="e.nombre_comercial"> · {{ e.nombre_comercial }}</template>
-                                </p>
-                            </td>
-                            <td class="px-4 py-3">
-                                <span
-                                    class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap"
-                                    :class="badgePlan(e.suscripcion).clase"
-                                >
-                                    {{ badgePlan(e.suscripcion).texto }}
-                                </span>
-                                <p v-if="detallePlan(e.suscripcion)" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                                    {{ detallePlan(e.suscripcion) }}
-                                </p>
-                            </td>
-                            <td class="px-4 py-3 whitespace-nowrap text-neutral-600 tabular-nums dark:text-neutral-300">
-                                <span :title="`${e.usuarios} usuarios`">{{ numero(e.usuarios) }} usu.</span>
-                                · <span :title="`${e.sucursales} sucursales`">{{ numero(e.sucursales) }} suc.</span>
-                                · <span :title="`${e.comprobantes_mes} comprobantes este mes`">{{ numero(e.comprobantes_mes) }} comp./mes</span>
-                            </td>
-                            <td class="px-4 py-3 text-right font-semibold whitespace-nowrap tabular-nums" :class="e.productos ? '' : 'text-neutral-400'" data-productos-empresa>{{ numero(e.productos) }}</td>
-                            <td class="px-4 py-3">
-                                <span
-                                    v-if="e.facturacion_electronica"
-                                    class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold"
-                                    :class="badgeSunat(e).clase"
-                                >
-                                    {{ badgeSunat(e).texto }}
-                                </span>
-                                <span v-else class="text-neutral-400">—</span>
-                            </td>
-                            <td class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">
-                                {{ fechaCorta(e.creado_en) }}
-                            </td>
-                            <td class="px-4 py-3 text-center">
-                                <span
-                                    class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold"
-                                    :class="e.activo ? VERDE : GRIS"
-                                >
-                                    {{ e.activo ? 'Activa' : 'Desactivada' }}
-                                </span>
-                            </td>
-                            <td class="px-4 py-3 text-right whitespace-nowrap">
-                                <Link
-                                    :href="`/admin/auditoria/${e.id}`"
-                                    class="mr-1.5 inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-300 px-2.5 text-xs font-semibold text-neutral-700 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
-                                    title="Ver la auditoría de esta empresa"
-                                    @click.stop
-                                >
-                                    <ScrollText class="size-3.5" />
-                                    Auditoría
-                                </Link>
-                                <button
-                                    type="button"
-                                    :disabled="entrando === e.id"
-                                    class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 px-2.5 text-xs font-semibold whitespace-nowrap text-indigo-700 hover:bg-indigo-50 disabled:opacity-60 dark:border-indigo-500/40 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
-                                    title="Abrir sesión como el administrador de la empresa"
-                                    @click.stop="entrarComoDueno(e)"
-                                >
-                                    <LogIn class="size-3.5" />
-                                    Entrar
-                                </button>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+        <!-- Sin resultados -->
+        <div
+            v-if="!empresas.data.length"
+            class="rounded-2xl border border-stone-200 bg-white px-4 py-12 text-center text-neutral-500 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400"
+        >
+            <Building2 class="mx-auto mb-2 size-8 text-neutral-300 dark:text-neutral-600" />
+            No hay empresas que mostrar.
+        </div>
 
-            <!-- Paginación -->
-            <div
-                v-if="empresas.data.length && empresas.links?.length > 3"
-                class="flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 px-4 py-3 dark:border-neutral-800"
+        <!-- Empresas -->
+        <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3" data-empresas>
+            <article
+                v-for="e in empresas.data"
+                :key="e.id"
+                class="group flex cursor-pointer flex-col rounded-2xl border border-stone-200 bg-white transition-colors hover:border-emerald-400 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-emerald-600"
+                :class="e.activo ? '' : 'opacity-75'"
+                data-empresa
+                @click="abrir(e)"
             >
-                <p class="text-sm text-neutral-500 dark:text-neutral-400">
-                    {{ empresas.from }}–{{ empresas.to }} de {{ empresas.total }}
-                </p>
-                <div class="flex flex-wrap gap-1.5">
-                    <template v-for="(link, i) in empresas.links" :key="i">
-                        <Link
-                            v-if="link.url"
-                            :href="link.url"
-                            preserve-scroll
-                            class="rounded-lg border px-3.5 py-1.5 text-sm"
-                            :class="link.active
-                                ? 'border-emerald-600 bg-emerald-600 font-semibold text-white'
-                                : 'border-stone-200 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                            v-html="link.label"
-                        />
-                    </template>
+                <!-- Cabecera: logo, nombre y estado -->
+                <div class="flex items-start gap-3 p-4 pb-3">
+                    <div class="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-stone-100 text-base font-semibold text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                        <img v-if="e.logo_url" :src="e.logo_url" :alt="e.razon_social" class="size-full object-contain" loading="lazy" />
+                        <span v-else>{{ inicial(e) }}</span>
+                    </div>
+                    <div class="min-w-0 flex-1">
+                        <Link :href="`/admin/empresas/${e.id}`" class="block truncate font-semibold tracking-tight hover:underline" :title="e.razon_social" @click.stop>
+                            {{ e.razon_social }}
+                        </Link>
+                        <p class="truncate text-xs text-neutral-500 dark:text-neutral-400">
+                            <span class="tabular-nums">RUC {{ e.ruc }}</span>
+                            <template v-if="e.nombre_comercial"> · {{ e.nombre_comercial }}</template>
+                        </p>
+                        <p v-if="e.rubro" class="truncate text-xs text-neutral-400 dark:text-neutral-500">{{ e.rubro }}</p>
+                    </div>
+                    <span class="inline-flex shrink-0 rounded-lg px-2 py-1 text-xs font-semibold" :class="e.activo ? VERDE : GRIS">
+                        {{ e.activo ? 'Activa' : 'Desactivada' }}
+                    </span>
                 </div>
+
+                <!-- Plan y SUNAT -->
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4">
+                    <span class="inline-flex rounded-lg px-2 py-1 text-xs font-semibold whitespace-nowrap" :class="badgePlan(e.suscripcion).clase">
+                        {{ badgePlan(e.suscripcion).texto }}
+                    </span>
+                    <span v-if="detallePlan(e.suscripcion)" class="text-xs text-neutral-500 dark:text-neutral-400">{{ detallePlan(e.suscripcion) }}</span>
+                    <span
+                        v-if="e.facturacion_electronica"
+                        class="ml-auto inline-flex rounded-lg px-2 py-1 text-xs font-semibold whitespace-nowrap"
+                        :class="badgeSunat(e).clase"
+                    >
+                        SUNAT {{ badgeSunat(e).texto }}
+                    </span>
+                    <span v-else class="ml-auto text-xs text-neutral-400 dark:text-neutral-500">Sin SUNAT</span>
+                </div>
+
+                <!-- Uso -->
+                <dl class="mx-4 mt-3 grid grid-cols-4 divide-x divide-stone-200 rounded-xl bg-stone-50 py-2.5 text-center dark:divide-neutral-800 dark:bg-neutral-950">
+                    <div :title="`${e.usuarios} usuarios`">
+                        <dd class="text-sm font-semibold tabular-nums">{{ numero(e.usuarios) }}</dd>
+                        <dt class="flex items-center justify-center gap-1 text-[11px] text-neutral-500 dark:text-neutral-400"><Users class="size-3" /> Usuarios</dt>
+                    </div>
+                    <div :title="`${e.sucursales} sucursales`">
+                        <dd class="text-sm font-semibold tabular-nums">{{ numero(e.sucursales) }}</dd>
+                        <dt class="flex items-center justify-center gap-1 text-[11px] text-neutral-500 dark:text-neutral-400"><MapPin class="size-3" /> Sucurs.</dt>
+                    </div>
+                    <div :title="`${e.comprobantes_mes} comprobantes este mes`">
+                        <dd class="text-sm font-semibold tabular-nums">{{ numero(e.comprobantes_mes) }}</dd>
+                        <dt class="flex items-center justify-center gap-1 text-[11px] text-neutral-500 dark:text-neutral-400"><FileText class="size-3" /> Comp./mes</dt>
+                    </div>
+                    <div :title="`${e.productos} productos`">
+                        <dd class="text-sm font-semibold tabular-nums" :class="e.productos ? '' : 'text-neutral-400'" data-productos-empresa>{{ numero(e.productos) }}</dd>
+                        <dt class="flex items-center justify-center gap-1 text-[11px] text-neutral-500 dark:text-neutral-400"><Package class="size-3" /> Productos</dt>
+                    </div>
+                </dl>
+
+                <!-- Contacto y alta -->
+                <div class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 text-xs text-neutral-500 dark:text-neutral-400">
+                    <a
+                        v-if="e.telefono && enlaceWhatsapp(e.telefono)"
+                        :href="enlaceWhatsapp(e.telefono)"
+                        target="_blank"
+                        rel="noopener"
+                        class="inline-flex items-center gap-1.5 font-medium text-emerald-700 tabular-nums hover:underline dark:text-emerald-400"
+                        title="Escribir por WhatsApp"
+                        data-empresa-telefono
+                        @click.stop
+                    >
+                        <Phone class="size-3.5" />
+                        {{ e.telefono }}
+                    </a>
+                    <span v-else-if="e.telefono" class="inline-flex items-center gap-1.5 font-medium text-neutral-700 tabular-nums dark:text-neutral-200" data-empresa-telefono>
+                        <Phone class="size-3.5" />
+                        {{ e.telefono }}
+                    </span>
+                    <span v-else class="inline-flex items-center gap-1.5 text-neutral-400 dark:text-neutral-500">
+                        <Phone class="size-3.5" />
+                        Sin celular
+                    </span>
+                    <span class="inline-flex items-center gap-1.5" title="Fecha de alta">
+                        <CalendarDays class="size-3.5" />
+                        Alta {{ fechaCorta(e.creado_en) }}
+                    </span>
+                </div>
+
+                <!-- Acciones -->
+                <div class="mt-3 flex gap-2 border-t border-stone-200 p-3 dark:border-neutral-800">
+                    <Link
+                        :href="`/admin/auditoria/${e.id}`"
+                        class="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-300 px-3 text-xs font-semibold text-neutral-700 hover:bg-stone-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                        title="Ver la auditoría de esta empresa"
+                        @click.stop
+                    >
+                        <ScrollText class="size-3.5" />
+                        Auditoría
+                    </Link>
+                    <button
+                        type="button"
+                        :disabled="entrando === e.id"
+                        class="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 px-3 text-xs font-semibold whitespace-nowrap text-indigo-700 hover:bg-indigo-50 disabled:opacity-60 dark:border-indigo-500/40 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
+                        title="Abrir sesión como el administrador de la empresa"
+                        @click.stop="entrarComoDueno(e)"
+                    >
+                        <LogIn class="size-3.5" />
+                        Entrar
+                    </button>
+                </div>
+            </article>
+        </div>
+
+        <!-- Paginación -->
+        <div
+            v-if="empresas.data.length && empresas.links?.length > 3"
+            class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900"
+        >
+            <p class="text-sm text-neutral-500 dark:text-neutral-400">
+                {{ empresas.from }}–{{ empresas.to }} de {{ empresas.total }}
+            </p>
+            <div class="flex flex-wrap gap-1.5">
+                <template v-for="(link, i) in empresas.links" :key="i">
+                    <Link
+                        v-if="link.url"
+                        :href="link.url"
+                        preserve-scroll
+                        class="rounded-lg border px-3.5 py-1.5 text-sm"
+                        :class="link.active
+                            ? 'border-emerald-600 bg-emerald-600 font-semibold text-white'
+                            : 'border-stone-200 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
+                        v-html="link.label"
+                    />
+                </template>
             </div>
         </div>
     </AppLayout>

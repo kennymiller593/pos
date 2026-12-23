@@ -2,9 +2,9 @@
 import { fechaLocal } from '@/utils/fechas'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
-import { watchDebounced } from '@vueuse/core'
 import { Boxes, Building2, ChevronRight, ClipboardCheck, HandCoins, Info, Layers, Link2, LoaderCircle, MapPin, Minus, Package, Plus, RotateCcw, ScanBarcode, Search, Trash2, Truck, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import { useBuscadorRemoto } from '@/composables/buscadorRemoto'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import CapturaSeries from '@/Components/Series/CapturaSeries.vue'
 import MatrizCantidades from '@/Components/Variantes/MatrizCantidades.vue'
@@ -51,18 +51,8 @@ const proveedorSeleccionado = ref(null)
 const buscarProveedor = ref('')
 const resultadosProveedor = ref([])
 
-watchDebounced(buscarProveedor, async (texto) => {
-    if (!texto.trim()) {
-        resultadosProveedor.value = []
-        return
-    }
-    try {
-        const r = await fetch(`/proveedores/buscar?buscar=${encodeURIComponent(texto)}`, { headers: { Accept: 'application/json' } })
-        resultadosProveedor.value = r.ok ? await r.json() : []
-    } catch {
-        resultadosProveedor.value = []
-    }
-}, { debounce: 300 })
+// al hacer clic, sin escribir, trae los recientes; al escribir, filtra
+const { abrir: abrirProveedor, cerrar: cerrarProveedor, mostrandoRecientes: recientesProveedor } = useBuscadorRemoto('/proveedores/buscar', buscarProveedor, resultadosProveedor)
 
 function elegirProveedor(p) {
     proveedorSeleccionado.value = p
@@ -686,14 +676,18 @@ const claseNumero = 'grid size-6 place-items-center rounded-lg bg-emerald-100 te
                                         <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-neutral-400" />
                                         <input
                                             v-model="buscarProveedor"
+                                            autocomplete="off"
+                                            @focus="abrirProveedor" @blur="cerrarProveedor" @keydown.esc="cerrarProveedor"
                                             type="text"
                                             placeholder="Buscar por RUC o razón social..."
                                             :class="[claseInput, 'pl-9']"
                                         />
                                         <div
                                             v-if="resultadosProveedor.length"
-                                            class="absolute top-11 right-0 left-0 z-20 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+                                            @mousedown.prevent
+                                            class="absolute top-11 right-0 left-0 scroll-fino z-20 max-h-72 overflow-y-auto rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
                                         >
+                                            <p v-if="recientesProveedor" class="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold tracking-wide text-neutral-400 uppercase dark:text-neutral-500" data-recientes>Proveedores recientes</p>
                                             <button
                                                 v-for="p in resultadosProveedor"
                                                 :key="p.id"

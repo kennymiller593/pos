@@ -10,8 +10,10 @@ defineProps({
     puedeCrear: { type: Boolean, default: false },
     // en el cobro va con el mismo borde que los demás campos
     enCobro: { type: Boolean, default: false },
+    // la lista muestra los clientes recientes (se hizo clic sin escribir)
+    recientes: { type: Boolean, default: false },
 })
-defineEmits(['elegir', 'quitar', 'nuevo'])
+defineEmits(['elegir', 'quitar', 'nuevo', 'abrir', 'cerrar'])
 const busqueda = defineModel('busqueda', { type: String, default: '' })
 
 const input = ref(null)
@@ -60,12 +62,17 @@ defineExpose({ enfocar: () => input.value?.focus() })
                 class="h-10 w-full rounded-xl border pr-3 pl-9 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:bg-neutral-950 dark:placeholder-neutral-500 dark:focus:bg-neutral-950"
                 :class="enCobro ? 'border-stone-300 bg-white dark:border-neutral-700' : 'border-stone-200 bg-stone-50 dark:border-neutral-800'"
                 data-cliente-buscar
+                @focus="$emit('abrir', $event)"
+                @blur="$emit('cerrar')"
+                @keydown.esc="$emit('cerrar')"
             />
             <div
                 v-if="resultados.length"
                 class="scroll-fino absolute top-11 right-0 left-0 z-20 max-h-64 overflow-y-auto rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
                 data-cliente-resultados
+                @mousedown.prevent
             >
+                <p v-if="recientes" class="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold tracking-wide text-neutral-400 uppercase dark:text-neutral-500" data-recientes>Clientes recientes</p>
                 <button
                     v-for="c in resultados"
                     :key="c.id"

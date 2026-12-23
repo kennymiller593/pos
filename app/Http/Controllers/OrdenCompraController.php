@@ -12,6 +12,7 @@ use App\Models\Proveedor;
 use App\Services\OrdenCompraService;
 use App\Services\TipoCambioService;
 use App\Support\Moneda;
+use App\Support\Recientes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -223,7 +224,18 @@ class OrdenCompraController extends Controller
         $buscar = trim((string) $request->query('buscar'));
 
         if ($buscar === '') {
-            return response()->json([]);
+            // al hacer clic en el buscador, sin escribir: los proveedores recientes
+            if (! $request->boolean('recientes')) {
+                return response()->json([]);
+            }
+
+            $ids = Recientes::proveedores($request->user()->empresa_id);
+
+            return response()->json(Recientes::ordenar(
+                Proveedor::query()->where('empresa_id', $request->user()->empresa_id)->whereIn('id', $ids)
+                    ->get(['id', 'razon_social', 'ruc', 'contacto', 'telefono', 'direccion', 'email']),
+                $ids,
+            )->map(fn (Proveedor $p) => self::proveedorParaPantalla($p)));
         }
 
         $patron = '%'.addcslashes($buscar, '%_\\').'%';
@@ -235,7 +247,7 @@ class OrdenCompraController extends Controller
                     ->where('razon_social', 'ilike', $patron)
                     ->orWhere('ruc', 'ilike', addcslashes($buscar, '%_\\').'%'))
                 ->orderBy('razon_social')
-                ->limit(10)
+                ->limit(Recientes::LIMITE)
                 ->get(['id', 'razon_social', 'ruc', 'contacto', 'telefono', 'direccion', 'email'])
                 ->map(fn (Proveedor $p) => self::proveedorParaPantalla($p))
         );

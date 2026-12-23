@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Compra;
 use App\Models\Proveedor;
+use App\Support\Recientes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -49,7 +50,17 @@ class ProveedorController extends Controller
         $buscar = trim((string) $request->query('buscar'));
 
         if ($buscar === '') {
-            return response()->json([]);
+            // al hacer clic en el buscador, sin escribir: los proveedores recientes
+            if (! $request->boolean('recientes')) {
+                return response()->json([]);
+            }
+
+            $ids = Recientes::proveedores($request->user()->empresa_id);
+
+            return response()->json(Recientes::ordenar(
+                Proveedor::query()->where('empresa_id', $request->user()->empresa_id)->whereIn('id', $ids)->get(['id', 'razon_social', 'ruc']),
+                $ids,
+            ));
         }
 
         return response()->json(
@@ -59,7 +70,7 @@ class ProveedorController extends Controller
                     ->where('razon_social', 'ilike', "%{$buscar}%")
                     ->orWhere('ruc', 'ilike', "{$buscar}%"))
                 ->orderBy('razon_social')
-                ->limit(10)
+                ->limit(Recientes::LIMITE)
                 ->get(['id', 'razon_social', 'ruc'])
         );
     }

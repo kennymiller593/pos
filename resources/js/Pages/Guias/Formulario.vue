@@ -1,12 +1,12 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
-import { watchDebounced } from '@vueuse/core'
 import {
     Building2, Bus, CarFront, ChevronRight, Info, LoaderCircle, MapPin, Minus, Navigation, Package, Plus, ScanBarcode, Search, Trash2, TriangleAlert,
     Truck, UserRound, X,
 } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import { useBuscadorRemoto } from '@/composables/buscadorRemoto'
 import BuscadorUbigeo from '@/Components/BuscadorUbigeo.vue'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import { ayudaDocumento, esSinDocumento } from '@/composables/documentoIdentidad'
@@ -90,18 +90,8 @@ const buscarCliente = ref('')
 const resultadosCliente = ref([])
 const clienteSinDocumento = computed(() => !!clienteSeleccionado.value && (!clienteSeleccionado.value.numero_documento || esSinDocumento(clienteSeleccionado.value.tipo_documento_codigo)))
 
-watchDebounced(buscarCliente, async (texto) => {
-    if (!texto.trim()) {
-        resultadosCliente.value = []
-        return
-    }
-    try {
-        const r = await fetch(`/guias/clientes?buscar=${encodeURIComponent(texto)}`, { headers: { Accept: 'application/json' } })
-        resultadosCliente.value = r.ok ? await r.json() : []
-    } catch {
-        resultadosCliente.value = []
-    }
-}, { debounce: 300 })
+// al hacer clic, sin escribir, trae los recientes; al escribir, filtra
+const { abrir: abrirCliente, cerrar: cerrarCliente, mostrandoRecientes: recientesCliente } = useBuscadorRemoto('/guias/clientes', buscarCliente, resultadosCliente)
 
 function elegirCliente(cliente) {
     clienteSeleccionado.value = cliente
@@ -586,11 +576,13 @@ const claseChip =
                                 <div v-else class="flex gap-2">
                                     <div class="relative flex-1">
                                         <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-neutral-400" />
-                                        <input v-model="buscarCliente" type="text" placeholder="Buscar por nombre, DNI o RUC..." :class="[claseInput, 'pl-9']" @keydown.enter.prevent />
+                                        <input v-model="buscarCliente" autocomplete="off" @focus="abrirCliente" @blur="cerrarCliente" @keydown.esc="cerrarCliente" type="text" placeholder="Buscar por nombre, DNI o RUC..." :class="[claseInput, 'pl-9']" @keydown.enter.prevent />
                                         <div
                                             v-if="resultadosCliente.length"
-                                            class="absolute top-11 right-0 left-0 z-20 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+                                            @mousedown.prevent
+                                            class="absolute top-11 right-0 left-0 scroll-fino z-20 max-h-72 overflow-y-auto rounded-xl border border-stone-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
                                         >
+                                            <p v-if="recientesCliente" class="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold tracking-wide text-neutral-400 uppercase dark:text-neutral-500" data-recientes>Clientes recientes</p>
                                             <button
                                                 v-for="c in resultadosCliente"
                                                 :key="c.id"

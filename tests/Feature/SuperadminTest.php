@@ -8,6 +8,7 @@ use App\Models\Plan;
 use App\Models\PlataformaAjuste;
 use App\Models\Rol;
 use App\Models\Rubro;
+use App\Models\Sucursal;
 use App\Models\Suscripcion;
 use App\Models\UnidadMedida;
 use App\Models\Usuario;
@@ -415,5 +416,25 @@ class SuperadminTest extends TestCase
 
         $this->actingAs($super)->delete('/admin/portada/chat')->assertSessionHas('success');
         $this->assertNull(PlataformaAjuste::valor('portada_chat'));
+    }
+
+    public function test_la_lista_de_empresas_trae_el_celular_de_la_tienda_o_de_una_sucursal(): void
+    {
+        $this->artisan('superadmin:asignar', ['email' => $this->admin->email])->assertSuccessful();
+        $super = $this->admin->fresh();
+
+        $celular = fn (Empresa $e) => collect($this->actingAs($super)->get('/admin/empresas')->assertOk()
+            ->viewData('page')['props']['empresas']['data'])->firstWhere('id', $e->id)['telefono'];
+
+        // sin tienda ni teléfono en sucursales: no hay celular
+        $this->assertNull($celular($this->otra));
+
+        // el de una sucursal activa
+        Sucursal::where('empresa_id', $this->empresa->id)->limit(1)->update(['telefono' => ' 987 654 321 ']);
+        $this->assertSame('987 654 321', $celular($this->empresa));
+
+        // el WhatsApp de la tienda en línea va primero
+        $this->empresa->update(['tienda_config' => [...($this->empresa->tienda_config ?? []), 'whatsapp' => '912345678']]);
+        $this->assertSame('912345678', $celular($this->empresa));
     }
 }

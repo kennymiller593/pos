@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Link, router, useForm, usePage } from '@inertiajs/vue3'
-import { StorageSerializers, useIntersectionObserver, useMediaQuery, useResizeObserver, useStorage, watchDebounced } from '@vueuse/core'
+import { StorageSerializers, useIntersectionObserver, useMediaQuery, useResizeObserver, useStorage } from '@vueuse/core'
 import {
     BadgePercent,
     Check,
@@ -40,6 +40,7 @@ import {
     X,
 } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
+import { useBuscadorRemoto } from '@/composables/buscadorRemoto'
 import EscanerCamara from '@/Components/EscanerCamara.vue'
 import { useConfirmar } from '@/composables/confirmar'
 import { puedeEscanear } from '@/composables/escaner'
@@ -889,18 +890,8 @@ watch(carrito, (items) => {
 const buscarCliente = ref('')
 const resultadosCliente = ref([])
 
-watchDebounced(buscarCliente, async (texto) => {
-    if (!texto.trim()) {
-        resultadosCliente.value = []
-        return
-    }
-    try {
-        const r = await fetch(`/pos/clientes?buscar=${encodeURIComponent(texto)}`, { headers: { Accept: 'application/json' } })
-        resultadosCliente.value = r.ok ? await r.json() : []
-    } catch {
-        resultadosCliente.value = []
-    }
-}, { debounce: 300 })
+// al hacer clic, sin escribir, trae los recientes; al escribir, filtra
+const { abrir: abrirCliente, cerrar: cerrarCliente, mostrandoRecientes: recientesCliente } = useBuscadorRemoto('/pos/clientes', buscarCliente, resultadosCliente)
 
 function elegirCliente(cliente) {
     clienteSeleccionado.value = cliente
@@ -2207,6 +2198,9 @@ const claseInput =
                         @elegir="elegirCliente"
                         @quitar="clienteSeleccionado = null"
                         @nuevo="abrirModalCliente"
+                        :recientes="recientesCliente"
+                        @abrir="abrirCliente"
+                        @cerrar="cerrarCliente"
                     />
 
                     <!-- Puntos del cliente: cuántos tiene, cuántos gana y el canje como descuento -->
@@ -3300,6 +3294,9 @@ const claseInput =
                                     @elegir="elegirCliente"
                                     @quitar="clienteSeleccionado = null"
                                     @nuevo="abrirModalCliente"
+                                    :recientes="recientesCliente"
+                                    @abrir="abrirCliente"
+                                    @cerrar="cerrarCliente"
                                 />
                             </div>
 
