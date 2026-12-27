@@ -2,6 +2,17 @@
 <html lang="es">
 <head>
     <meta charset="utf-8">
+    {{-- diseño elegido por la empresa (Empresa → Comprobante PDF), el mismo de sus boletas y facturas; sin nada
+         elegido sale el de siempre --}}
+    @php
+        $diseno = $diseno ?? \App\Support\DisenoComprobante::normalizar(null);
+        $recuadros = $diseno['plantilla'] === 'recuadros';
+        $conColor = $diseno['color'] !== null;
+        $color = $diseno['color'] ?? \App\Support\DisenoComprobante::COLOR_BASE;
+        $sobreColor = \App\Support\DisenoComprobante::textoSobre($color);
+        $masBorde = \App\Support\DisenoComprobante::BORDES[$diseno['borde'] ?? 'fino'] ?? 0;
+        $contacto = collect([$diseno['telefono'] ? 'Tel. ' . $diseno['telefono'] : null, $diseno['correo']])->filter()->implode(' · ');
+    @endphp
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Helvetica', 'Arial', sans-serif; font-size: 11px; color: #1c1917; }
@@ -10,6 +21,7 @@
         .encabezado { width: 100%; }
         .encabezado td { vertical-align: top; }
         .empresa-nombre { font-size: 16px; font-weight: 700; }
+        .empresa-lema { margin-top: 2px; font-size: 10px; font-weight: 700; color: #44403c; line-height: 1.35; }
         .empresa-datos { margin-top: 3px; color: #44403c; line-height: 1.5; }
 
         .cuadro-doc {
@@ -52,6 +64,7 @@
             margin-top: 14px; border: 3px solid #dc2626; color: #dc2626; text-align: center;
             font-size: 20px; font-weight: 700; letter-spacing: 8px; padding: 8px; border-radius: 6px;
         }
+        @include('pdf.partials.diseno-documento')
     </style>
 </head>
 <body>
@@ -65,19 +78,38 @@
     {{-- Encabezado: datos del emisor + cuadro del documento --}}
     <table class="encabezado">
         <tr>
-            <td>
-                @if ($logo)
+            <td class="celda-emisor">
+                {{-- el logo va arriba del nombre; en "Recuadros", a su izquierda --}}
+                @if ($logo && ! $recuadros)
                     <img src="{{ $logo }}" style="max-height: 60px; max-width: 180px; margin-bottom: 6px;">
                 @endif
-                <div class="empresa-nombre">{{ $empresa->nombre_comercial ?? $empresa->razon_social }}</div>
-                <div class="empresa-datos">
-                    {{ $empresa->razon_social }}<br>
-                    @if ($cotizacion->sucursal?->direccion)
-                        {{ $cotizacion->sucursal->direccion }}<br>
-                    @endif
-                </div>
+                <table class="emisor">
+                    <tr>
+                        @if ($logo && $recuadros)
+                            <td class="emisor-logo"><img src="{{ $logo }}" style="max-height: 92px; max-width: 170px;"></td>
+                        @endif
+                        <td>
+                            <div class="empresa-nombre">{{ $empresa->nombre_comercial ?? $empresa->razon_social }}</div>
+                            @if ($diseno['lema'])
+                                <div class="empresa-lema">{{ $diseno['lema'] }}</div>
+                            @endif
+                            <div class="empresa-datos">
+                                {{ $empresa->razon_social }}<br>
+                                @if ($cotizacion->sucursal?->direccion)
+                                    {{ $cotizacion->sucursal->direccion }}<br>
+                                @endif
+                                @if ($contacto !== '')
+                                    {{ $contacto }}<br>
+                                @endif
+                            </div>
+                        </td>
+                    </tr>
+                </table>
             </td>
-            <td style="width: 230px; text-align: right;">
+            @if ($recuadros)
+                <td class="separador"></td>
+            @endif
+            <td class="celda-doc" style="width: 230px; text-align: {{ $recuadros ? 'center' : 'right' }};">
                 <div class="cuadro-doc">
                     <div class="ruc">RUC {{ $empresa->ruc }}</div>
                     <div class="tipo">COTIZACIÓN</div>
@@ -92,7 +124,7 @@
     @endif
 
     {{-- Cliente y condiciones --}}
-    <div class="seccion caja">
+    <div class="seccion caja"><div class="caja-interior">
         <table>
             <tr>
                 <td class="etiqueta" style="width: 90px;">Señor(es)</td>
@@ -147,7 +179,7 @@
                 </tr>
             @endif
         </table>
-    </div>
+    </div></div>
 
     {{-- Items --}}
     <div class="seccion">
@@ -157,6 +189,9 @@
             <thead>
                 <tr>
                     <th style="width: 34px;">Ítem</th>
+                    @if ($diseno['mostrar_codigo'])
+                        <th style="width: 70px;">Código</th>
+                    @endif
                     <th>Descripción</th>
                     <th style="width: 50px;">Cant.</th>
                     <th style="width: 50px;">U/Med</th>
@@ -171,7 +206,10 @@
                 @foreach ($cotizacion->detalles as $i => $detalle)
                     <tr>
                         <td class="centrado">{{ $i + 1 }}</td>
-                        <td>{{ $detalle->descripcion }}</td>
+                        @if ($diseno['mostrar_codigo'])
+                            <td class="centrado" style="word-break: break-all;">{{ $detalle->producto?->codigo_interno }}</td>
+                        @endif
+                        <td>{{ $diseno['descripcion_mayusculas'] ? mb_strtoupper((string) $detalle->descripcion) : $detalle->descripcion }}</td>
                         <td class="centrado">{{ rtrim(rtrim(number_format($detalle->cantidad, 3), '0'), '.') }}</td>
                         <td class="centrado">{{ trim((string) $detalle->unidad_codigo) ?: 'NIU' }}</td>
                         <td class="num">{{ number_format($detalle->precio_unitario, 2) }}</td>
@@ -189,10 +227,10 @@
     <table style="margin-top: 10px;">
         <tr>
             <td style="vertical-align: bottom; padding-right: 16px;">
-                <div class="letras">
+                <div class="letras"><div class="caja-interior">
                     <span class="rotulo">Importe en letras</span>
                     <span class="monto">SON: {{ $letras }}</span>
-                </div>
+                </div></div>
             </td>
             <td style="width: 240px; vertical-align: bottom;">
                 <table class="totales">
@@ -218,17 +256,17 @@
     </table>
 
     @if ($cotizacion->observaciones)
-        <div class="seccion nota">
+        <div class="seccion nota"><div class="caja-interior">
             <span class="rotulo">Observaciones</span>
             {!! nl2br(e($cotizacion->observaciones)) !!}
-        </div>
+        </div></div>
     @endif
 
     @if ($empresa->cuentas_bancarias)
-        <div class="seccion nota">
+        <div class="seccion nota"><div class="caja-interior">
             <span class="rotulo">Cuentas para el pago</span>
             {!! nl2br(e($empresa->cuentas_bancarias)) !!}
-        </div>
+        </div></div>
     @endif
 
     @if ($empresa->pie_cotizacion)

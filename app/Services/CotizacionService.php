@@ -9,6 +9,7 @@ use App\Models\Cliente;
 use App\Models\Comprobante;
 use App\Models\Cotizacion;
 use App\Models\Usuario;
+use App\Support\DisenoComprobante;
 use App\Support\Moneda;
 use App\Support\NumeroALetras;
 use App\Support\OrdenCliente;
@@ -208,8 +209,14 @@ class CotizacionService
     public function pdf(Cotizacion $cotizacion): PdfWrapper
     {
         $cotizacion->loadMissing(['empresa', 'detalles', 'sucursal:id,nombre,direccion', 'usuario:id,nombre_completo']);
+        // diseño elegido por la empresa en Empresa → Comprobante PDF (el mismo de sus boletas y facturas)
+        $diseno = $cotizacion->empresa->disenoPdf();
+        if ($diseno['mostrar_codigo']) {
+            $cotizacion->loadMissing('detalles.producto:id,codigo_interno');
+        }
 
         return SnappyPdf::loadView('pdf.cotizacion', [
+            'diseno' => $diseno,
             'cotizacion' => $cotizacion,
             'empresa' => $cotizacion->empresa,
             'logo' => $cotizacion->empresa->logoParaPdf(),
@@ -220,10 +227,7 @@ class CotizacionService
             'tipoCambio' => (float) $cotizacion->tipo_cambio,
         ])
             ->setOption('page-size', 'A4')
-            ->setOption('margin-top', '12')
-            ->setOption('margin-bottom', '12')
-            ->setOption('margin-left', '14')
-            ->setOption('margin-right', '14')
+            ->setOptions(DisenoComprobante::opcionesHoja($diseno))
             ->setOption('encoding', 'utf-8');
     }
 

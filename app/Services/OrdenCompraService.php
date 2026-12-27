@@ -8,6 +8,7 @@ use App\Models\OrdenCompra;
 use App\Models\ProductoPresentacion;
 use App\Models\Proveedor;
 use App\Models\Usuario;
+use App\Support\DisenoComprobante;
 use App\Support\Moneda;
 use App\Support\NumeroALetras;
 use Barryvdh\Snappy\Facades\SnappyPdf;
@@ -317,7 +318,11 @@ class OrdenCompraService
     {
         $orden->loadMissing(['empresa', 'detalles', 'sucursal:id,nombre,direccion,telefono', 'usuario:id,nombre_completo']);
 
+        // diseño elegido por la empresa en Empresa → Comprobante PDF (el mismo de sus boletas y facturas)
+        $diseno = $orden->empresa->disenoPdf();
+
         return SnappyPdf::loadView('pdf.orden-compra', [
+            'diseno' => $diseno,
             'orden' => $orden,
             'empresa' => $orden->empresa,
             'logo' => $orden->empresa->logoParaPdf(),
@@ -326,10 +331,7 @@ class OrdenCompraService
             'simbolo' => Moneda::simbolo($orden->moneda),
         ])
             ->setOption('page-size', 'A4')
-            ->setOption('margin-top', '12')
-            ->setOption('margin-bottom', '12')
-            ->setOption('margin-left', '14')
-            ->setOption('margin-right', '14')
+            ->setOptions(DisenoComprobante::opcionesHoja($diseno))
             ->setOption('encoding', 'utf-8');
     }
 

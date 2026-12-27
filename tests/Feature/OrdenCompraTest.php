@@ -21,6 +21,8 @@ use App\Models\TipoCambio;
 use App\Models\Usuario;
 use App\Services\OrdenCompraService;
 use App\Services\SuscripcionService;
+use App\Support\DisenoComprobante;
+use Barryvdh\Snappy\PdfWrapper;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
@@ -377,6 +379,48 @@ class OrdenCompraTest extends TestCase
         $this->convertir($otra, [['presentacion_id' => $this->producto->presentaciones->first()->id, 'cantidad' => 1, 'costo_unitario' => 1]])->assertSessionHas('success');
         $this->actingAs($this->admin)->post("/ordenes-compra/{$otra->id}/anular")->assertSessionHas('error');
         $this->assertSame('convertida', $otra->fresh()->estado);
+    }
+
+    /** El HTML y las opciones de hoja que Snappy pasaría a wkhtmltopdf (no se lo llama). */
+    private function htmlPdf(PdfWrapper $pdf): string
+    {
+        return (string) (new \ReflectionProperty(PdfWrapper::class, 'html'))->getValue($pdf);
+    }
+
+    private function opcionesPdf(PdfWrapper $pdf): array
+    {
+        return $pdf->snappy()->getOptions();
+    }
+
+    public function test_el_pdf_lleva_el_diseno_de_comprobantes_de_la_empresa(): void
+    {
+        $orden = $this->ordenEnDolares();
+        $servicio = app(OrdenCompraService::class);
+
+        // sin diseño elegido: el de siempre
+        $pdf = $servicio->pdf(OrdenCompra::findOrFail($orden->id));
+        $html = $this->htmlPdf($pdf);
+        $this->assertStringContainsString('border: 2px solid #1c1917', $html);
+        $this->assertStringNotContainsString('celda-emisor, .encabezado', $html);
+        $opciones = $this->opcionesPdf($pdf);
+        $this->assertSame(['12', '12', '14', '14'], [$opciones['margin-top'], $opciones['margin-bottom'], $opciones['margin-left'], $opciones['margin-right']]);
+        $this->assertEquals(1, $opciones['zoom']);
+
+        $this->empresa->update(['pdf_config' => DisenoComprobante::paraGuardar([
+            'plantilla' => 'recuadros', 'color' => '#047857', 'lema' => 'Todo para tu campo', 'telefono' => '987 654 321', 'correo' => 'compras@prueba.pe',
+            'descripcion_mayusculas' => true, 'tamano' => 90, 'margen_superior' => 9, 'margen_lateral' => 8,
+        ])]);
+        $pdf = $servicio->pdf(OrdenCompra::findOrFail($orden->id));
+        $html = $this->htmlPdf($pdf);
+        $this->assertStringContainsString('Todo para tu campo', $html);
+        $this->assertStringContainsString('Tel. 987 654 321 · compras@prueba.pe', $html);
+        $this->assertStringContainsString('border: 1.5px solid #047857', $html);
+        $this->assertStringContainsString(mb_strtoupper($orden->detalles()->first()->descripcion), $html);
+        $opciones = $this->opcionesPdf($pdf);
+        $this->assertSame(['9', '9', '8', '8'], [$opciones['margin-top'], $opciones['margin-bottom'], $opciones['margin-left'], $opciones['margin-right']]);
+        $this->assertEquals(0.9, $opciones['zoom']);
+
+        $this->assertStringStartsWith('%PDF', $this->actingAs($this->admin)->get("/ordenes-compra/{$orden->id}/pdf")->assertOk()->getContent());
     }
 
     public function test_pdf_enlace_publico_y_correo(): void

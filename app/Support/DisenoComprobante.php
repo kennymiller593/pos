@@ -54,6 +54,25 @@ class DisenoComprobante
     }
 
     /**
+     * Opciones de la hoja A4 para wkhtmltopdf según el diseño: el tamaño de letra amplía la hoja entera y los
+     * márgenes van en milímetros. Con el diseño de siempre: sin ampliar, 12 mm arriba y abajo y 14 a los lados.
+     *
+     * @return array<string, string|float>
+     */
+    public static function opcionesHoja(array $diseno): array
+    {
+        $diseno = self::normalizar($diseno);
+
+        return [
+            'zoom' => self::ampliacion($diseno),
+            'margin-top' => (string) $diseno['margen_superior'],
+            'margin-bottom' => (string) $diseno['margen_superior'],
+            'margin-left' => (string) $diseno['margen_lateral'],
+            'margin-right' => (string) $diseno['margen_lateral'],
+        ];
+    }
+
+    /**
      * La configuración completa a partir de lo guardado o lo enviado: lo que falta o no vale toma su valor
      * predeterminado, así que siempre se puede usar tal cual en la plantilla.
      *

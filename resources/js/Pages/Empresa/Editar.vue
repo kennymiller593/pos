@@ -748,7 +748,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                 <div v-show="pestana === 'pdf'" class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]" data-panel="pdf">
                     <div class="min-w-0 space-y-5">
                         <p class="text-sm text-neutral-500 dark:text-neutral-400">
-                            Así salen tus boletas, facturas, notas de venta y notas de crédito en hoja A4 y A5. El ticket no cambia.
+                            Así salen tus boletas, facturas, notas de venta y notas de crédito en hoja A4 y A5. Tus cotizaciones y órdenes de compra o servicio en A4 usan este mismo diseño. El ticket no cambia.
                         </p>
 
                         <div data-pdf-plantilla>

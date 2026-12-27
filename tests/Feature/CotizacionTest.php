@@ -3,11 +3,15 @@
 namespace Tests\Feature;
 
 use App\Jobs\EnviarCotizacionPorCorreo;
+use App\Models\AperturaCaja;
 use App\Models\Comprobante;
 use App\Models\Cotizacion;
 use App\Models\Empresa;
 use App\Models\MovimientoInventario;
 use App\Models\Usuario;
+use App\Services\CotizacionService;
+use App\Support\DisenoComprobante;
+use Barryvdh\Snappy\PdfWrapper;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\URL;
 use Inertia\Testing\AssertableInertia;
@@ -201,7 +205,7 @@ class CotizacionTest extends TestCase
         );
 
         $this->abrirCaja();
-        \App\Models\AperturaCaja::where('caja_id', $this->caja->id)->update(['usuario_id' => $this->vendedor->id]);
+        AperturaCaja::where('caja_id', $this->caja->id)->update(['usuario_id' => $this->vendedor->id]);
 
         $this->actingAs($this->vendedor)->get("/pos?cotizacion={$cotizacion->id}")
             ->assertInertia(fn (AssertableInertia $page) => $page
@@ -253,7 +257,7 @@ class CotizacionTest extends TestCase
         $this->assertSame('vencida', $cotizacion->fresh()->estadoVisible());
 
         $this->abrirCaja();
-        \App\Models\AperturaCaja::where('caja_id', $this->caja->id)->update(['usuario_id' => $this->vendedor->id]);
+        AperturaCaja::where('caja_id', $this->caja->id)->update(['usuario_id' => $this->vendedor->id]);
 
         $this->actingAs($this->vendedor)->get("/pos?cotizacion={$cotizacion->id}")
             ->assertInertia(fn (AssertableInertia $page) => $page->where('cotizacion.vigente', false));
@@ -284,6 +288,57 @@ class CotizacionTest extends TestCase
         $this->assertEqualsWithDelta(0, (float) $cotizacion->total_igv, 0.001);
         $this->assertEqualsWithDelta(118.00, (float) $cotizacion->total_exonerado, 0.001);
         $this->assertSame(Empresa::AFECTACION_RUS, trim($cotizacion->detalles()->first()->tipo_afectacion_codigo));
+    }
+
+    /** El HTML y las opciones de hoja que Snappy pasaría a wkhtmltopdf (no se lo llama). */
+    private function htmlPdf(PdfWrapper $pdf): string
+    {
+        return (string) (new \ReflectionProperty(PdfWrapper::class, 'html'))->getValue($pdf);
+    }
+
+    private function opcionesPdf(PdfWrapper $pdf): array
+    {
+        return $pdf->snappy()->getOptions();
+    }
+
+    public function test_el_pdf_lleva_el_diseno_de_comprobantes_de_la_empresa(): void
+    {
+        $producto = $this->crearProducto(precio: 10);
+        $cotizacion = $this->cotizar([['presentacion_id' => $producto->presentaciones->first()->id, 'cantidad' => 1]]);
+        $servicio = app(CotizacionService::class);
+
+        // sin diseño elegido: el de siempre (color base, sin recuadros, márgenes 12 y 14, sin ampliar)
+        $pdf = $servicio->pdf(Cotizacion::findOrFail($cotizacion->id));
+        $html = $this->htmlPdf($pdf);
+        $this->assertStringContainsString('border: 2px solid #1c1917', $html);
+        $this->assertStringNotContainsString('celda-emisor, .encabezado', $html);
+        $this->assertStringNotContainsString('>Código</th>', $html);
+        $opciones = $this->opcionesPdf($pdf);
+        $this->assertSame(['12', '12', '14', '14'], [$opciones['margin-top'], $opciones['margin-bottom'], $opciones['margin-left'], $opciones['margin-right']]);
+        $this->assertEquals(1, $opciones['zoom']);
+
+        $this->empresa->update(['pdf_config' => DisenoComprobante::paraGuardar([
+            'plantilla' => 'recuadros', 'color' => '#0B3D91', 'lema' => 'Todo para tu campo', 'telefono' => '987 654 321', 'borde' => 'grueso',
+            'mostrar_codigo' => true, 'descripcion_mayusculas' => true, 'tamano' => 120, 'margen_superior' => 7, 'margen_lateral' => 6,
+            'pie' => 'Texto al pie solo de comprobantes.',
+        ])]);
+        $pdf = $servicio->pdf(Cotizacion::findOrFail($cotizacion->id));
+        $html = $this->htmlPdf($pdf);
+        $this->assertStringContainsString('Todo para tu campo', $html);
+        $this->assertStringContainsString('Tel. 987 654 321', $html);
+        $this->assertStringContainsString('border: 1.5px solid #0b3d91', $html);
+        $this->assertStringContainsString('border-width: 2.5px', $html);
+        $this->assertStringContainsString('>Código</th>', $html);
+        $this->assertStringContainsString($producto->fresh()->codigo_interno, $html);
+        $this->assertStringContainsString(mb_strtoupper($cotizacion->detalles()->first()->descripcion), $html);
+        // el pie de los comprobantes no va en la cotización: ella tiene su propio texto al pie
+        $this->assertStringNotContainsString('Texto al pie solo de comprobantes.', $html);
+        $opciones = $this->opcionesPdf($pdf);
+        $this->assertSame(['7', '7', '6', '6'], [$opciones['margin-top'], $opciones['margin-bottom'], $opciones['margin-left'], $opciones['margin-right']]);
+        $this->assertEquals(1.2, $opciones['zoom']);
+
+        // y el PDF real se genera
+        $this->assertStringStartsWith('%PDF', $this->actingAs($this->admin)->get("/cotizaciones/{$cotizacion->id}/pdf")->assertOk()->getContent());
     }
 
     public function test_pdf_enlace_publico_y_correo(): void
