@@ -34,6 +34,8 @@ class ProductoRequest extends FormRequest
             // cada unidad con su serie / IMEI (módulo opcional; sin el módulo activo el campo se ignora)
             'controla_serie' => ['nullable', 'boolean'],
             'controla_stock' => ['required', 'boolean'],
+            // bolsa de plástico afecta al ICBPER (opción de la empresa; sin la opción el campo se ignora)
+            'es_bolsa_plastica' => ['nullable', 'boolean'],
             'stock_minimo' => ['nullable', 'numeric', 'min:0'],
             'activo' => ['required', 'boolean'],
             'imagen' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],

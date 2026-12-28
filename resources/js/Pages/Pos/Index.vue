@@ -92,6 +92,8 @@ const props = defineProps({
     datoExtra: { type: String, default: null },
     // opción de la empresa: cada línea del carrito tiene un lápiz para cambiar su descripción en esa venta
     descripcionVenta: { type: Boolean, default: false },
+    // ICBPER (opción de la empresa): soles por cada bolsa de plástico vendida; 0 = sin la opción
+    icbper: { type: Number, default: 0 },
 })
 
 const page = usePage()
@@ -807,9 +809,27 @@ const hayDescuentosInvalidos = computed(() => carrito.value.some(descuentoInvali
 const hayPreciosEnCero = computed(() => enDolares.value && carrito.value.some((i) => !(precioUnitario(i) > 0)))
 
 const totalDescuentos = computed(() => carrito.value.reduce((suma, i) => suma + (descuentoInvalido(i) ? 0 : descuentoTotalItem(i)), 0))
+// ---- ICBPER (opción de la empresa): cada bolsa de plástico suma un monto fijo, sin IGV, aparte de su precio ----
+// igual que el servidor: primero el monto por unidad vendida (una presentación con varias bolsas paga por todas)
+// en la moneda de la venta, y luego por la cantidad. Sin la opción o sin bolsas en el carrito es 0
+const dosDecimales = (n) => Math.round(Number(`${Number(n).toFixed(6)}e2`)) / 100
+// qué productos son bolsas sale del catálogo recién cargado (el carrito guardado puede ser de antes)
+const bolsasPlasticas = computed(() => new Set(props.icbper > 0 ? props.productos.filter((p) => p.bolsa_plastica).map((p) => p.id) : []))
+const esBolsa = (item) => bolsasPlasticas.value.has(item.producto?.id)
+function icbperItem(item) {
+    if (!esBolsa(item)) return 0
+    const factor = Number(item.presentacion?.factor_conversion) > 0 ? Number(item.presentacion.factor_conversion) : 1
+    const enSolesPorUnidad = props.icbper * factor
+    const porUnidad = dosDecimales(enDolares.value ? (tcVenta.value > 0 ? enSolesPorUnidad / tcVenta.value : 0) : enSolesPorUnidad)
+    return dosDecimales((Number(item.cantidad) || 0) * porUnidad)
+}
+const totalIcbper = computed(() => dosDecimales(carrito.value.reduce((suma, i) => suma + icbperItem(i), 0)))
+const bolsasEnCarrito = computed(() => carrito.value.reduce((suma, i) => suma + (esBolsa(i) ? (Number(i.cantidad) || 0) * (Number(i.presentacion?.factor_conversion) || 1) : 0), 0))
+
 // redondeado al centimo: sumar decimales en JS deja restos (573.6500000001) que hacian
 // aparecer "Falta: S/ 0.00" en rojo al pagar el monto exacto
-const total = computed(() => Math.round(carrito.value.reduce((suma, i) => suma + subtotalItem(i), 0) * 100) / 100)
+// (incluye el ICBPER de las bolsas, que también se cobra)
+const total = computed(() => Math.round((carrito.value.reduce((suma, i) => suma + subtotalItem(i), 0) + totalIcbper.value) * 100) / 100)
 
 // puntos que dara esta venta (se gana sobre lo que paga, ya con descuentos)
 const puntosPorGanar = computed(() => (props.puntos && clienteSeleccionado.value
@@ -2560,6 +2580,11 @@ const claseInput =
                             Canje de {{ puntosCanjeados }} punto{{ puntosCanjeados === 1 ? '' : 's' }}
                         </span>
                         <span class="font-medium text-amber-600 dark:text-amber-400">−{{ dinero(descuentoPuntos) }}</span>
+                    </div>
+                    <!-- ICBPER: el impuesto de las bolsas de plástico, aparte de su precio -->
+                    <div v-if="totalIcbper > 0" class="mb-1 flex items-baseline justify-between text-sm" data-pos-icbper>
+                        <span class="text-neutral-500 dark:text-neutral-400">ICBPER · {{ bolsasEnCarrito }} bolsa{{ bolsasEnCarrito === 1 ? '' : 's' }}</span>
+                        <span class="font-medium tabular-nums">{{ dinero(totalIcbper) }}</span>
                     </div>
                     <div class="flex items-baseline justify-between">
                         <span class="text-sm text-neutral-500 dark:text-neutral-400" data-pos-total-etiqueta>{{ enDolares ? 'Total en dólares' : 'Total' }}</span>

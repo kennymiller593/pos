@@ -359,7 +359,8 @@ const totalNota = computed(() => {
     return c.detalles.reduce((suma, d) => {
         const cant = Number(cantidadesNota.value[d.id])
         if (!(cant > 0)) return suma
-        return suma + (Number(d.total) * Math.min(cant, Number(d.cantidad))) / Number(d.cantidad)
+        // con el ICBPER de las bolsas que se devuelven (0 en cualquier otra línea)
+        return suma + ((Number(d.total) + Number(d.icbper ?? 0)) * Math.min(cant, Number(d.cantidad))) / Number(d.cantidad)
     }, 0)
 })
 

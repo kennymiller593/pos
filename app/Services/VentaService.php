@@ -23,6 +23,7 @@ use App\Models\Usuario;
 use App\Support\DatoExtra;
 use App\Support\DescripcionVenta;
 use App\Support\DocumentoIdentidad;
+use App\Support\Icbper;
 use App\Support\Moneda;
 use App\Support\OrdenCliente;
 use Illuminate\Support\Facades\Cache;
@@ -122,8 +123,10 @@ class VentaService
         $conDetraccion = (bool) $usuario->empresa->detraccion_activo;
         $ajusteDetraccion = is_array($datos['detraccion'] ?? null) && $datos['detraccion'] !== [] ? $datos['detraccion'] : null;
 
-        [$lineas, $totales] = $this->calcularLineas($empresaId, $datos['items'], $esRus, $moneda, $tipoCambio, $conDetraccion);
-        $totalVenta = round($totales['total'], 2);
+        [$lineas, $totales] = $this->calcularLineas($empresaId, $datos['items'], $esRus, $moneda, $tipoCambio, $conDetraccion, (bool) $usuario->empresa->icbper_activo);
+        // el ICBPER de las bolsas se cobra con la venta: sin bolsas (o sin la opción) es cero y el total no cambia
+        $totalIcbper = round($totales['icbper'], 2);
+        $totalVenta = round($totales['total'] + $totalIcbper, 2);
         $simbolo = Moneda::simbolo($moneda);
 
         // importe que el cliente debe pagar o que queda fiado: el total, menos la detracción si la factura la lleva
@@ -247,7 +250,7 @@ class VentaService
         $this->validarSeries($lineas);
         $this->suscripciones->verificarLimite($usuario->empresa, 'comprobantes');
 
-        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual, $detraccion, $detraccionResuelta, $retencion, $retencionResuelta, $ordenCliente, $datoExtraNombre, $datoExtraValor) {
+        return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalIcbper, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual, $detraccion, $detraccionResuelta, $retencion, $retencionResuelta, $ordenCliente, $datoExtraNombre, $datoExtraValor) {
             // dentro de la transaccion se vuelve a validar con bloqueo: dos cajas vendiendo
             // el mismo producto a la vez se serializan aqui y la segunda ve el stock real
             $this->validarStock($lineas, $sucursalId, bloquear: true);
@@ -295,6 +298,7 @@ class VentaService
                 'total_exonerado' => round($totales['exonerado'], 2),
                 'total_inafecto' => round($totales['inafecto'], 2),
                 'total_igv' => round($totales['igv'], 2),
+                'total_icbper' => $totalIcbper,
                 'total_descuentos' => round($totales['descuentos'], 2),
                 'total' => $totalVenta,
                 'es_credito' => $esCredito,
@@ -806,7 +810,7 @@ class VentaService
      *
      * @return array{0: list<array<string, mixed>>, 1: array<string, float>}
      */
-    public function calcularLineas(string $empresaId, array $items, bool $esRus = false, string $moneda = Moneda::PEN, float $tipoCambio = 1, bool $conDetraccion = false): array
+    public function calcularLineas(string $empresaId, array $items, bool $esRus = false, string $moneda = Moneda::PEN, float $tipoCambio = 1, bool $conDetraccion = false, bool $conIcbper = false): array
     {
         $enDolares = Moneda::esDolares($moneda);
 
@@ -814,14 +818,15 @@ class VentaService
             ->where('empresa_id', $empresaId)
             ->whereIn('id', collect($items)->pluck('presentacion_id'))
             // $conDetraccion (empresas con la opción): el producto trae además su código y porcentaje de detracción
-            ->with('producto:id,nombre,controla_stock,controla_serie,permite_fraccion,unidad_base_codigo,tipo_afectacion_codigo'.($conDetraccion ? ',detraccion_codigo,detraccion_porcentaje' : ''))
+            ->with('producto:id,nombre,controla_stock,controla_serie,permite_fraccion,unidad_base_codigo,tipo_afectacion_codigo'.($conDetraccion ? ',detraccion_codigo,detraccion_porcentaje' : '').($conIcbper ? ',es_bolsa_plastica' : ''))
             ->get()
             ->keyBy('id');
 
         $afectaciones = TipoAfectacionIgv::all()->keyBy('codigo');
 
         $lineas = [];
-        $totales = ['gravado' => 0.0, 'exonerado' => 0.0, 'inafecto' => 0.0, 'igv' => 0.0, 'descuentos' => 0.0, 'total' => 0.0];
+        // 'icbper' va aparte: 'total' sigue siendo la suma de las líneas y quien cobra le suma el impuesto
+        $totales = ['gravado' => 0.0, 'exonerado' => 0.0, 'inafecto' => 0.0, 'igv' => 0.0, 'descuentos' => 0.0, 'total' => 0.0, 'icbper' => 0.0];
 
         foreach ($items as $item) {
             $presentacion = $presentaciones->get($item['presentacion_id']);
@@ -889,6 +894,24 @@ class VentaService
 
             $totales['total'] += $totalLinea;
 
+            // bolsas de plástico (opción por empresa): un monto fijo por bolsa, sin IGV, fuera del total de la línea
+            $icbperLinea = 0.0;
+            if ($conIcbper && $producto->es_bolsa_plastica) {
+                // SUNAT espera bolsas enteras, de una en una y con el monto del año en soles: una presentación
+                // con varias bolsas o una venta en dólares sale observada, así que no se dejan pasar
+                if ($enDolares) {
+                    throw new ErrorDeNegocio("\"{$producto->nombre}\" lleva ICBPER y solo se vende en soles: quítala de esta venta en dólares.");
+                }
+                if (abs((float) $presentacion->factor_conversion - 1) > 0.0001) {
+                    throw new ErrorDeNegocio("\"{$producto->nombre}\" lleva ICBPER y se vende por unidad: elige la presentación de una bolsa.");
+                }
+                if (fmod($cantidad, 1) != 0) {
+                    throw new ErrorDeNegocio("\"{$producto->nombre}\" lleva ICBPER: la cantidad de bolsas debe ser un número entero.");
+                }
+                $icbperLinea = Icbper::deLinea($cantidad);
+            }
+            $totales['icbper'] += $icbperLinea;
+
             $lineas[] = [
                 'presentacion' => $presentacion,
                 'producto' => $producto,
@@ -900,6 +923,7 @@ class VentaService
                 'valor_unitario' => $valorUnitario,
                 'descuento' => $descuento,
                 'igv' => $igvLinea,
+                'icbper' => $icbperLinea,
                 'total' => $totalLinea,
                 // descripción escrita al vender (empresas con la opción; el POS es el único que la envía) y si además
                 // se guarda en el producto del catálogo
@@ -1276,6 +1300,7 @@ class VentaService
             'costo_unitario' => $linea['cantidad'] > 0 ? round($consumo['costo_total'] / $linea['cantidad'], 6) : 0,
             'descuento' => $linea['descuento'],
             'igv' => $linea['igv'],
+            ...(($linea['icbper'] ?? 0) > 0 ? ['icbper' => $linea['icbper']] : []),
             'total' => $linea['total'],
         ]);
 

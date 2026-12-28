@@ -47,7 +47,7 @@ class ComprobanteController extends Controller
                 'usuario:id,nombre_completo',
                 'sucursal:id,nombre',
                 'cliente:id,email',
-                'detalles:id,comprobante_id,descripcion,unidad_codigo,cantidad,precio_unitario,total',
+                'detalles:id,comprobante_id,descripcion,unidad_codigo,cantidad,precio_unitario,total,icbper',
                 // monto va en soles; en ventas en dólares monto_origen trae lo pagado en dólares
                 'pagos:id,comprobante_id,medio_pago_codigo,monto,referencia,moneda,monto_origen,tipo_cambio',
                 'pagos.medioPago:codigo,nombre',
@@ -190,11 +190,13 @@ class ComprobanteController extends Controller
         $conDetraccion = (bool) $request->user()->empresa->detraccion_activo;
         // con las retenciones activas, tres columnas más al final (vacías en los comprobantes que no la llevan)
         $conRetencion = (bool) $request->user()->empresa->retencion_activo;
+        // con el impuesto a las bolsas activo, una columna más al final: el ICBPER, que va dentro del total
+        $conIcbper = (bool) $request->user()->empresa->icbper_activo;
 
         $filas = $consulta
             ->with(['usuario:id,nombre_completo', 'sunat:comprobante_id,estado'])
             ->lazy(500)
-            ->map(function (Comprobante $c) use ($tipos, $sunat, $conMoneda, $conDetraccion, $conRetencion, &$total, &$cantidad) {
+            ->map(function (Comprobante $c) use ($tipos, $sunat, $conMoneda, $conDetraccion, $conRetencion, $conIcbper, &$total, &$cantidad) {
                 if ($c->estado === 'emitido') {
                     // el total emitido se suma en soles (lo emitido en dólares, a su tipo de cambio)
                     $total += $c->totalEnSoles();
@@ -233,6 +235,7 @@ class ComprobanteController extends Controller
                         $c->retencion_comprobante,
                         $c->retencion_fecha?->format('d/m/Y'),
                     ] : [null, null, null]) : []),
+                    ...($conIcbper ? [(float) $c->total_icbper] : []),
                 ];
             });
 
@@ -248,7 +251,7 @@ class ComprobanteController extends Controller
                 'Comprobantes',
                 'Comprobantes',
                 $periodo.' · '.now()->format('d/m/Y H:i'),
-                ['Número', 'Tipo', 'Fecha', 'Hora', 'Cliente', 'Documento', 'Gravado', 'Exonerado', 'Inafecto', 'IGV', 'Descuentos', 'Total', 'Condición', 'Estado', 'SUNAT', 'Vendedor', 'Canal', ...($conMoneda ? ['Moneda', 'T.C.'] : []), ...($conDetraccion ? ['Detracción', 'Detracción %', 'Detracción S/', 'Constancia', 'Fecha de depósito'] : []), ...($conRetencion ? ['Retención', 'Comprobante de retención', 'Fecha de retención'] : [])],
+                ['Número', 'Tipo', 'Fecha', 'Hora', 'Cliente', 'Documento', 'Gravado', 'Exonerado', 'Inafecto', 'IGV', 'Descuentos', 'Total', 'Condición', 'Estado', 'SUNAT', 'Vendedor', 'Canal', ...($conMoneda ? ['Moneda', 'T.C.'] : []), ...($conDetraccion ? ['Detracción', 'Detracción %', 'Detracción S/', 'Constancia', 'Fecha de depósito'] : []), ...($conRetencion ? ['Retención', 'Comprobante de retención', 'Fecha de retención'] : []), ...($conIcbper ? ['ICBPER'] : [])],
                 $filas,
                 [
                     ['etiqueta' => 'Comprobantes emitidos', 'valor' => $cantidad],

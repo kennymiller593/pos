@@ -49,6 +49,7 @@ const form = useForm({
     sucursal_id: '', // a qué sucursal entra el stock inicial (solo viendo "todas")
     detraccion_codigo: '', // '' = sin detracción (solo se usa y se envía con la opción de la empresa)
     detraccion_porcentaje: '',
+    es_bolsa_plastica: false, // bolsa de plástico: suma el ICBPER al venderla (solo con la opción de la empresa)
 })
 
 // stock inicial: se escribe en cada presentación, como se compró ("2 cajas a S/ 30"), solo al crear,
@@ -61,6 +62,8 @@ const stockInicialAplica = computed(() => muestraStockInicial.value && !form.con
 const seriesActivo = computed(() => !!page.props.auth?.user?.empresa?.series_activo)
 
 // detracción: opción de la empresa (Configuración → Empresa). Sin ella el bloque no existe y no viaja nada
+// ICBPER (opción de la empresa): la casilla «Bolsa plástica» solo aparece y solo viaja con la opción activa
+const icbperActivo = computed(() => !!page.props.auth?.user?.empresa?.icbper_activo)
 const detraccionActiva = computed(() => !!page.props.auth?.user?.empresa?.detraccion_activo && Array.isArray(props.catalogos.detracciones))
 // al elegir el tipo se propone su porcentaje habitual; se puede corregir
 function elegirDetraccion() {
@@ -239,6 +242,7 @@ function cargar() {
     form.activo = p?.activo ?? true
     form.detraccion_codigo = p?.detraccion_codigo ? String(p.detraccion_codigo).trim() : ''
     form.detraccion_porcentaje = p?.detraccion_codigo && p?.detraccion_porcentaje != null ? Number(p.detraccion_porcentaje) : ''
+    form.es_bolsa_plastica = !!p?.es_bolsa_plastica
     form.imagen = null
     form.imagen_eliminar = false
     if (inputImagen.value) inputImagen.value.value = ''
@@ -396,8 +400,9 @@ const repiteNombreProducto = (pres) => {
 }
 
 function enviar() {
-    const transformar = ({ detraccion_codigo, detraccion_porcentaje, ...data }) => ({
+    const transformar = ({ detraccion_codigo, detraccion_porcentaje, es_bolsa_plastica, ...data }) => ({
         ...data,
+        ...(icbperActivo.value ? { es_bolsa_plastica: !!es_bolsa_plastica } : {}),
         // la detracción solo viaja con la opción de la empresa (si no, el servidor no la toca)
         ...(detraccionActiva.value
             ? {
@@ -581,7 +586,14 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                     <input v-model="form.activo" type="checkbox" class="size-4 rounded accent-emerald-600" />
                                     Activo
                                 </label>
+                                <label v-if="icbperActivo && !esServicio" class="flex items-center gap-2 text-sm" data-bolsa-plastica>
+                                    <input v-model="form.es_bolsa_plastica" type="checkbox" class="size-4 rounded accent-emerald-600" />
+                                    Bolsa plástica (ICBPER)
+                                </label>
                             </div>
+                            <p v-if="icbperActivo && form.es_bolsa_plastica && !esServicio" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
+                                Al venderla, cada bolsa suma S/ 0.50 de ICBPER al total, aparte de su precio.
+                            </p>
                         </div>
 
                         <!-- Corregir stock y costo (producto ya creado y registrado mal) -->

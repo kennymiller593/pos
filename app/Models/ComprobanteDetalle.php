@@ -47,6 +47,8 @@ class ComprobanteDetalle extends Model
         'costo_unitario',
         'descuento',
         'igv',
+        // ICBPER de la línea (bolsas de plástico): va aparte del total de la línea
+        'icbper',
         'total',
     ];
 

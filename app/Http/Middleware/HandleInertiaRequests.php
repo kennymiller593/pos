@@ -107,6 +107,7 @@ class HandleInertiaRequests extends Middleware
                             'moneda_usd_activo' => (bool) $usuario->empresa->moneda_usd_activo,
                             // opción: detracciones (SPOT) en facturas
                             'detraccion_activo' => (bool) $usuario->empresa->detraccion_activo,
+                            'icbper_activo' => (bool) $usuario->empresa->icbper_activo,
                             // opción: retenciones del IGV en facturas a agentes de retención
                             'retencion_activo' => (bool) $usuario->empresa->retencion_activo,
                             // opción: órdenes de compra y de servicio (menú "Órdenes de compra"); sin ella la clave no va

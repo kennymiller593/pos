@@ -67,6 +67,7 @@ class EmpresaController extends Controller
                 'dato_extra_nombre' => $empresa->dato_extra_nombre,
                 // opción: editar la descripción de una línea al vender
                 'descripcion_venta_activo' => (bool) $empresa->descripcion_venta_activo,
+                'icbper_activo' => (bool) $empresa->icbper_activo,
                 // opción: órdenes de compra y de servicio a proveedores, y quién las firma
                 'ordenes_compra_activo' => (bool) $empresa->ordenes_compra_activo,
                 'orden_firma_nombre' => $empresa->orden_firma_nombre,
@@ -201,6 +202,7 @@ class EmpresaController extends Controller
             'orden_cliente_activo' => ['nullable', 'boolean'],
             'dato_extra_activo' => ['nullable', 'boolean'],
             'descripcion_venta_activo' => ['nullable', 'boolean'],
+            'icbper_activo' => ['nullable', 'boolean'],
             'dato_extra_nombre' => ['nullable', 'string', 'max:'.DatoExtra::MAXIMO_NOMBRE],
             'ordenes_compra_activo' => ['nullable', 'boolean'],
             'orden_firma_nombre' => ['nullable', 'string', 'max:120'],
@@ -297,6 +299,12 @@ class EmpresaController extends Controller
             $datos['descripcion_venta_activo'] = $request->boolean('descripcion_venta_activo');
         } else {
             unset($datos['descripcion_venta_activo']);
+        }
+        // ICBPER (bolsas de plástico): igual, solo si el formulario lo envía y cambia
+        if ($request->has('icbper_activo') && $request->boolean('icbper_activo') !== (bool) $empresa->icbper_activo) {
+            $datos['icbper_activo'] = $request->boolean('icbper_activo');
+        } else {
+            unset($datos['icbper_activo']);
         }
         // dato adicional de la venta: el interruptor y su nombre, solo si el formulario los envía. Para tenerlo
         // encendido hace falta el nombre: es la etiqueta que ve el cajero y la que sale impresa

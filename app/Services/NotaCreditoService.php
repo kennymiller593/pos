@@ -189,6 +189,7 @@ class NotaCreditoService
                 'total_exonerado' => $totales['exonerado'],
                 'total_inafecto' => $totales['inafecto'],
                 'total_igv' => $totales['igv'],
+                'total_icbper' => $totales['icbper'],
                 'total_descuentos' => $totales['descuentos'],
                 'total' => $montoNota,
                 'comprobante_ref_id' => $original->id,
@@ -429,13 +430,15 @@ class NotaCreditoService
             'cantidad' => $cantidad,
             'total' => round((float) $detalle->total * $proporcion, 2),
             'igv' => round((float) $detalle->igv * $proporcion, 2),
+            // el ICBPER de las bolsas devueltas también se devuelve (cero si la línea no lo llevó)
+            'icbper' => round((float) ($detalle->icbper ?? 0) * $proporcion, 2),
             'descuento' => round((float) $detalle->descuento * $proporcion, 2),
         ];
     }
 
     private function totalizar(array $lineas): array
     {
-        $totales = ['gravado' => 0.0, 'exonerado' => 0.0, 'inafecto' => 0.0, 'igv' => 0.0, 'descuentos' => 0.0, 'total' => 0.0];
+        $totales = ['gravado' => 0.0, 'exonerado' => 0.0, 'inafecto' => 0.0, 'igv' => 0.0, 'descuentos' => 0.0, 'total' => 0.0, 'icbper' => 0.0];
 
         foreach ($lineas as $linea) {
             $codigo = trim((string) $linea['detalle']->tipo_afectacion_codigo);
@@ -448,7 +451,9 @@ class NotaCreditoService
 
             $totales['igv'] += $linea['igv'];
             $totales['descuentos'] += $linea['descuento'];
-            $totales['total'] += $linea['total'];
+            // el total de la nota incluye el ICBPER, igual que el del comprobante que modifica
+            $totales['icbper'] += $linea['icbper'] ?? 0;
+            $totales['total'] += $linea['total'] + ($linea['icbper'] ?? 0);
         }
 
         return array_map(fn ($v) => round($v, 2), $totales);
@@ -475,6 +480,7 @@ class NotaCreditoService
             'costo_unitario' => $detalle->costo_unitario,
             'descuento' => $linea['descuento'],
             'igv' => $linea['igv'],
+            ...(($linea['icbper'] ?? 0) > 0 ? ['icbper' => $linea['icbper']] : []),
             'total' => $linea['total'],
         ]);
 

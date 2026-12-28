@@ -67,6 +67,8 @@ class Empresa extends Model
         'dato_extra_nombre',
         // opción: editar la descripción de una línea al vender ("SERVICIO" → "SERVICIO DE ESCAPE")
         'descripcion_venta_activo',
+        // opción: ICBPER, el impuesto a las bolsas de plástico (el producto bolsa se marca en su ficha)
+        'icbper_activo',
         // opción: órdenes de compra y de servicio a proveedores, y quién las firma
         'ordenes_compra_activo',
         'orden_firma_nombre',
@@ -140,6 +142,7 @@ class Empresa extends Model
             'orden_cliente_activo' => 'boolean',
             'dato_extra_activo' => 'boolean',
             'descripcion_venta_activo' => 'boolean',
+            'icbper_activo' => 'boolean',
             'ordenes_compra_activo' => 'boolean',
             'tienda_publicada' => 'boolean',
             // adicional de pago: solo lo cambia la plataforma (no es fillable a proposito)

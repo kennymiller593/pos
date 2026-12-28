@@ -9,6 +9,7 @@ use App\Models\AgenteIa;
 use App\Models\Auditoria;
 use App\Models\Comprobante;
 use App\Models\Empresa;
+use App\Models\GuiaRemision;
 use App\Models\Plan;
 use App\Models\PseFirma;
 use App\Models\Suscripcion;
@@ -57,30 +58,34 @@ class EmpresaController extends Controller
             ->when($estado === 'inactiva', fn ($q) => $q->where('activo', false))
             ->orderByDesc('creado_en')
             ->paginate(20)
-            ->withQueryString()
-            ->through(function (Empresa $e) {
-                $resumen = $this->suscripciones->resumen($e);
+            ->withQueryString();
 
-                return [
-                    'id' => $e->id,
-                    'ruc' => $e->ruc,
-                    'razon_social' => $e->razon_social,
-                    'nombre_comercial' => $e->nombre_comercial,
-                    'logo_url' => $e->logo_url,
-                    'rubro' => $e->rubro?->nombre,
-                    // celular de contacto: el WhatsApp o teléfono de su tienda en línea y, si no, el de una sucursal
-                    'telefono' => self::primerTexto($e->tienda_config['whatsapp'] ?? null, $e->tienda_config['telefono'] ?? null, $e->sucursales->first()?->telefono),
-                    'activo' => (bool) $e->activo,
-                    'facturacion_electronica' => (bool) $e->facturacion_electronica,
-                    'entorno_sunat' => $e->entorno_sunat,
-                    'creado_en' => $e->creado_en?->toDateString(),
-                    'usuarios' => (int) $e->usuarios_activos,
-                    'sucursales' => (int) $e->sucursales_activas,
-                    'comprobantes_mes' => (int) $e->comprobantes_mes,
-                    'productos' => (int) $e->productos_count,
-                    'suscripcion' => $resumen,
-                ];
-            });
+        $emitidos = $this->emitidosPorTipo($empresas->getCollection()->pluck('id')->all());
+
+        $empresas->through(function (Empresa $e) use ($emitidos) {
+            $resumen = $this->suscripciones->resumen($e);
+
+            return [
+                'id' => $e->id,
+                'ruc' => $e->ruc,
+                'razon_social' => $e->razon_social,
+                'nombre_comercial' => $e->nombre_comercial,
+                'logo_url' => $e->logo_url,
+                'rubro' => $e->rubro?->nombre,
+                // celular de contacto: el WhatsApp o teléfono de su tienda en línea y, si no, el de una sucursal
+                'telefono' => self::primerTexto($e->tienda_config['whatsapp'] ?? null, $e->tienda_config['telefono'] ?? null, $e->sucursales->first()?->telefono),
+                'activo' => (bool) $e->activo,
+                'facturacion_electronica' => (bool) $e->facturacion_electronica,
+                'entorno_sunat' => $e->entorno_sunat,
+                'creado_en' => $e->creado_en?->toDateString(),
+                'usuarios' => (int) $e->usuarios_activos,
+                'sucursales' => (int) $e->sucursales_activas,
+                'comprobantes_mes' => (int) $e->comprobantes_mes,
+                'emitidos' => $emitidos[$e->id] ?? self::EMITIDOS_VACIO,
+                'productos' => (int) $e->productos_count,
+                'suscripcion' => $resumen,
+            ];
+        });
 
         // el filtro por estado de suscripcion se calcula en PHP (depende de fechas y gracia)
         if (in_array($estado, ['activa', 'prueba', 'vencida'], true)) {
@@ -98,6 +103,8 @@ class EmpresaController extends Controller
                 'empresas' => Empresa::count(),
                 'activas' => Empresa::where('activo', true)->count(),
                 'registradas_mes' => Empresa::where('creado_en', '>=', now()->startOfMonth())->count(),
+                // documentos emitidos por todas las empresas juntas (no solo las de esta página ni las del filtro)
+                'emitidos' => $this->emitidosGenerales(),
             ],
         ]);
     }
@@ -172,6 +179,87 @@ class EmpresaController extends Controller
                 ->get(['codigo', 'nombre', 'precio_mensual', 'max_sucursales', 'max_usuarios', 'max_comprobantes_mes']),
             'agentes' => $this->agentesDe($empresa),
         ]);
+    }
+
+    /** Sin documentos emitidos: [total, este mes] por tipo. */
+    private const EMITIDOS_VACIO = [
+        'boletas' => [0, 0], 'facturas' => [0, 0], 'notas_venta' => [0, 0], 'notas_credito' => [0, 0], 'guias' => [0, 0],
+    ];
+
+    /**
+     * Documentos emitidos por cada empresa, por tipo: [total desde el alta, este mes]. Los anulados no cuentan.
+     * Dos consultas para toda la página, no una por empresa.
+     *
+     * @param  list<string>  $empresaIds
+     * @return array<string, array<string, array{0: int, 1: int}>>
+     */
+    private function emitidosPorTipo(array $empresaIds): array
+    {
+        if ($empresaIds === []) {
+            return [];
+        }
+
+        $inicioMes = now()->startOfMonth()->toDateString();
+        $claves = ['03' => 'boletas', '01' => 'facturas', '00' => 'notas_venta', '07' => 'notas_credito'];
+        $emitidos = [];
+
+        $comprobantes = Comprobante::query()
+            ->whereIn('empresa_id', $empresaIds)
+            ->whereIn('tipo_comprobante_codigo', array_keys($claves))
+            ->where('estado', '!=', 'anulado')
+            ->groupBy('empresa_id', 'tipo_comprobante_codigo')
+            ->selectRaw('empresa_id, tipo_comprobante_codigo as tipo, count(*) as total, count(*) filter (where fecha_emision >= ?) as mes', [$inicioMes])
+            ->toBase()->get();
+
+        foreach ($comprobantes as $fila) {
+            $emitidos[$fila->empresa_id] ??= self::EMITIDOS_VACIO;
+            $emitidos[$fila->empresa_id][$claves[trim((string) $fila->tipo)]] = [(int) $fila->total, (int) $fila->mes];
+        }
+
+        $guias = GuiaRemision::query()
+            ->whereIn('empresa_id', $empresaIds)
+            ->where('estado', '!=', 'anulada')
+            ->groupBy('empresa_id')
+            ->selectRaw('empresa_id, count(*) as total, count(*) filter (where fecha_emision >= ?) as mes', [$inicioMes])
+            ->toBase()->get();
+
+        foreach ($guias as $fila) {
+            $emitidos[$fila->empresa_id] ??= self::EMITIDOS_VACIO;
+            $emitidos[$fila->empresa_id]['guias'] = [(int) $fila->total, (int) $fila->mes];
+        }
+
+        return $emitidos;
+    }
+
+    /**
+     * Documentos emitidos por toda la plataforma, por tipo: [total, este mes]. Los anulados no cuentan.
+     *
+     * @return array<string, array{0: int, 1: int}>
+     */
+    private function emitidosGenerales(): array
+    {
+        $inicioMes = now()->startOfMonth()->toDateString();
+        $claves = ['03' => 'boletas', '01' => 'facturas', '00' => 'notas_venta', '07' => 'notas_credito'];
+        $emitidos = self::EMITIDOS_VACIO;
+
+        $comprobantes = Comprobante::query()
+            ->whereIn('tipo_comprobante_codigo', array_keys($claves))
+            ->where('estado', '!=', 'anulado')
+            ->groupBy('tipo_comprobante_codigo')
+            ->selectRaw('tipo_comprobante_codigo as tipo, count(*) as total, count(*) filter (where fecha_emision >= ?) as mes', [$inicioMes])
+            ->toBase()->get();
+
+        foreach ($comprobantes as $fila) {
+            $emitidos[$claves[trim((string) $fila->tipo)]] = [(int) $fila->total, (int) $fila->mes];
+        }
+
+        $guias = GuiaRemision::query()
+            ->where('estado', '!=', 'anulada')
+            ->selectRaw('count(*) as total, count(*) filter (where fecha_emision >= ?) as mes', [$inicioMes])
+            ->toBase()->first();
+        $emitidos['guias'] = [(int) ($guias->total ?? 0), (int) ($guias->mes ?? 0)];
+
+        return $emitidos;
     }
 
     /** Modo de firma de la empresa y su situación en el PSE. */

@@ -289,6 +289,12 @@ class ProductoController extends Controller
         $datos['stock_minimo'] = $datos['stock_minimo'] ?? 0;
         // serie / IMEI: sin el módulo activo el campo no se toca (el producto conserva lo que tenía)
         $datos['controla_serie'] = $request->controlaSerie();
+        // bolsa de plástico (ICBPER): solo con la opción de la empresa y si el formulario la manda; si no, no se toca
+        if ($request->user()->empresa->icbper_activo && $request->has('es_bolsa_plastica')) {
+            $datos['es_bolsa_plastica'] = $request->boolean('es_bolsa_plastica');
+        } else {
+            unset($datos['es_bolsa_plastica']);
+        }
 
         // el Nuevo RUS no discrimina IGV: lo gravado se guarda como exonerado
         if ($request->user()->empresa->esRus() && ($datos['tipo_afectacion_codigo'] ?? null) === '10') {

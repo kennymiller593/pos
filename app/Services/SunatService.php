@@ -104,6 +104,8 @@ class SunatService
         $totalExonerado = (float) $comprobante->total_exonerado;
         $totalInafecto = (float) $comprobante->total_inafecto;
         $totalIgv = (float) $comprobante->total_igv;
+        // ICBPER de las bolsas de plástico: sin bolsas es cero y el XML sale igual que siempre
+        $totalIcbper = (float) $comprobante->total_icbper;
         $total = (float) $comprobante->total;
         $moneda = $comprobante->monedaCodigo();
 
@@ -121,10 +123,14 @@ class SunatService
             ->setMtoOperExoneradas($totalExonerado)
             ->setMtoOperInafectas($totalInafecto)
             ->setMtoIGV($totalIgv)
-            ->setTotalImpuestos($totalIgv)
+            ->setTotalImpuestos(round($totalIgv + $totalIcbper, 2))
             ->setValorVenta(round($totalGravado + $totalExonerado + $totalInafecto, 2))
             ->setSubTotal($total)
             ->setMtoImpVenta($total);
+
+        if ($totalIcbper > 0) {
+            $invoice->setIcbper($totalIcbper);
+        }
 
         // factura sujeta a detracción (SPOT): tipo de operación 1001 y los datos del depósito; el importe detraído
         // va siempre en soles. Sin detracción no se toca nada de lo anterior
@@ -202,9 +208,11 @@ class SunatService
         $totalExonerado = (float) $comprobante->total_exonerado;
         $totalInafecto = (float) $comprobante->total_inafecto;
         $totalIgv = (float) $comprobante->total_igv;
+        // ICBPER de las bolsas de plástico: sin bolsas es cero y el XML sale igual que siempre
+        $totalIcbper = (float) $comprobante->total_icbper;
         $total = (float) $comprobante->total;
 
-        return (new Note)
+        $note = (new Note)
             ->setUblVersion('2.1')
             ->setTipoDoc('07')
             ->setSerie($comprobante->serie)
@@ -221,12 +229,18 @@ class SunatService
             ->setMtoOperExoneradas($totalExonerado)
             ->setMtoOperInafectas($totalInafecto)
             ->setMtoIGV($totalIgv)
-            ->setTotalImpuestos($totalIgv)
+            ->setTotalImpuestos(round($totalIgv + $totalIcbper, 2))
             ->setValorVenta(round($totalGravado + $totalExonerado + $totalInafecto, 2))
             ->setSubTotal($total)
             ->setMtoImpVenta($total)
             ->setDetails($this->detallesUbl($comprobante))
             ->setLegends([(new Legend)->setCode('1000')->setValue('SON '.NumeroALetras::enMoneda($total, $comprobante->monedaCodigo()))]);
+
+        if ($totalIcbper > 0) {
+            $note->setIcbper($totalIcbper);
+        }
+
+        return $note;
     }
 
     /** @return SaleDetail[] */
@@ -243,7 +257,9 @@ class SunatService
 
             // el valor unitario se deriva del importe neto para que la aritmetica
             // del XML cierre exacta aunque la linea tenga descuento
-            return (new SaleDetail)
+            $icbper = (float) ($d->icbper ?? 0);
+
+            $linea = (new SaleDetail)
                 ->setUnidad(trim((string) $d->unidad_codigo) ?: 'NIU')
                 // con las series / IMEI de las unidades vendidas, sin pasar de 500 caracteres ni cortar una serie a la mitad
                 ->setDescripcion($d->descripcionParaXml(500))
@@ -254,8 +270,15 @@ class SunatService
                 ->setPorcentajeIgv($esGravado ? 18.0 : 0.0)
                 ->setIgv($igv)
                 ->setTipAfeIgv(trim((string) $d->tipo_afectacion_codigo) ?: '10')
-                ->setTotalImpuestos($igv)
+                ->setTotalImpuestos(round($igv + $icbper, 2))
                 ->setMtoPrecioUnitario($cantidad > 0 ? round($totalLinea / $cantidad, 10) : 0.0);
+
+            // bolsas de plástico: tributo 7152, monto por unidad vendida × cantidad
+            if ($icbper > 0 && $cantidad > 0) {
+                $linea->setIcbper($icbper)->setFactorIcbper(round($icbper / $cantidad, 2));
+            }
+
+            return $linea;
         })->all();
     }
 
@@ -456,7 +479,8 @@ class SunatService
                 ->setMtoOperInafectas((float) $comprobante->total_inafecto)
                 // SUNAT exige la tasa del IGV en cada línea del resumen (sin ella rechaza con 2992)
                 ->setPorcentajeIgv(18.0)
-                ->setMtoIGV((float) $comprobante->total_igv)]);
+                ->setMtoIGV((float) $comprobante->total_igv)
+                ->setMtoIcbper((float) $comprobante->total_icbper > 0 ? (float) $comprobante->total_icbper : null)]);
     }
 
     private function companyDe(Comprobante $comprobante): Company

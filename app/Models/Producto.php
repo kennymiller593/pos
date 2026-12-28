@@ -132,6 +132,8 @@ class Producto extends Model
         // detracción (SPOT): código del catálogo 54 y porcentaje que se propone al facturar (opción por empresa)
         'detraccion_codigo',
         'detraccion_porcentaje',
+        // bolsa de plástico: cada unidad vendida suma el ICBPER (opción por empresa)
+        'es_bolsa_plastica',
         'atributos',
         // variante de un modelo (producto_grupos): a cuál pertenece y su posición entre las combinaciones
         'grupo_id',
@@ -151,6 +153,7 @@ class Producto extends Model
             'controla_lote' => 'boolean',
             'controla_serie' => 'boolean',
             'controla_stock' => 'boolean',
+            'es_bolsa_plastica' => 'boolean',
             'stock_minimo' => 'decimal:3',
             'detraccion_porcentaje' => 'decimal:2',
             'atributos' => 'array',

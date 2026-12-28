@@ -168,6 +168,9 @@
         @if ((float) $comprobante->total_inafecto > 0)
             <div class="fila"><span class="izq">OP. INAFECTA</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total_inafecto, 2) }}</span></div>
         @endif
+        @if ((float) $comprobante->total_icbper > 0)
+            <div class="fila"><span class="izq">ICBPER (BOLSAS)</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total_icbper, 2) }}</span></div>
+        @endif
         <div class="fila total-final"><span class="izq">TOTAL</span><span class="der">{{ $simbolo }} {{ number_format($comprobante->total, 2) }}</span></div>
         <div style="margin-top: 4px; font-size: 9px; font-weight: bold; line-height: 1.3;">
             SON: {{ \App\Support\NumeroALetras::enMoneda((float) $comprobante->total, $enDolares ? 'USD' : 'PEN') }}

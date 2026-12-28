@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Comprobante;
 use App\Models\Empresa;
+use App\Models\GuiaRemision;
 use App\Models\Plan;
 use App\Models\PlataformaAjuste;
 use App\Models\Rol;
@@ -362,6 +363,18 @@ class SuperadminTest extends TestCase
         $lista = $this->actingAs($this->admin->fresh())->get('/admin/empresas')->assertOk();
         $fila = collect($lista->viewData('page')['props']['empresas']['data'])->firstWhere('id', $this->empresa->id);
         $this->assertSame(1, $fila['comprobantes_mes']);
+        // por tipo: [total, este mes]; el anulado tampoco cuenta y los cinco tipos vienen siempre
+        $this->assertSame(['boletas', 'facturas', 'notas_venta', 'notas_credito', 'guias'], array_keys($fila['emitidos']));
+        $this->assertSame([1, 1], $fila['emitidos'][['03' => 'boletas', '01' => 'facturas', '00' => 'notas_venta'][trim(Comprobante::where('empresa_id', $this->empresa->id)->where('estado', '!=', 'anulado')->value('tipo_comprobante_codigo'))]]);
+        $this->assertSame(1, array_sum(array_map(fn ($par) => $par[0], $fila['emitidos'])));
+        // y arriba, la suma de todas las empresas con los mismos cinco tipos
+        $general = $lista->viewData('page')['props']['totales']['emitidos'];
+        $this->assertSame(array_keys($fila['emitidos']), array_keys($general));
+        $this->assertSame(
+            Comprobante::whereIn('tipo_comprobante_codigo', ['00', '01', '03', '07'])->where('estado', '!=', 'anulado')->count()
+                + GuiaRemision::where('estado', '!=', 'anulada')->count(),
+            array_sum(array_map(fn ($par) => $par[0], $general)),
+        );
 
         $this->actingAs($this->admin->fresh())->get("/admin/empresas/{$this->empresa->id}")->assertOk()
             ->assertInertia(fn ($p) => $p->where('empresa.comprobantes_mes', 1)->where('empresa.comprobantes_total', 1));
@@ -436,5 +449,25 @@ class SuperadminTest extends TestCase
         // el WhatsApp de la tienda en línea va primero
         $this->empresa->update(['tienda_config' => [...($this->empresa->tienda_config ?? []), 'whatsapp' => '912345678']]);
         $this->assertSame('912345678', $celular($this->empresa));
+    }
+
+    public function test_entrar_y_volver_recargan_la_pagina_y_no_disparan_el_aviso_de_otra_pestana(): void
+    {
+        $this->admin->forceFill(['es_superadmin' => true])->save();
+        $superadmin = $this->admin->fresh();
+        $this->duenoDeOtra();
+        $empresa = $this->otra;
+        $inertia = ['X-Inertia' => 'true', 'X-Usuario' => $superadmin->id];
+
+        // con Inertia, entrar responde con una recarga completa (409 + X-Inertia-Location), no con un redirect que
+        // el navegador seguiría enviando todavía el usuario anterior
+        $this->actingAs($superadmin)->post("/admin/empresas/{$empresa->id}/entrar", [], $inertia)
+            ->assertStatus(409)->assertHeader('X-Inertia-Location', '/dashboard')->assertSessionMissing('error');
+
+        $dentro = auth()->user();
+        $this->assertNotSame($superadmin->id, $dentro->id);
+
+        $this->post('/volver-plataforma', [], ['X-Inertia' => 'true', 'X-Usuario' => $dentro->id])
+            ->assertStatus(409)->assertHeader('X-Inertia-Location', route('admin.empresas.index'))->assertSessionMissing('error');
     }
 }

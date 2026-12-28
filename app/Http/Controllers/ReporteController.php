@@ -290,6 +290,13 @@ class ReporteController extends Controller
             return number_format($c->estado === 'anulado' || $retenido <= 0 ? 0 : -Moneda::enSoles($retenido, (float) $c->tipo_cambio), 2, '.', '');
         };
 
+        // solo si en el rango hay alguna venta con bolsas: una columna más con el ICBPER, que va dentro del total
+        // (siempre en soles; un anulado en cero y la nota de crédito en negativo, como sus demás importes)
+        $conIcbper = $comprobantes->contains(fn (Comprobante $c) => (float) $c->total_icbper > 0);
+        $icbperFila = fn (Comprobante $c): float => $c->estado === 'anulado'
+            ? 0.0
+            : ($c->tipo_comprobante_codigo === '07' ? -1 : 1) * (float) $c->total_icbper;
+
         $filas = $comprobantes->map(fn (Comprobante $c) => [
             $c->fecha_emision->format('d/m/Y'),
             $c->tipo_comprobante_codigo,
@@ -314,6 +321,7 @@ class ReporteController extends Controller
             // igual con la retención: vacío en los que no la llevan y cero en un anulado; la nota de crédito de una
             // factura con retención va en negativo
             ...($conRetencion ? [$retencionFila($c)] : []),
+            ...($conIcbper ? [number_format($icbperFila($c), 2, '.', '')] : []),
         ])->values();
 
         $suma = fn (string $campo) => $comprobantes->sum(fn ($c) => $monto($c, $campo));
@@ -327,6 +335,7 @@ class ReporteController extends Controller
                 ...($conMoneda ? ['Moneda', 'T.C.'] : []),
                 ...($conDetraccion ? ['Detracción S/'] : []),
                 ...($conRetencion ? ['Retención S/'] : []),
+                ...($conIcbper ? ['ICBPER'] : []),
             ],
             'filas' => $filas,
             'resumen' => [

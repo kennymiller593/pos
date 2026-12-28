@@ -33,6 +33,7 @@ use App\Support\DatoExtra;
 use App\Support\DescripcionVenta;
 use App\Support\Detracciones;
 use App\Support\DocumentoIdentidad;
+use App\Support\Icbper;
 use App\Support\Moneda;
 use App\Support\OrdenCliente;
 use App\Support\Recientes;
@@ -74,6 +75,8 @@ class PosController extends Controller
         // para que la pantalla calcule la base de la retención como el servidor
         $conRetencion = (bool) $request->user()->empresa->retencion_activo;
         $afectacionesGravadas = $conRetencion ? TipoAfectacionIgv::where('afecto', true)->pluck('codigo')->map(fn ($c) => trim((string) $c))->all() : [];
+        // ICBPER (opción por empresa): solo entonces se lee qué productos son bolsas de plástico
+        $conIcbper = (bool) $request->user()->empresa->icbper_activo;
 
         $productos = Producto::query()
             ->where('empresa_id', $empresaId)
@@ -81,7 +84,7 @@ class PosController extends Controller
             ->with(['presentaciones' => fn ($q) => $q->where('activo', true)->orderByDesc('es_default')->orderBy('nombre')])
             ->withSum(['stock as stock' => fn ($q) => $q->where('sucursal_id', $sucursalId)], 'cantidad')
             ->orderBy('nombre')
-            ->get(['id', 'nombre', 'codigo_interno', 'categoria_id', 'controla_stock', 'controla_serie', 'permite_fraccion', 'imagen_url', 'grupo_id', 'atributos', 'variante_orden', ...($conDetraccion ? ['detraccion_codigo', 'detraccion_porcentaje'] : []), ...($conRetencion ? ['tipo_afectacion_codigo'] : [])])
+            ->get(['id', 'nombre', 'codigo_interno', 'categoria_id', 'controla_stock', 'controla_serie', 'permite_fraccion', 'imagen_url', 'grupo_id', 'atributos', 'variante_orden', ...($conDetraccion ? ['detraccion_codigo', 'detraccion_porcentaje'] : []), ...($conRetencion ? ['tipo_afectacion_codigo'] : []), ...($conIcbper ? ['es_bolsa_plastica'] : [])])
             ->filter(fn ($p) => $p->presentaciones->isNotEmpty())
             ->values();
 
@@ -119,6 +122,8 @@ class PosController extends Controller
                 ...($conDetraccion ? $this->detraccionDeProducto($p) : []),
                 // solo con la opción de retenciones: si el producto está gravado con IGV (entra en la base de la retención)
                 ...($conRetencion ? ['gravado' => in_array(trim((string) $p->tipo_afectacion_codigo), $afectacionesGravadas, true)] : []),
+                // solo con la opción ICBPER y solo en las bolsas de plástico: cada una suma el impuesto al total
+                ...($conIcbper && $p->es_bolsa_plastica ? ['bolsa_plastica' => true] : []),
                 'presentaciones' => $p->presentaciones->map(fn ($pres) => [
                     'id' => $pres->id,
                     'nombre' => $pres->nombre,
@@ -145,6 +150,8 @@ class PosController extends Controller
             ...(($datoExtra = DatoExtra::nombreDe($request->user()->empresa)) !== null ? ['datoExtra' => $datoExtra] : []),
             // solo con la opción: cada línea del carrito tiene un lápiz para cambiar su descripción en esa venta
             ...($request->user()->empresa->descripcion_venta_activo ? ['descripcionVenta' => true] : []),
+            // solo con la opción: soles de ICBPER por cada bolsa de plástico vendida
+            ...($conIcbper ? ['icbper' => Icbper::MONTO] : []),
             // QR de Yape/Plin para mostrar al cliente: el de la sucursal de la caja o, si no tiene, el de la empresa
             'cobrosQr' => app(CobroQrService::class)->de($request->user()->empresa, $apertura->caja->sucursal),
             'tiposDocumento' => TipoDocumentoIdentidad::orderBy('codigo')->get(['codigo', 'nombre']),

@@ -325,6 +325,9 @@
                     @if ((float) $comprobante->total_gravado > 0)
                         <tr><td class="etiqueta">IGV (18%)</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total_igv, 2) }}</td></tr>
                     @endif
+                    @if ((float) $comprobante->total_icbper > 0)
+                        <tr><td class="etiqueta">ICBPER (bolsas)</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total_icbper, 2) }}</td></tr>
+                    @endif
                     <tr class="fila-total"><td>TOTAL</td><td class="num">{{ $simbolo }} {{ number_format($comprobante->total, 2) }}</td></tr>
                 </table>
             </td>
