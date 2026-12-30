@@ -1444,7 +1444,7 @@ const ABONO_VACIO = () => ({ activo: false, monto: '', medio_pago_codigo: medioE
 const abono = ref(ABONO_VACIO())
 
 // fecha de pago acordada al fiar (opcional): vacía = sin fecha, como siempre
-const PLAZOS_CREDITO = [7, 15, 30]
+const PLAZOS_CREDITO = [7, 15, 30, 60, 90, 120]
 const fechaPago = ref('')
 const fechaEnDias = (dias) => fechaLocal(dias)
 // pulsar el plazo ya elegido lo quita
