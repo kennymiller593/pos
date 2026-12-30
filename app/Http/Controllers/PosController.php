@@ -584,6 +584,9 @@ class PosController extends Controller
             'pedido_id' => ['nullable', 'uuid'],
             'puntos_canjeados' => ['nullable', 'integer', 'min:0'],
             'es_credito' => ['required', 'boolean'],
+            // fecha de pago acordada de una venta al crédito (opcional): sin ella todo queda como siempre.
+            // Posterior a hoy: SUNAT rechaza (3267) una cuota que no venza después de la fecha de emisión
+            'fecha_vencimiento' => ['nullable', 'date_format:Y-m-d', 'after:today', 'before_or_equal:'.now()->addYears(5)->toDateString()],
             'items' => ['required', 'array', 'min:1'],
             'items.*.presentacion_id' => ['required', 'uuid'],
             'items.*.cantidad' => ['required', 'numeric', 'gt:0'],
@@ -639,6 +642,9 @@ class PosController extends Controller
             'items.*.series.max' => 'Máximo '.SerieService::MAX_POR_LINEA_VENTA.' equipos con serie por línea; agrega otra línea o haz otra venta.',
             'pagos.required' => 'Indica cómo se pagó la venta.',
             'cliente_id.required' => 'La venta al crédito necesita un cliente.',
+            'fecha_vencimiento.date_format' => 'La fecha de pago acordada no es válida.',
+            'fecha_vencimiento.after' => 'La fecha de pago acordada debe ser posterior a hoy.',
+            'fecha_vencimiento.before_or_equal' => 'La fecha de pago acordada está demasiado lejos.',
             'abono.monto.required_with' => 'El monto a cuenta debe ser mayor a 0.',
             'abono.monto.numeric' => 'El monto a cuenta debe ser mayor a 0.',
             'abono.monto.gt' => 'El monto a cuenta debe ser mayor a 0.',

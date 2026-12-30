@@ -48,6 +48,7 @@ import { usePermisos } from '@/composables/permisos'
 import PanelBilletera from '@/Components/Pos/PanelBilletera.vue'
 import SelectorCliente from '@/Components/Pos/SelectorCliente.vue'
 import { limpiarNumero } from '@/utils/numeros'
+import { fechaLocal } from '@/utils/fechas'
 import ElegirSeries from '@/Components/Pos/ElegirSeries.vue'
 import SeriesDeLinea from '@/Components/Pos/SeriesDeLinea.vue'
 import SelectorVariante from '@/Components/Pos/SelectorVariante.vue'
@@ -1441,6 +1442,18 @@ const puedeFiar = computed(() =>
 // crédito con abono: el cliente paga una parte ahora (un solo medio) y solo el saldo queda fiado
 const ABONO_VACIO = () => ({ activo: false, monto: '', medio_pago_codigo: medioEfectivo.value, referencia: '' })
 const abono = ref(ABONO_VACIO())
+
+// fecha de pago acordada al fiar (opcional): vacía = sin fecha, como siempre
+const PLAZOS_CREDITO = [7, 15, 30]
+const fechaPago = ref('')
+const fechaEnDias = (dias) => fechaLocal(dias)
+// pulsar el plazo ya elegido lo quita
+const elegirPlazo = (dias) => { fechaPago.value = fechaPago.value === fechaEnDias(dias) ? '' : fechaEnDias(dias) }
+// posterior a hoy: SUNAT no acepta una cuota que venza el mismo día de la emisión
+const fechaPagoInvalida = computed(() => fechaPago.value !== '' && fechaPago.value <= hoyLocal())
+const fechaPagoTexto = computed(() => (fechaPago.value
+    ? new Date(`${fechaPago.value}T00:00:00`).toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+    : ''))
 const inputAbono = ref(null)
 const montoAbono = computed(() => (abono.value.activo ? Math.round(Number(abono.value.monto || 0) * 100) / 100 : 0))
 const saldoCredito = computed(() => Math.round((totalNeto.value - montoAbono.value) * 100) / 100)
@@ -1500,6 +1513,7 @@ const puedeCobrar = computed(() => {
     if (condicion.value === 'credito') {
         // un pedido con adelanto se entrega al contado (el servidor también lo rechaza)
         if (adelantoAplicado.value > 0) return false
+        if (fechaPagoInvalida.value) return false
         return puedeFiar.value && abonoValido.value && saldoCreditoSoles.value <= creditoDisponible.value + 0.001
     }
     // el adelanto del pedido ya cubre el total: se entrega sin pagos
@@ -1530,6 +1544,7 @@ function abrirCobro() {
     // Queda seleccionado, asi que si pagan con mas se escribe encima sin borrar nada.
     recibido.value = aCobrar.value.toFixed(2)
     condicion.value = 'contado'
+    fechaPago.value = ''
     // cada cobro vuelve a Tienda: una venta online no deja marcada la siguiente
     canalVenta.value = 'tienda'
     modoMixto.value = false
@@ -1756,6 +1771,8 @@ function cobrar() {
         cotizacion_id: pedidoEnVenta.value || cotizacionEnVenta.value?.otraMoneda ? null : (cotizacionEnVenta.value?.id ?? null),
         puntos_canjeados: puntosCanjeados.value,
         es_credito: esCredito,
+        // fecha de pago acordada: solo al crédito y solo si se eligió
+        ...(esCredito && fechaPago.value ? { fecha_vencimiento: fechaPago.value } : {}),
         // fiado con abono: lo que paga ahora se registra como cobro y solo el saldo queda de deuda
         abono: esCredito && abono.value.activo
             ? {
@@ -3739,6 +3756,40 @@ const claseInput =
                                 <p v-if="enDolares" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-credito-equivalente>
                                     La deuda de {{ dinero(Math.max(0, saldoCredito)) }} equivale a {{ soles(Math.max(0, saldoCreditoSoles)) }} al tipo de cambio de hoy (S/ {{ Number(tcVenta).toFixed(3) }}).
                                 </p>
+
+                                <!-- fecha de pago acordada (opcional): plazos de un toque o el día exacto -->
+                                <div class="mt-3" data-credito-fecha>
+                                    <div class="flex items-baseline justify-between gap-3">
+                                        <label class="text-sm font-medium" for="credito_fecha_pago">¿Cuándo paga?</label>
+                                        <span class="text-xs text-neutral-500 dark:text-neutral-400">Opcional</span>
+                                    </div>
+                                    <div class="mt-1.5 grid grid-cols-3 gap-2">
+                                        <button
+                                            v-for="dias in PLAZOS_CREDITO"
+                                            :key="dias"
+                                            type="button"
+                                            class="h-10 rounded-xl border text-sm font-semibold transition-colors"
+                                            :class="fechaPago === fechaEnDias(dias)
+                                                ? 'border-amber-500 bg-amber-500 text-white'
+                                                : 'border-amber-200 bg-white text-neutral-700 hover:border-amber-400 dark:border-amber-900/60 dark:bg-neutral-900 dark:text-neutral-200'"
+                                            :aria-pressed="fechaPago === fechaEnDias(dias)"
+                                            :data-credito-plazo="dias"
+                                            @click="elegirPlazo(dias)"
+                                        >
+                                            {{ dias }} días
+                                        </button>
+                                    </div>
+                                    <input
+                                        id="credito_fecha_pago"
+                                        v-model="fechaPago"
+                                        type="date"
+                                        :min="fechaEnDias(1)"
+                                        class="mt-2 h-11 w-full rounded-xl border border-amber-200 bg-white px-3 text-base focus:border-amber-500 focus:outline-none dark:border-amber-900/60 dark:bg-neutral-900"
+                                        data-credito-fecha-input
+                                    />
+                                    <p v-if="fechaPagoInvalida" class="mt-1 text-xs font-medium text-red-600 dark:text-red-400" data-credito-fecha-error>La fecha de pago debe ser posterior a hoy.</p>
+                                    <p v-else-if="fechaPago" class="mt-1 text-xs text-neutral-600 dark:text-neutral-300" data-credito-fecha-texto>Paga hasta el {{ fechaPagoTexto }}. Saldrá en el comprobante.</p>
+                                </div>
 
                                 <!-- ¿paga algo ahora? toda la fila es pulsable: en el celular el interruptor solo es chico -->
                                 <button

@@ -10,6 +10,7 @@ import { useSucursales } from '@/composables/sucursales'
 import { useImpresion } from '@/composables/impresion'
 import DetalleProductos from '@/Components/Comprobantes/DetalleProductos.vue'
 import { enSoles, esDolares, formatoMoneda, simboloMoneda } from '@/utils/moneda'
+import { fechaLocal } from '@/utils/fechas'
 
 const props = defineProps({
     cuentas: { type: Object, required: true },
@@ -38,6 +39,9 @@ const soles = (n, moneda) => formatoMoneda(n, moneda)
 const numero = (c) => c.comprobante ? `${c.comprobante.serie}-${String(c.comprobante.correlativo).padStart(6, '0')}` : '—'
 const fecha = (f) => f ? new Date(`${f.slice(0, 10)}T00:00:00`).toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'
 const saldoDe = (c) => Number(c.monto_total) - Number(c.monto_pagado)
+// fecha de pago acordada al fiar (las deudas antiguas no la tienen) y si ya pasó
+const venceDe = (c) => (c.comprobante?.fecha_vencimiento ? String(c.comprobante.fecha_vencimiento).slice(0, 10) : null)
+const estaVencida = (c) => c.estado !== 'pagado' && venceDe(c) !== null && venceDe(c) < fechaLocal()
 
 const ESTADOS = {
     pendiente: { label: 'Pendiente', clase: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' },
@@ -166,6 +170,15 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                     <AlertCircle class="size-4 text-neutral-400" />
                 </div>
                 <p class="mt-2 text-2xl font-bold tracking-tight">{{ resumen.cuentas_pendientes }}</p>
+                <button
+                    v-if="resumen.vencidas > 0"
+                    type="button"
+                    class="mt-0.5 text-xs font-semibold text-red-600 hover:underline dark:text-red-400"
+                    data-resumen-vencidas
+                    @click="estado = 'vencida'"
+                >
+                    {{ resumen.vencidas === 1 ? '1 vencida' : `${resumen.vencidas} vencidas` }} · ver
+                </button>
             </div>
         </div>
 
@@ -200,6 +213,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                 <option value="">Todas</option>
                 <option value="pendiente">Pendientes</option>
                 <option value="parcial">Parciales</option>
+                <option value="vencida">Vencidas</option>
                 <option value="pagado">Pagadas</option>
             </select>
         </div>
@@ -238,7 +252,18 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 </p>
                             </td>
                             <td class="px-4 py-3 font-mono text-xs">{{ numero(c) }}</td>
-                            <td class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ fecha(c.comprobante?.fecha_emision) }}</td>
+                            <td class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">
+                                {{ fecha(c.comprobante?.fecha_emision) }}
+                                <!-- fecha de pago acordada al fiar: en rojo si ya pasó y aún debe -->
+                                <span
+                                    v-if="venceDe(c) && c.estado !== 'pagado'"
+                                    class="block text-xs"
+                                    :class="estaVencida(c) ? 'font-semibold text-red-600 dark:text-red-400' : 'text-neutral-500 dark:text-neutral-400'"
+                                    data-cuenta-vence
+                                >
+                                    {{ estaVencida(c) ? 'Venció el' : 'Vence el' }} {{ fecha(venceDe(c)) }}
+                                </span>
+                            </td>
                             <td v-if="multisucursal" class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ c.comprobante?.sucursal?.nombre ?? '—' }}</td>
                             <td class="px-4 py-3 text-right">
                                 {{ soles(c.monto_total, c.moneda) }}
@@ -255,6 +280,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 <span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold" :class="ESTADOS[c.estado]?.clase">
                                     {{ ESTADOS[c.estado]?.label ?? c.estado }}
                                 </span>
+                                <span v-if="estaVencida(c)" class="mt-1 block text-xs font-semibold text-red-600 dark:text-red-400" data-cuenta-vencida>Vencida</span>
                             </td>
                             <td class="px-4 py-3 text-right">
                                 <div class="flex items-center justify-end gap-1">

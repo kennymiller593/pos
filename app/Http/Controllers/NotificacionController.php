@@ -65,7 +65,8 @@ class NotificacionController extends Controller
             ->where('empresa_id', $empresaId)
             ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
             ->where('estado', '!=', 'pagado')
-            ->selectRaw('COUNT(*) as cuentas, COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0) as saldo')
+            ->selectRaw('COUNT(*) as cuentas, COALESCE(SUM('.CuentaPorCobrar::SQL_SALDO_SOLES.'), 0) as saldo,'
+                .' COUNT(*) FILTER (WHERE '.CuentaPorCobrarController::SQL_VENCIMIENTO.' < ?) as vencidas', [now()->toDateString()])
             ->first();
 
         $items = [];
@@ -114,7 +115,9 @@ class NotificacionController extends Controller
                 'clave' => 'por_cobrar',
                 'titulo' => 'Cuentas por cobrar',
                 'detalle' => ($porCobrar->cuentas === 1 ? '1 cliente te debe' : "{$porCobrar->cuentas} deudas suman")
-                    .' S/ '.number_format((float) $porCobrar->saldo, 2).'.',
+                    .' S/ '.number_format((float) $porCobrar->saldo, 2)
+                    .($porCobrar->vencidas > 0 ? " ({$porCobrar->vencidas} vencida".($porCobrar->vencidas === 1 ? '' : 's').')' : '')
+                    .'.',
                 'cantidad' => (int) $porCobrar->cuentas,
                 'url' => '/cuentas-por-cobrar',
             ];

@@ -302,6 +302,8 @@ class VentaService
                 'total_descuentos' => round($totales['descuentos'], 2),
                 'total' => $totalVenta,
                 'es_credito' => $esCredito,
+                // fecha de pago acordada: solo al crédito y solo si se indicó (sin ella la columna ni se escribe)
+                ...($esCredito && filled($datos['fecha_vencimiento'] ?? null) ? ['fecha_vencimiento' => $datos['fecha_vencimiento']] : []),
                 'estado' => 'emitido',
                 'origen' => 'online',
                 // solo si la empresa lo usa; si no se indicó, la venta es de tienda

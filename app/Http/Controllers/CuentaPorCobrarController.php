@@ -22,6 +22,12 @@ class CuentaPorCobrarController extends Controller
     /** Cuántos medios de pago admite un cobro mixto. */
     public const MAX_MEDIOS = 5;
 
+    /** Fecha de pago acordada de la deuda: la de su comprobante (null si al fiar no se indicó). */
+    public const SQL_VENCIMIENTO = '(select c.fecha_vencimiento from comprobantes c where c.id = cuentas_por_cobrar.comprobante_id)';
+
+    /** Deuda pendiente cuya fecha de pago acordada ya pasó; el "?" es la fecha de hoy (la del negocio, no la del servidor de BD). */
+    public const SQL_VENCIDA = "cuentas_por_cobrar.estado <> 'pagado' and ".self::SQL_VENCIMIENTO.' < ?';
+
     public function __construct(
         private readonly CajaService $caja,
         private readonly TipoCambioService $tipoCambio,
@@ -45,7 +51,7 @@ class CuentaPorCobrarController extends Controller
             ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
             ->with([
                 'cliente:id,nombre,numero_documento,telefono',
-                'comprobante:id,serie,correlativo,fecha_emision,sucursal_id,total,tipo_comprobante_codigo,moneda,tipo_cambio'
+                'comprobante:id,serie,correlativo,fecha_emision,fecha_vencimiento,sucursal_id,total,tipo_comprobante_codigo,moneda,tipo_cambio'
                     .($conDetraccion ? ',detraccion_codigo,detraccion_porcentaje,detraccion_monto,detraccion_monto_moneda' : '')
                     .($conRetencion ? ',retencion_porcentaje,retencion_monto,retencion_comprobante,retencion_fecha' : ''),
                 'comprobante.sucursal:id,nombre',
@@ -57,9 +63,12 @@ class CuentaPorCobrarController extends Controller
                 ->orWhere('numero_documento', 'ilike', "{$buscar}%")))
             ->when(
                 $filtros['estado'] ?? null,
-                fn ($q, $estado) => $q->where('estado', $estado),
+                // "vencida" no es un estado guardado: son las pendientes con la fecha de pago acordada ya pasada
+                fn ($q, $estado) => $estado === 'vencida' ? $q->whereRaw(self::SQL_VENCIDA, [now()->toDateString()]) : $q->where('estado', $estado),
                 fn ($q) => $q->orderByRaw("CASE WHEN estado = 'pagado' THEN 1 ELSE 0 END"),
             )
+            // entre las pendientes, primero la que vence antes; las que no tienen fecha, después y como siempre
+            ->orderByRaw("CASE WHEN estado <> 'pagado' THEN ".self::SQL_VENCIMIENTO.' END ASC NULLS LAST')
             ->latest('id')
             ->paginate(10)
             ->withQueryString();
@@ -110,6 +119,12 @@ class CuentaPorCobrarController extends Controller
                 ->where('empresa_id', $empresaId)
                 ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
                 ->where('estado', '!=', 'pagado')
+                ->count(),
+            // pendientes con la fecha de pago acordada ya pasada
+            'vencidas' => CuentaPorCobrar::query()
+                ->where('empresa_id', $empresaId)
+                ->when($sucursalIds, fn ($q) => $q->whereHas('comprobante', fn ($c) => $c->whereIn('sucursal_id', $sucursalIds)))
+                ->whereRaw(self::SQL_VENCIDA, [now()->toDateString()])
                 ->count(),
         ];
 

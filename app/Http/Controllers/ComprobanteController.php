@@ -342,6 +342,7 @@ class ComprobanteController extends Controller
             + ($comprobante->cliente_nombre ? 7 : 0)
             + 3.5 // linea de condicion (contado / credito)
             + ($comprobante->es_credito ? 14 : 0)
+            + ($comprobante->es_credito && $comprobante->fecha_vencimiento ? 4 : 0) // línea "Pagar hasta el…"
             + ($abono ? 7 : 0) // filas "a cuenta" y "saldo" dentro del recuadro de credito
             + ($comprobante->estado === 'anulado' ? 10 : 0)
             + ($comprobante->comprobanteRef ? 4 : 0)
