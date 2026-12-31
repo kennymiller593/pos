@@ -1,7 +1,7 @@
 <script setup>
-import { ref } from 'vue'
-import { router } from '@inertiajs/vue3'
-import { ArrowRightLeft, Building2, Check, CheckCircle2, LoaderCircle, LogOut, MailPlus, ShieldCheck, X } from '@lucide/vue'
+import { ref, watch } from 'vue'
+import { router, useForm } from '@inertiajs/vue3'
+import { ArrowRightLeft, Building2, Check, CheckCircle2, LoaderCircle, LogOut, MailPlus, Plus, ShieldCheck, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 
 defineProps({
@@ -13,7 +13,59 @@ defineProps({
     invitaciones: { type: Array, default: () => [] },
     // el soporte dentro de la cuenta solo mira
     soloLectura: { type: Boolean, default: false },
+    // el administrador puede crear otra empresa suya; rubros para elegir
+    puedeCrear: { type: Boolean, default: false },
+    rubros: { type: Array, default: () => [] },
 })
+
+// ---- crear otra empresa (otro RUC) con la misma cuenta ----
+const creando = ref(false)
+const formEmpresa = useForm({ ruc: '', razon_social: '', nombre_comercial: '', rubro_codigo: '', regimen_tributario: '', direccion: '', ubigeo: '' })
+const consultandoRuc = ref(false)
+const avisoRuc = ref('')
+
+function abrirCrear() {
+    formEmpresa.reset()
+    formEmpresa.clearErrors()
+    avisoRuc.value = ''
+    creando.value = true
+}
+
+// al completar los 11 dígitos se traen la razón social y la dirección de SUNAT; si no responde, se escriben a mano
+async function consultarRuc() {
+    if (!/^\d{11}$/.test(formEmpresa.ruc) || consultandoRuc.value) return
+    consultandoRuc.value = true
+    avisoRuc.value = ''
+    try {
+        const respuesta = await fetch(`/consultas/ruc/${formEmpresa.ruc}`, { headers: { Accept: 'application/json' } })
+        const datos = await respuesta.json()
+        if (!respuesta.ok) {
+            avisoRuc.value = datos.message ?? 'No se pudo consultar el RUC. Completa los datos a mano.'
+            return
+        }
+        if (datos.razon_social) formEmpresa.razon_social = datos.razon_social
+        if (datos.direccion) formEmpresa.direccion = datos.direccion.trim()
+        formEmpresa.ubigeo = /^\d{6}$/.test(datos.ubigeo ?? '') ? datos.ubigeo : ''
+        formEmpresa.clearErrors('ruc', 'razon_social')
+    } catch {
+        avisoRuc.value = 'No se pudo consultar el RUC. Completa los datos a mano.'
+    } finally {
+        consultandoRuc.value = false
+    }
+}
+
+watch(() => formEmpresa.ruc, (ruc) => {
+    avisoRuc.value = ''
+    if (/^\d{11}$/.test(ruc)) consultarRuc()
+})
+
+function crearEmpresa() {
+    formEmpresa.post('/mis-empresas', { preserveScroll: true })
+}
+
+const claseInput = 'h-11 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:placeholder-neutral-500'
+const claseLabel = 'mb-1 block text-sm font-medium'
+const claseError = 'mt-1 text-xs font-medium text-red-600 dark:text-red-400'
 
 // id de la cuenta a la que se está entrando o que se está quitando (bloquea los botones mientras tanto)
 const entrandoA = ref(null)
@@ -64,7 +116,7 @@ const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 da
                     <div>
                         <h1 class="font-semibold tracking-tight">Trabaja en varias empresas con una sola sesión</h1>
                         <p class="mt-0.5 text-sm text-neutral-500 dark:text-neutral-400">
-                            Cuando otra empresa te da acceso, aparece aquí para que la aceptes. Después pasas de una a otra desde el menú, sin cerrar sesión ni usar otro correo.
+                            Crea aquí otra empresa tuya o acepta el acceso que te dio otra. Después pasas de una a otra desde el menú, sin cerrar sesión ni usar otro correo.
                         </p>
                     </div>
                 </div>
@@ -171,11 +223,95 @@ const claseTarjeta = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 da
                 </ul>
             </div>
 
+            <!-- crear otra empresa propia -->
+            <div v-if="puedeCrear" :class="claseTarjeta" data-crear-empresa>
+                <div class="flex flex-wrap items-center gap-3">
+                    <div class="min-w-0 flex-1 basis-56">
+                        <h2 class="flex items-center gap-2 text-sm font-semibold">
+                            <Building2 class="size-4 text-emerald-600 dark:text-emerald-400" />
+                            ¿Tienes otro negocio?
+                        </h2>
+                        <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
+                            Crea otra empresa con su propio RUC y entra a ella con esta misma cuenta. Si es el mismo RUC con otro local, mejor agrega una sucursal.
+                        </p>
+                    </div>
+                    <button v-if="!creando" type="button"
+                        class="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-500 sm:w-auto"
+                        data-abrir-crear @click="abrirCrear">
+                        <Plus class="size-4" />
+                        Crear otra empresa
+                    </button>
+                </div>
+
+                <form v-if="creando" class="mt-4 border-t border-stone-200 pt-4 dark:border-neutral-800" data-form-empresa @submit.prevent="crearEmpresa">
+                    <div class="grid gap-3 sm:grid-cols-2">
+                        <div>
+                            <label :class="claseLabel" for="emp_ruc">RUC *</label>
+                            <div class="relative">
+                                <input id="emp_ruc" v-model="formEmpresa.ruc" type="text" inputmode="numeric" maxlength="11" :class="claseInput" placeholder="11 dígitos" autocomplete="off" data-emp-ruc />
+                                <LoaderCircle v-if="consultandoRuc" class="absolute top-3.5 right-3 size-4 animate-spin text-neutral-400" />
+                            </div>
+                            <p v-if="formEmpresa.errors.ruc" :class="claseError" data-emp-error-ruc>{{ formEmpresa.errors.ruc }}</p>
+                            <p v-else-if="avisoRuc" class="mt-1 text-xs text-amber-700 dark:text-amber-400">{{ avisoRuc }}</p>
+                            <p v-else class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">Al escribirlo se completan los datos de SUNAT.</p>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="emp_razon">Razón social *</label>
+                            <input id="emp_razon" v-model="formEmpresa.razon_social" type="text" maxlength="200" :class="claseInput" data-emp-razon />
+                            <p v-if="formEmpresa.errors.razon_social" :class="claseError">{{ formEmpresa.errors.razon_social }}</p>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="emp_comercial">Nombre comercial</label>
+                            <input id="emp_comercial" v-model="formEmpresa.nombre_comercial" type="text" maxlength="200" :class="claseInput" placeholder="Como lo conocen tus clientes" data-emp-comercial />
+                            <p v-if="formEmpresa.errors.nombre_comercial" :class="claseError">{{ formEmpresa.errors.nombre_comercial }}</p>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="emp_rubro">Rubro *</label>
+                            <select id="emp_rubro" v-model="formEmpresa.rubro_codigo" :class="claseInput" data-emp-rubro>
+                                <option value="" disabled>Elige el rubro</option>
+                                <option v-for="r in rubros" :key="r.codigo" :value="r.codigo">{{ r.nombre }}</option>
+                            </select>
+                            <p v-if="formEmpresa.errors.rubro_codigo" :class="claseError">{{ formEmpresa.errors.rubro_codigo }}</p>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="emp_regimen">Régimen tributario *</label>
+                            <select id="emp_regimen" v-model="formEmpresa.regimen_tributario" :class="claseInput" data-emp-regimen>
+                                <option value="" disabled>Elige el régimen</option>
+                                <option value="RUS">Nuevo RUS (solo boletas, sin IGV)</option>
+                                <option value="RER">RER</option>
+                                <option value="MYPE">MYPE Tributario</option>
+                                <option value="GENERAL">Régimen General</option>
+                            </select>
+                            <p v-if="formEmpresa.errors.regimen_tributario" :class="claseError">{{ formEmpresa.errors.regimen_tributario }}</p>
+                        </div>
+                        <div>
+                            <label :class="claseLabel" for="emp_direccion">Dirección</label>
+                            <input id="emp_direccion" v-model="formEmpresa.direccion" type="text" maxlength="250" :class="claseInput" data-emp-direccion />
+                            <p v-if="formEmpresa.errors.direccion" :class="claseError">{{ formEmpresa.errors.direccion }}</p>
+                        </div>
+                    </div>
+
+                    <p class="mt-3 rounded-xl bg-stone-50 px-3 py-2 text-xs text-neutral-600 dark:bg-neutral-950 dark:text-neutral-300">
+                        La empresa nueva empieza vacía, con su propia prueba gratuita y su propio plan: sus productos, ventas y caja son aparte de los de {{ actual.empresa }}. Entras como administrador.
+                    </p>
+
+                    <div class="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        <button type="button" class="h-11 rounded-xl border border-stone-300 px-4 text-sm font-semibold hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800" @click="creando = false">Cancelar</button>
+                        <button type="submit" :disabled="formEmpresa.processing"
+                            class="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                            data-emp-crear>
+                            <LoaderCircle v-if="formEmpresa.processing" class="size-4 animate-spin" />
+                            Crear empresa y entrar
+                        </button>
+                    </div>
+                </form>
+            </div>
+
             <!-- cómo se consigue acceso a otra empresa -->
             <div v-if="!soloLectura" :class="claseTarjeta" data-como-funciona>
                 <h2 class="flex items-center gap-2 text-sm font-semibold">
                     <ShieldCheck class="size-4 text-emerald-600 dark:text-emerald-400" />
-                    ¿Cómo entro a otra empresa?
+                    ¿Cómo entro a la empresa de otra persona?
                 </h2>
                 <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
                     Pídele a su administrador que te invite con tu correo

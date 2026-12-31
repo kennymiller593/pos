@@ -27,7 +27,7 @@ class SuscripcionController extends Controller
             'uso' => [
                 'usuarios' => Usuario::where('empresa_id', $empresa->id)->where('activo', true)->where('es_superadmin', false)->count(),
                 'sucursales' => Sucursal::where('empresa_id', $empresa->id)->where('activo', true)->count(),
-                'comprobantes_mes' => $this->suscripciones->comprobantesDelMes($empresa),
+                'comprobantes_mes' => $this->suscripciones->comprobantesParaLimite($empresa),
             ],
             'limites' => $vigente?->plan ? [
                 'usuarios' => $vigente->plan->max_usuarios,

@@ -3,9 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\ErrorDeNegocio;
+use App\Models\Rubro;
 use App\Models\Usuario;
+use App\Services\AltaEmpresaService;
 use App\Services\EmpresasVinculadasService;
 use App\Services\ImpersonacionService;
+use App\Services\SuscripcionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -39,15 +42,41 @@ class MisEmpresasController extends Controller
                 'logo_url' => $u->empresa->logo_url,
                 'cuenta' => $u->email,
                 // la cuenta principal no se quita; de las empresas a las que se entró por invitación se puede salir
-                'invitado' => (bool) $u->es_invitado,
+                // tampoco se sale de una empresa de la que se es el único administrador (p. ej. la que uno mismo creó)
+                'invitado' => (bool) $u->es_invitado && ! $this->vinculos->esUnicoAdmin($u),
                 'disponible' => $u->activo && $u->empresa->activo,
                 'motivo' => ! $u->empresa->activo ? 'La empresa está desactivada' : (! $u->activo ? 'Tu usuario en esa empresa está desactivado' : null),
             ])->all(),
             // empresas que invitaron a este correo y esperan respuesta
             'invitaciones' => $this->soloLectura($request) ? [] : $this->vinculos->invitaciones(email: $usuario->email)->map(fn ($i) => collect($i)->only(['id', 'empresa', 'ruc', 'logo_url', 'rol', 'invitado_por', 'fecha'])->all())->values(),
+            // crear otra empresa propia: solo el administrador, con su sesión de siempre
+            'puedeCrear' => $puedeCrear = ! $this->soloLectura($request) && $usuario->esAdmin(),
+            'rubros' => $puedeCrear ? Rubro::where('activo', true)->orderBy('nombre')->get(['codigo', 'nombre']) : [],
             // el soporte que entró a la cuenta no toca las empresas del cliente
             'soloLectura' => $this->soloLectura($request),
         ]);
+    }
+
+    /** Crea otra empresa del mismo dueño y pasa a ella. */
+    public function store(Request $request, AltaEmpresaService $alta): RespuestaHttp
+    {
+        $this->exigirDueno($request);
+        $usuario = $request->user();
+        abort_unless($usuario->esAdmin(), 403, 'Solo el administrador puede crear otra empresa.');
+
+        $datos = $request->validate($alta->reglas(), AltaEmpresaService::MENSAJES);
+
+        $nuevo = $this->vinculos->crearEmpresa($usuario, $datos, $alta);
+
+        try {
+            $this->vinculos->cambiar($request, $usuario, $nuevo->id);
+        } catch (ErrorDeNegocio $e) {
+            return back()->with('success', 'Empresa creada. Entra a ella desde esta lista.');
+        }
+
+        $request->session()->flash('success', '¡Listo! '.$this->vinculos->nombreEmpresa($nuevo).' quedó creada con '.SuscripcionService::DIAS_PRUEBA.' días de prueba. Ya estás dentro: cambia de empresa cuando quieras desde el menú.');
+
+        return Inertia::location(route('inicio'));
     }
 
     public function aceptar(Request $request, string $invitacion): RedirectResponse

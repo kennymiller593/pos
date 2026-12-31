@@ -272,13 +272,26 @@ class SuscripcionService
     }
 
     /**
-     * Comprobantes del mes que cuentan para el plan: los anulados no son uso. Es el mismo número
-     * que frena la venta, el que ve el dueño en Suscripción y el que ve el superadmin.
+     * Todos los comprobantes del mes (con notas de venta): los anulados no son uso. Es la actividad que ve
+     * el superadmin; el cupo del plan lo mide comprobantesParaLimite().
      */
     public function comprobantesDelMes(Empresa $empresa): int
     {
         return Comprobante::where('empresa_id', $empresa->id)
             ->where('estado', '!=', 'anulado')
+            ->where('fecha_emision', '>=', now()->startOfMonth()->toDateString())
+            ->count();
+    }
+
+    /**
+     * Comprobantes del mes que gastan el cupo del plan: los electrónicos (boletas, facturas, notas de crédito).
+     * Las notas de venta son ilimitadas en todos los planes y los anulados no son uso.
+     */
+    public function comprobantesParaLimite(Empresa $empresa): int
+    {
+        return Comprobante::where('empresa_id', $empresa->id)
+            ->where('estado', '!=', 'anulado')
+            ->where('tipo_comprobante_codigo', '!=', '00')
             ->where('fecha_emision', '>=', now()->startOfMonth()->toDateString())
             ->count();
     }
@@ -311,8 +324,8 @@ class SuscripcionService
             ],
             'comprobantes' => [
                 $plan->max_comprobantes_mes,
-                $this->comprobantesDelMes($empresa),
-                'comprobantes este mes',
+                $this->comprobantesParaLimite($empresa),
+                'comprobantes electrónicos este mes',
             ],
         };
 

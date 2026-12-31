@@ -7,15 +7,19 @@ use App\Models\Empresa;
 use App\Models\Plan;
 use App\Models\PlataformaAjuste;
 use App\Models\Rubro;
+use App\Models\SerieCorrelativo;
 use App\Models\Suscripcion;
 use App\Models\Usuario;
+use App\Services\Sunat\EnviadorSunat;
 use App\Services\SuscripcionService;
 use App\Support\DocumentoIdentidad;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Tests\Concerns\CreaEscenarioPos;
+use Tests\Fakes\EnviadorSunatFalso;
 use Tests\TestCase;
 
 class SuscripcionTest extends TestCase
@@ -212,19 +216,35 @@ class SuscripcionTest extends TestCase
         $producto = $this->crearProducto(precio: 5.00);
         $this->darStock($producto, 10, 1.00);
         $this->abrirCaja();
+        // el cupo es de comprobantes electrónicos: una boleta lo gasta
+        Storage::fake('local');
+        $this->empresa->update(['certificado_digital' => 'CERTIFICADO-DE-PRUEBA', 'clave_certificado' => 'clave123', 'usuario_sol' => 'MODDATOS', 'clave_sol' => 'moddatos', 'entorno_sunat' => 'beta', 'facturacion_electronica' => true]);
+        $this->admin->unsetRelation('empresa');
+        SerieCorrelativo::create(['empresa_id' => $this->empresa->id, 'sucursal_id' => $this->sucursal->id, 'tipo_comprobante_codigo' => '03', 'serie' => 'B001', 'correlativo' => 0]);
+        $this->app->instance(EnviadorSunat::class, new EnviadorSunatFalso);
+        $boleta = fn () => $this->actingAs($this->admin)->post('/pos/ventas', [
+            'tipo_comprobante_codigo' => '03', 'cliente_id' => null, 'es_credito' => false,
+            'items' => [['presentacion_id' => $producto->presentaciones->first()->id, 'cantidad' => 1]],
+            'pagos' => [['medio_pago_codigo' => 'efectivo', 'monto' => 5, 'referencia' => null]],
+        ]);
+        $boleta()->assertSessionHas('success');
+        $boleta()->assertSessionHas('error', fn ($m) => str_contains($m, 'límite'));
+
+        // las notas de venta son ilimitadas: se venden aunque el cupo esté lleno y no lo gastan
         $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('success');
-        $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('error', fn ($m) => str_contains($m, 'límite'));
+        $this->assertSame(1, app(SuscripcionService::class)->comprobantesParaLimite($this->empresa));
+        $this->assertSame(2, app(SuscripcionService::class)->comprobantesDelMes($this->empresa));
 
         // un comprobante anulado no cuenta para el plan: libera su cupo
-        $emitido = Comprobante::where('empresa_id', $this->empresa->id)->firstOrFail();
+        $emitido = Comprobante::where('empresa_id', $this->empresa->id)->where('tipo_comprobante_codigo', '03')->firstOrFail();
         $emitido->forceFill(['estado' => 'anulado'])->save();
-        $this->assertSame(0, app(SuscripcionService::class)->comprobantesDelMes($this->empresa));
-        $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('success');
-        $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('error', fn ($m) => str_contains($m, 'límite'));
+        $this->assertSame(0, app(SuscripcionService::class)->comprobantesParaLimite($this->empresa));
+        $boleta()->assertSessionHas('success');
+        $boleta()->assertSessionHas('error', fn ($m) => str_contains($m, 'límite'));
 
         // al ampliar el plan, vuelve a vender
         $plan->update(['max_comprobantes_mes' => null]);
-        $this->venderContado($producto->presentaciones->first(), 1)->assertSessionHas('success');
+        $boleta()->assertSessionHas('success');
     }
 
     public function test_activar_un_plan_reemplaza_la_prueba_y_renovar_extiende_desde_el_fin(): void

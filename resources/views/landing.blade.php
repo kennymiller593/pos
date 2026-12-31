@@ -60,9 +60,6 @@
 
     // ---- planes ----
     $precio = fn ($plan) => rtrim(rtrim(number_format((float) $plan->precio_mensual, 2, '.', ','), '0'), '.');
-    $limite = fn ($valor, string $singular, string $plural, string $ilimitado) => $valor === null
-        ? $ilimitado
-        : number_format((int) $valor, 0, '.', ',').' '.((int) $valor === 1 ? $singular : $plural);
     $destacado = fn ($plan) => $plan->codigo === 'negocio';
     $gratis = fn ($plan) => (float) $plan->precio_mensual <= 0;
 
@@ -474,13 +471,7 @@
                                     <span @class(['text-sm', 'text-white/75' => $destacado($plan), 'text-tinta/60' => ! $destacado($plan)])>{{ $gratis($plan) ? "por {$diasPrueba} días" : 'al mes' }}</span>
                                 </p>
                                 <ul class="mt-6 flex-1 space-y-3 text-sm">
-                                    @foreach ([
-                                        $limite($plan->max_sucursales, 'sucursal', 'sucursales', 'Sucursales ilimitadas'),
-                                        $limite($plan->max_usuarios, 'usuario', 'usuarios', 'Usuarios ilimitados'),
-                                        $plan->max_comprobantes_mes === null ? 'Comprobantes ilimitados' : $limite($plan->max_comprobantes_mes, 'comprobante', 'comprobantes', '').' al mes',
-                                        'Facturación electrónica SUNAT',
-                                        'Soporte por WhatsApp',
-                                    ] as $incluye)
+                                    @foreach ($plan->caracteristicas() as $incluye)
                                         <li class="flex items-start gap-2.5">
                                             <span class="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-verde text-white">@include('landing.icono', ['n' => 'check', 'clase' => 'size-3.5', 'grosor' => 3])</span>
                                             {{ $incluye }}

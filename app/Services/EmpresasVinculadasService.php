@@ -408,6 +408,9 @@ class EmpresasVinculadasService
         if (! $otra->es_invitado) {
             throw new ErrorDeNegocio('Esa es tu cuenta principal: no se quita de la lista.');
         }
+        if ($this->esUnicoAdmin($otra)) {
+            throw new ErrorDeNegocio('Eres el único administrador de esa empresa: no puedes salir de ella.');
+        }
 
         DB::transaction(function () use ($usuario, $otra) {
             $grupo = $this->grupoDe($usuario->id, bloquear: true);
@@ -423,6 +426,57 @@ class EmpresasVinculadasService
         Auditoria::registrar($usuario, 'cuenta.empresa_desvinculada', 'usuario', $otra->id, ['empresa' => $this->nombreEmpresa($otra)]);
 
         return $otra;
+    }
+
+    /** Si el usuario es administrador de su empresa y no hay otro administrador activo en ella. */
+    public function esUnicoAdmin(Usuario $usuario): bool
+    {
+        $admin = (int) Rol::where('codigo', 'admin')->value('id');
+
+        return (int) $usuario->rol_id === $admin
+            && ! Usuario::where('empresa_id', $usuario->empresa_id)->where('rol_id', $admin)->where('activo', true)->whereKeyNot($usuario->id)->exists();
+    }
+
+    /**
+     * La persona crea otra empresa suya desde "Mis empresas": nace con su prueba gratuita, sucursal y caja, y con un
+     * usuario administrador unido a su cuenta de siempre (mismo correo, sin contraseña propia: se entra con el
+     * selector "Empresa activa", igual que a una empresa a la que la invitaron).
+     */
+    public function crearEmpresa(Usuario $cuenta, array $datos, AltaEmpresaService $alta): Usuario
+    {
+        $nuevo = DB::transaction(function () use ($cuenta, $datos, $alta) {
+            Usuario::query()->whereKey($cuenta->id)->lockForUpdate()->get(['id']);
+            $grupo = $this->grupoDe($cuenta->id, bloquear: true);
+
+            [$empresa, $sucursal] = $alta->crear($datos);
+
+            $nuevo = new Usuario([
+                'empresa_id' => $empresa->id,
+                'sucursal_id' => $sucursal->id,
+                'rol_id' => Rol::where('codigo', 'admin')->value('id'),
+                'email' => $cuenta->email,
+                'nombre_completo' => $cuenta->nombre_completo,
+                'activo' => true,
+                // nadie entra con esta contraseña: el acceso es por el selector de empresa
+                'password_hash' => Str::random(64),
+            ]);
+            $nuevo->forceFill(['es_invitado' => true, 'email_verificado_en' => now(), 'recorrido_visto_en' => now()])->save();
+
+            $grupo ??= (string) Str::uuid();
+            foreach ([$cuenta->id, $nuevo->id] as $id) {
+                DB::table('usuario_vinculos')->updateOrInsert(['usuario_id' => $id], ['grupo_id' => $grupo]);
+            }
+
+            $nuevo->setRelation('empresa', $empresa);
+
+            return $nuevo;
+        });
+
+        $cuenta->loadMissing('empresa');
+        Auditoria::registrar($nuevo, 'empresa.creada_desde_cuenta', 'empresa', $nuevo->empresa_id, ['empresa' => $this->nombreEmpresa($nuevo), 'ruc' => $nuevo->empresa->ruc, 'creada_por' => $cuenta->email, 'desde' => $this->nombreEmpresa($cuenta)]);
+        Auditoria::registrar($cuenta, 'cuenta.empresa_creada', 'empresa', $nuevo->empresa_id, ['empresa' => $this->nombreEmpresa($nuevo), 'ruc' => $nuevo->empresa->ruc]);
+
+        return $nuevo;
     }
 
     /**

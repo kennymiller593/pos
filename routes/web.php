@@ -209,6 +209,7 @@ Route::middleware('auth')->group(function () {
 
     // empresas vinculadas de la misma persona: se gestionan y se alterna aunque la suscripción de esta haya vencido
     Route::get('/mis-empresas', [MisEmpresasController::class, 'index'])->name('mis-empresas.index');
+    Route::post('/mis-empresas', [MisEmpresasController::class, 'store'])->middleware('throttle:5,60')->name('mis-empresas.store');
     Route::post('/mis-empresas/invitaciones/{invitacion}/aceptar', [MisEmpresasController::class, 'aceptar'])->whereUuid('invitacion')->name('mis-empresas.aceptar');
     Route::delete('/mis-empresas/invitaciones/{invitacion}', [MisEmpresasController::class, 'rechazar'])->whereUuid('invitacion')->name('mis-empresas.rechazar');
     Route::delete('/mis-empresas/{usuario}', [MisEmpresasController::class, 'destroy'])->whereUuid('usuario')->name('mis-empresas.destroy');

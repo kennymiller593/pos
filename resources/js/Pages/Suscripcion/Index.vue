@@ -52,7 +52,7 @@ const textoDias = computed(() => {
 const filasUso = computed(() => [
     { clave: 'usuarios', label: 'Usuarios', icon: Users },
     { clave: 'sucursales', label: 'Sucursales', icon: Store },
-    { clave: 'comprobantes_mes', label: 'Comprobantes este mes', icon: Receipt },
+    { clave: 'comprobantes_mes', label: 'Comprobantes electrónicos este mes', icon: Receipt },
 ].map((f) => {
     const usado = props.uso?.[f.clave] ?? 0
     const limite = props.limites?.[f.clave] ?? null
@@ -76,8 +76,8 @@ function limitePlan(valor, singular, plural, ilimitado) {
     return `${valor} ${valor === 1 ? singular : plural}`
 }
 function limiteComprobantes(valor) {
-    if (valor === null || valor === undefined) return 'Comprobantes ilimitados'
-    return `${Number(valor).toLocaleString('es-PE')} comprobantes/mes`
+    if (valor === null || valor === undefined) return 'Comprobantes electrónicos ilimitados'
+    return `${Number(valor).toLocaleString('es-PE')} comprobantes electrónicos/mes`
 }
 
 const esActual = (p) => !!props.suscripcion.plan_codigo && p.codigo === props.suscripcion.plan_codigo && !props.suscripcion.es_prueba
@@ -284,6 +284,10 @@ const totalPagado = computed(() => props.pagos.reduce((t, p) => t + Number(p.mon
                             <li class="flex items-center gap-2">
                                 <CheckCircle2 class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                                 {{ limiteComprobantes(p.max_comprobantes_mes) }}
+                            </li>
+                            <li class="flex items-center gap-2">
+                                <CheckCircle2 class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                Notas de venta ilimitadas
                             </li>
                         </ul>
 

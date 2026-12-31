@@ -4,6 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Comprobante;
 use App\Models\Empresa;
+use App\Models\Plan;
+use App\Services\SuscripcionService;
+use App\Support\Moneda;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -77,6 +80,9 @@ class ConsultaComprobanteController extends Controller
             'tipos' => collect(self::TIPOS)->map(fn ($nombre, $codigo) => ['codigo' => $codigo, 'nombre' => $nombre])->values(),
             'resultado' => $resultado,
             'noEncontrado' => $noEncontrado,
+            // los planes del sistema, al pie: quien consulta su comprobante suele tener también un negocio
+            'planes' => Plan::paraElPublico(),
+            'diasPrueba' => SuscripcionService::DIAS_PRUEBA,
         ]);
     }
 
@@ -127,7 +133,7 @@ class ConsultaComprobanteController extends Controller
             'fecha' => $comprobante->fecha_emision->format('d/m/Y'),
             'cliente' => $comprobante->cliente_nombre,
             'cliente_doc' => $comprobante->cliente_numero_doc,
-            'total' => \App\Support\Moneda::simbolo($comprobante->moneda).' '.number_format((float) $comprobante->total, 2),
+            'total' => Moneda::simbolo($comprobante->moneda).' '.number_format((float) $comprobante->total, 2),
             'estado' => $estado,
             'tono' => $tono,
             'pdf' => URL::temporarySignedRoute('comprobantes.publico', $vence, ['comprobante' => $comprobante->id]),

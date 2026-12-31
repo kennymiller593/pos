@@ -1,7 +1,7 @@
 <script setup>
 import { nextTick, ref, watch } from 'vue'
 import { Head, useForm } from '@inertiajs/vue3'
-import { BadgeCheck, Download, FileCode2, FileText, Search, SearchX, ShieldCheck } from '@lucide/vue'
+import { BadgeCheck, Check, Download, FileCode2, FileText, Search, SearchX, ShieldCheck } from '@lucide/vue'
 import LogoInkaPos from '@/Components/LogoInkaPos.vue'
 
 // Consulta pública de comprobantes electrónicos: sin cuenta. Solo responde si coinciden todos los datos.
@@ -9,6 +9,9 @@ const props = defineProps({
     tipos: { type: Array, required: true },
     resultado: { type: Object, default: null },
     noEncontrado: { type: Boolean, default: false },
+    // planes del sistema, al pie: [{ codigo, nombre, descripcion, precio, gratis, destacado, caracteristicas }]
+    planes: { type: Array, default: () => [] },
+    diasPrueba: { type: Number, default: 14 },
 })
 
 const form = useForm({ ruc: '', tipo: '01', serie: '', numero: '', fecha: '', total: '' })
@@ -171,5 +174,51 @@ const claseDescarga = 'inline-flex h-11 items-center justify-center gap-2 rounde
                 Solo se muestra el comprobante cuando todos los datos coinciden.
             </p>
         </div>
+
+        <!-- planes del sistema: quien consulta su comprobante suele tener también un negocio -->
+        <section v-if="planes.length" class="mx-auto mt-14 w-full max-w-6xl border-t border-neutral-200 pt-12" data-consulta-planes>
+            <div class="mx-auto max-w-2xl text-center">
+                <p class="text-xs font-semibold tracking-[0.3em] text-[#0B3D91] uppercase">¿Tienes un negocio?</p>
+                <h2 class="mt-3 text-2xl leading-tight font-bold tracking-tight sm:text-3xl">Emite tus boletas y facturas con <span class="text-[#0B3D91]">InkaPos</span></h2>
+                <p class="mt-3 text-sm leading-relaxed text-neutral-600">
+                    Los comprobantes que consultas aquí se emiten con InkaPos: ventas, stock, caja y facturación electrónica SUNAT en un solo lugar. Empieza con {{ diasPrueba }} días gratis.
+                </p>
+            </div>
+
+            <div
+                class="mx-auto mt-9 grid max-w-md gap-5"
+                :class="planes.length >= 4 ? 'md:max-w-3xl md:grid-cols-2 xl:max-w-none xl:grid-cols-4' : (planes.length === 3 ? 'lg:max-w-5xl lg:grid-cols-3' : (planes.length === 2 ? 'md:max-w-3xl md:grid-cols-2' : ''))"
+            >
+                <article
+                    v-for="p in planes"
+                    :key="p.codigo"
+                    class="relative flex flex-col rounded-2xl border p-6"
+                    :class="p.destacado ? 'border-[#0B3D91] bg-[#0B3D91] text-white shadow-xl shadow-[#0B3D91]/25' : 'border-neutral-200 bg-white shadow-sm'"
+                    data-consulta-plan
+                >
+                    <p v-if="p.destacado" class="absolute -top-3 left-6 rounded-full bg-[#10B981] px-3 py-1 text-xs font-semibold text-white">El más elegido</p>
+                    <h3 class="text-base font-bold" :class="p.destacado ? '' : 'text-[#0B3D91]'">{{ p.nombre }}</h3>
+                    <p v-if="p.descripcion" class="mt-1 text-xs leading-relaxed" :class="p.destacado ? 'text-white/75' : 'text-neutral-500'">{{ p.descripcion }}</p>
+                    <p class="mt-4 flex items-baseline gap-1.5">
+                        <span class="text-3xl font-extrabold tracking-tight tabular-nums">{{ p.gratis ? 'Gratis' : `S/ ${p.precio}` }}</span>
+                        <span class="text-sm" :class="p.destacado ? 'text-white/75' : 'text-neutral-500'">{{ p.gratis ? `por ${diasPrueba} días` : 'al mes' }}</span>
+                    </p>
+                    <ul class="mt-5 flex-1 space-y-2.5 text-sm">
+                        <li v-for="c in p.caracteristicas" :key="c" class="flex items-start gap-2">
+                            <span class="mt-0.5 grid size-4.5 shrink-0 place-items-center rounded-full bg-[#10B981] text-white"><Check class="size-3" :stroke-width="3" /></span>
+                            {{ c }}
+                        </li>
+                    </ul>
+                    <a
+                        href="/registro"
+                        class="mt-6 inline-flex h-11 items-center justify-center rounded-xl px-4 text-sm font-semibold transition-opacity hover:opacity-90"
+                        :class="p.destacado ? 'bg-[#10B981] text-white' : 'bg-[#0B3D91] text-white'"
+                    >
+                        {{ p.gratis ? 'Empezar gratis' : `Probar gratis ${diasPrueba} días` }}
+                    </a>
+                </article>
+            </div>
+            <p class="mt-8 text-center text-xs text-neutral-500">Precios en soles. <a href="/" class="font-semibold text-[#0B3D91] hover:underline">Conoce todo lo que hace InkaPos</a></p>
+        </section>
     </div>
 </template>

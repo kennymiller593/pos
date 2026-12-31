@@ -12,6 +12,7 @@ use App\Models\Usuario;
 use App\Services\EmpresasVinculadasService;
 use App\Services\ImpersonacionService;
 use App\Services\SuscripcionService;
+use App\Support\DocumentoIdentidad;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
@@ -499,5 +500,78 @@ class MisEmpresasTest extends TestCase
         $this->get('/mis-empresas')->assertRedirect('/login');
         $this->post("/mis-empresas/{$this->otraCuenta->id}/entrar")->assertRedirect('/login');
         $this->post('/usuarios-invitaciones', ['email' => 'x@test.local', 'rol_id' => 1])->assertRedirect('/login');
+    }
+
+    // ---- crear otra empresa desde "Mis empresas" ----
+
+    /** Un RUC nuevo y con dígito verificador correcto. */
+    private function rucNuevo(): string
+    {
+        do {
+            $base = '20'.random_int(10000000, 99999999);
+            $ruc = collect(range(0, 9))->map(fn ($d) => $base.$d)->first(fn ($r) => DocumentoIdentidad::rucValido($r));
+        } while (! $ruc || Empresa::where('ruc', $ruc)->exists());
+
+        return $ruc;
+    }
+
+    private function datosEmpresa(array $extra = []): array
+    {
+        return ['ruc' => $this->rucNuevo(), 'razon_social' => 'MI SEGUNDA EMPRESA S.A.C.', 'nombre_comercial' => 'Segunda', 'rubro_codigo' => Rubro::query()->value('codigo'), 'regimen_tributario' => 'RUS', 'direccion' => 'Jr. Lima 100', ...$extra];
+    }
+
+    public function test_el_dueno_crea_otra_empresa_y_queda_dentro_de_ella(): void
+    {
+        $datos = $this->datosEmpresa();
+
+        $this->actingAs($this->admin)->post('/mis-empresas', $datos)->assertRedirect(route('inicio'));
+
+        $empresa = Empresa::where('ruc', $datos['ruc'])->firstOrFail();
+        $nuevo = Usuario::where('empresa_id', $empresa->id)->sole();
+
+        // nace completa: prueba gratuita, sucursal y caja; el usuario es administrador, con el mismo correo y unido a la cuenta
+        $this->assertSame($this->admin->email, $nuevo->email);
+        $this->assertTrue($nuevo->esAdmin());
+        $this->assertTrue((bool) $nuevo->es_invitado);
+        $this->assertNotNull($nuevo->email_verificado_en);
+        $this->assertDatabaseHas('sucursales', ['empresa_id' => $empresa->id, 'nombre' => 'Principal']);
+        $this->assertDatabaseHas('cajas', ['empresa_id' => $empresa->id, 'nombre' => 'Caja 1']);
+        $this->assertDatabaseHas('suscripciones', ['empresa_id' => $empresa->id]);
+        $this->assertSame(
+            DB::table('usuario_vinculos')->where('usuario_id', $this->admin->id)->value('grupo_id'),
+            DB::table('usuario_vinculos')->where('usuario_id', $nuevo->id)->value('grupo_id'),
+        );
+
+        // la sesión pasó a la empresa nueva
+        $this->assertAuthenticatedAs($nuevo);
+
+        // desde la cuenta de siempre se ve en la lista, se puede entrar y no se puede salir (es su único administrador)
+        $this->actingAs($this->admin)->get('/mis-empresas')->assertInertia(fn ($p) => $p
+            ->where('puedeCrear', true)
+            ->where('vinculadas', fn ($v) => collect($v)->contains(fn ($e) => $e['usuario_id'] === $nuevo->id && $e['disponible'] && ! $e['invitado'])));
+        $this->actingAs($this->admin)->from('/mis-empresas')->delete("/mis-empresas/{$nuevo->id}")->assertSessionHas('error');
+        $this->assertTrue((bool) $nuevo->fresh()->activo);
+
+        // la cuenta de siempre sigue entrando con su correo y contraseña a su empresa original
+        $this->assertSame(1, Usuario::where('email', $this->admin->email)->where('es_invitado', false)->count());
+    }
+
+    public function test_crear_otra_empresa_valida_el_ruc_y_solo_la_crea_el_administrador(): void
+    {
+        $antes = Empresa::count();
+
+        // RUC ya registrado
+        $this->actingAs($this->admin)->from('/mis-empresas')->post('/mis-empresas', $this->datosEmpresa(['ruc' => $this->otraEmpresa->ruc]))->assertSessionHasErrors('ruc');
+        // dígito verificador incorrecto
+        $this->actingAs($this->admin)->from('/mis-empresas')->post('/mis-empresas', $this->datosEmpresa(['ruc' => '20123456789']))->assertSessionHasErrors('ruc');
+        // faltan el rubro y el régimen
+        $this->actingAs($this->admin)->from('/mis-empresas')->post('/mis-empresas', $this->datosEmpresa(['rubro_codigo' => '', 'regimen_tributario' => '']))->assertSessionHasErrors(['rubro_codigo', 'regimen_tributario']);
+
+        // un cajero no crea empresas
+        $cajero = Usuario::create(['empresa_id' => $this->admin->empresa_id, 'sucursal_id' => $this->admin->sucursal_id, 'rol_id' => $this->rol('cajero'), 'email' => 'cajero'.random_int(1000, 999999).'@test.local', 'password_hash' => 'clave12345', 'nombre_completo' => 'Cajero', 'activo' => true, 'email_verificado_en' => now()]);
+        $this->actingAs($cajero)->post('/mis-empresas', $this->datosEmpresa())->assertForbidden();
+        $this->actingAs($cajero)->get('/mis-empresas')->assertInertia(fn ($p) => $p->where('puedeCrear', false));
+
+        $this->assertSame($antes, Empresa::count());
     }
 }

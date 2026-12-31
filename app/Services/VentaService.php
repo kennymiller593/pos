@@ -248,7 +248,10 @@ class VentaService
 
         $this->validarStock($lineas, $sucursalId);
         $this->validarSeries($lineas);
-        $this->suscripciones->verificarLimite($usuario->empresa, 'comprobantes');
+        // las notas de venta son ilimitadas en todos los planes: el cupo del mes es de comprobantes electrónicos
+        if ($datos['tipo_comprobante_codigo'] !== '00') {
+            $this->suscripciones->verificarLimite($usuario->empresa, 'comprobantes');
+        }
 
         return DB::transaction(function () use ($datos, $lineas, $totales, $totalVenta, $totalIcbper, $totalACobrar, $abono, $saldoCreditoSoles, $adelanto, $apertura, $usuario, $empresaId, $sucursalId, $cliente, $esCredito, $puntosCanjeados, $moneda, $enDolares, $tipoCambio, $tipoCambioManual, $detraccion, $detraccionResuelta, $retencion, $retencionResuelta, $ordenCliente, $datoExtraNombre, $datoExtraValor) {
             // dentro de la transaccion se vuelve a validar con bloqueo: dos cajas vendiendo
