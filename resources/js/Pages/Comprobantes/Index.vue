@@ -120,6 +120,9 @@ const COLUMNAS = computed(() => [
     { id: 'sunat', titulo: 'SUNAT' },
     { id: 'vendedor', titulo: 'Vendedor' },
 ])
+// en laptop la tabla debe entrar sin barra horizontal: con columnas extra (sucursal, canal) el vendedor se
+// oculta antes; se sigue viendo en el detalle del comprobante
+const claseVendedor = computed(() => (multisucursal.value || props.usaCanalVenta ? '@max-7xl:hidden' : '@max-5xl:hidden'))
 const orden = ref({ ...props.orden })
 
 function ordenarPor(columna) {
@@ -591,10 +594,10 @@ const claseInput =
         <!-- Tabla (PC) y tarjetas (celular) -->
         <div class="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white dark:border-neutral-800 dark:bg-neutral-900">
             <div class="@container relative hidden overflow-x-auto md:block">
-                <table class="w-full min-w-[68rem] text-left text-sm">
+                <table class="w-full min-w-[44rem] text-left text-sm">
                     <thead class="border-b border-[#E2E8F0] bg-slate-50/70 text-[11px] text-[#64748B] uppercase dark:border-neutral-800 dark:bg-neutral-950/40 dark:text-neutral-400">
                         <tr>
-                            <th v-for="col in COLUMNAS" :key="col.id" class="px-3 py-3" :class="col.clase">
+                            <th v-for="col in COLUMNAS" :key="col.id" class="px-3 py-3 @max-7xl:px-2" :class="[col.clase, col.id === 'vendedor' ? claseVendedor : '']">
                                 <span v-if="col.sinOrden" class="font-semibold tracking-wider uppercase">{{ col.titulo }}</span>
                                 <button
                                     v-else
@@ -635,38 +638,38 @@ const claseInput =
                                         {{ c.notas.length }} nota{{ c.notas.length > 1 ? 's' : '' }} de crédito
                                     </p>
                                 </td>
-                                <td class="px-3 py-4">
+                                <td class="px-3 py-4 @max-7xl:px-2">
                                     <span class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="estiloTipo(c).clase">
-                                        <FileText class="size-3.5" />
+                                        <FileText class="size-3.5 @max-7xl:hidden" />
                                         {{ estiloTipo(c).texto }}
                                     </span>
                                 </td>
-                                <td class="px-3 py-4 whitespace-nowrap">
-                                    <p class="flex items-center gap-2 text-[#0F172A] dark:text-neutral-100"><CalendarDays class="size-4 text-[#94A3B8]" />{{ fecha(c) }}</p>
-                                    <p class="mt-0.5 flex items-center gap-2 text-xs text-[#64748B] dark:text-neutral-400"><Clock3 class="size-4 text-[#94A3B8]" />{{ hora(c) }}</p>
+                                <td class="px-3 py-4 @max-7xl:px-2 whitespace-nowrap">
+                                    <p class="flex items-center gap-2 text-[#0F172A] dark:text-neutral-100"><CalendarDays class="size-4 text-[#94A3B8] @max-7xl:hidden" />{{ fecha(c) }}</p>
+                                    <p class="mt-0.5 flex items-center gap-2 text-xs text-[#64748B] dark:text-neutral-400"><Clock3 class="size-4 text-[#94A3B8] @max-7xl:hidden" />{{ hora(c) }}</p>
                                 </td>
-                                <td v-if="multisucursal" class="px-3 py-4 whitespace-nowrap text-[#475569] dark:text-neutral-300">{{ c.sucursal?.nombre ?? '—' }}</td>
-                                <td class="px-3 py-4">
-                                    <div class="flex items-center gap-3">
+                                <td v-if="multisucursal" class="px-3 py-4 @max-7xl:px-2 whitespace-nowrap text-[#475569] dark:text-neutral-300">{{ c.sucursal?.nombre ?? '—' }}</td>
+                                <td class="w-full max-w-0 min-w-36 px-3 py-4 @max-7xl:px-2">
+                                    <div class="flex items-center gap-3 @max-7xl:gap-2">
                                         <span class="grid size-9 shrink-0 place-items-center rounded-full text-sm font-semibold" :class="c.cliente_nombre ? colorAvatar(c.cliente_nombre) : 'bg-slate-100 text-[#64748B] dark:bg-neutral-800 dark:text-neutral-400'">
                                             <template v-if="c.cliente_nombre">{{ inicial(c.cliente_nombre) }}</template>
                                             <Users v-else class="size-4" />
                                         </span>
                                         <div class="min-w-0">
-                                            <p class="max-w-56 truncate font-medium text-[#0F172A] dark:text-neutral-100" :title="c.cliente_nombre ?? ''">{{ c.cliente_nombre ?? 'Público general' }}</p>
-                                            <p class="text-xs text-[#94A3B8]">{{ c.cliente_numero_doc || '—' }}</p>
+                                            <p class="truncate font-medium text-[#0F172A] dark:text-neutral-100" :title="c.cliente_nombre ?? ''">{{ c.cliente_nombre ?? 'Público general' }}</p>
+                                            <p class="truncate text-xs text-[#94A3B8]">{{ c.cliente_numero_doc || '—' }}</p>
                                         </div>
                                     </div>
                                 </td>
-                                <td class="px-3 py-4 text-right text-base font-bold whitespace-nowrap text-[#0F172A] tabular-nums dark:text-neutral-100">{{ soles(c.total, c.moneda) }}</td>
-                                <td class="px-3 py-4"><span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="c.es_credito ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-slate-100 text-[#475569] dark:bg-neutral-800 dark:text-neutral-300'" data-condicion>{{ c.es_credito ? 'Crédito' : 'Contado' }}</span><span v-if="etiquetaDetraccion(c)" class="mt-1 flex w-fit rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaDetraccion(c)[1]" :title="etiquetaDetraccion(c)[2]" :data-detraccion-estado="c.detraccion_estado">{{ etiquetaDetraccion(c)[0] }}</span><span v-if="etiquetaRetencion(c)" class="mt-1 flex w-fit rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaRetencion(c)[1]" :title="etiquetaRetencion(c)[2]" :data-retencion-estado="c.retencion_estado">{{ etiquetaRetencion(c)[0] }}</span></td>
-                                <td v-if="usaCanalVenta" class="px-3 py-4 whitespace-nowrap text-[#475569] dark:text-neutral-300" data-canal>{{ NOMBRE_CANAL[c.canal_venta] ?? '—' }}</td>
-                                <td class="px-3 py-4">
+                                <td class="px-3 py-4 @max-7xl:px-2 text-right text-base font-bold whitespace-nowrap text-[#0F172A] tabular-nums dark:text-neutral-100">{{ soles(c.total, c.moneda) }}</td>
+                                <td class="px-3 py-4 @max-7xl:px-2"><span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="c.es_credito ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-slate-100 text-[#475569] dark:bg-neutral-800 dark:text-neutral-300'" data-condicion>{{ c.es_credito ? 'Crédito' : 'Contado' }}</span><span v-if="etiquetaDetraccion(c)" class="mt-1 flex w-fit rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaDetraccion(c)[1]" :title="etiquetaDetraccion(c)[2]" :data-detraccion-estado="c.detraccion_estado">{{ etiquetaDetraccion(c)[0] }}</span><span v-if="etiquetaRetencion(c)" class="mt-1 flex w-fit rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap" :class="etiquetaRetencion(c)[1]" :title="etiquetaRetencion(c)[2]" :data-retencion-estado="c.retencion_estado">{{ etiquetaRetencion(c)[0] }}</span></td>
+                                <td v-if="usaCanalVenta" class="px-3 py-4 @max-7xl:px-2 whitespace-nowrap text-[#475569] dark:text-neutral-300" data-canal>{{ NOMBRE_CANAL[c.canal_venta] ?? '—' }}</td>
+                                <td class="px-3 py-4 @max-7xl:px-2">
                                     <span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold" :class="c.estado === 'emitido' ? ESTILO_OK : ESTILO_ERROR">
                                         {{ c.estado === 'emitido' ? 'Emitido' : 'Anulado' }}
                                     </span>
                                 </td>
-                                <td class="px-3 py-4">
+                                <td class="px-3 py-4 @max-7xl:px-2">
                                     <button
                                         v-if="esElectronico(c) && puede('comprobantes.sunat') && (puedeReenviar(c) || bajaPendiente(c))"
                                         type="button"
@@ -688,13 +691,13 @@ const claseInput =
                                     >
                                         {{ badgeSunat(c)[0] }}
                                     </span>
-                                    <span v-else class="inline-flex rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-[#94A3B8] dark:bg-neutral-800 dark:text-neutral-500" title="Las notas de venta no van a SUNAT">No aplica</span>
+                                    <span v-else class="inline-flex rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold whitespace-nowrap text-[#94A3B8] dark:bg-neutral-800 dark:text-neutral-500" title="Las notas de venta no van a SUNAT">No aplica</span>
                                 </td>
-                                <td class="px-3 py-4">
+                                <td class="px-3 py-4 @max-7xl:px-2" :class="claseVendedor">
                                     <span class="block max-w-40 truncate text-[#475569] dark:text-neutral-300" :title="c.usuario?.nombre_completo ?? ''" data-vendedor>{{ primerNombre(c.usuario?.nombre_completo) }}</span>
                                 </td>
                                 <td class="py-4 pr-4">
-                                    <div class="flex items-center justify-end gap-1.5">
+                                    <div class="flex items-center justify-end gap-1.5 @max-7xl:gap-1">
                                         <button type="button" :class="claseAccion" title="Imprimir ticket" aria-label="Imprimir ticket" @click.stop="imprimirTicket(`/comprobantes/${c.id}/ticket`)">
                                             <Printer class="size-4" />
                                         </button>
@@ -713,7 +716,7 @@ const claseInput =
                                             <Ban class="size-4" />
                                         </button>
                                         <span v-else class="size-10" aria-hidden="true" />
-                                        <span class="mx-1 h-7 w-px bg-[#E2E8F0] dark:bg-neutral-700" />
+                                        <span class="mx-1 h-7 w-px bg-[#E2E8F0] @max-7xl:mx-0 dark:bg-neutral-700" />
                                         <button
                                             type="button"
                                             class="relative grid size-9 place-items-center rounded-xl text-[#475569] transition-colors hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
