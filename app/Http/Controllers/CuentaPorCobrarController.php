@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\ErrorDeNegocio;
+use App\Models\Auditoria;
 use App\Models\Cobro;
 use App\Models\CuentaPorCobrar;
 use App\Models\MedioPago;
@@ -13,6 +14,7 @@ use App\Services\TipoCambioService;
 use App\Support\Moneda;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -154,6 +156,59 @@ class CuentaPorCobrarController extends Controller
                 ? MedioPago::elegiblesEn(Moneda::USD)->orderBy('nombre')->get(['codigo', 'nombre', 'requiere_referencia'])
                 : [],
         ];
+    }
+
+    /**
+     * Corrige (o pone, o quita) la fecha de pago acordada de una deuda pendiente. La fecha vive en el comprobante:
+     * cambia los avisos de vencimiento, el orden de la lista y lo que se imprima desde ahora. En una boleta o factura
+     * ya enviada, SUNAT conserva la fecha con la que se emitió.
+     */
+    public function cambiarFechaPago(Request $request, CuentaPorCobrar $cuenta): RedirectResponse
+    {
+        $usuario = $request->user();
+
+        abort_unless($cuenta->empresa_id === $usuario->empresa_id, 403);
+
+        $comprobante = $cuenta->comprobante;
+        if (! $comprobante) {
+            return back()->with('error', 'Esta deuda no tiene una venta asociada.');
+        }
+
+        if ($cuenta->estado === 'pagado') {
+            return back()->with('error', 'Esta cuenta ya está pagada: no hace falta cambiar su fecha de pago.');
+        }
+
+        $emision = $comprobante->fecha_emision->toDateString();
+
+        $datos = $request->validate([
+            // vacía = sin fecha acordada. Puede ser una fecha ya pasada (se corrige un error), pero no anterior a la venta
+            'fecha_vencimiento' => ['nullable', 'date_format:Y-m-d', "after:{$emision}", 'before_or_equal:'.now()->addYears(5)->toDateString()],
+        ], [
+            'fecha_vencimiento.date_format' => 'La fecha de pago no es válida.',
+            'fecha_vencimiento.after' => 'La fecha de pago debe ser posterior al día de la venta.',
+            'fecha_vencimiento.before_or_equal' => 'La fecha de pago está demasiado lejos.',
+        ]);
+
+        $antes = $comprobante->fecha_vencimiento?->toDateString();
+        $despues = $datos['fecha_vencimiento'] ?? null;
+
+        if ($antes === $despues) {
+            return back()->with('success', 'La fecha de pago ya era esa.');
+        }
+
+        DB::transaction(function () use ($usuario, $comprobante, $antes, $despues) {
+            $comprobante->forceFill(['fecha_vencimiento' => $despues])->save();
+
+            Auditoria::registrar($usuario, 'comprobante.fecha_pago', 'comprobante', $comprobante->id, [
+                'comprobante' => "{$comprobante->serie}-{$comprobante->correlativo}",
+                'antes' => $antes,
+                'despues' => $despues,
+            ]);
+        });
+
+        return back()->with('success', $despues
+            ? 'Fecha de pago cambiada al '.Carbon::parse($despues)->format('d/m/Y').'.'
+            : 'Se quitó la fecha de pago de esta deuda.');
     }
 
     public function cobrar(Request $request, CuentaPorCobrar $cuenta): RedirectResponse

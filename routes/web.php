@@ -545,6 +545,7 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/cuentas-por-cobrar', [CuentaPorCobrarController::class, 'index'])->middleware('can:cuentas_cobrar.ver')->name('cuentas.index');
     Route::post('/cuentas-por-cobrar/{cuenta}/cobrar', [CuentaPorCobrarController::class, 'cobrar'])->middleware('can:cuentas_cobrar.cobrar')->name('cuentas.cobrar');
+    Route::put('/cuentas-por-cobrar/{cuenta}/fecha-pago', [CuentaPorCobrarController::class, 'cambiarFechaPago'])->middleware('can:cuentas_cobrar.cobrar')->name('cuentas.fecha-pago');
 
     Route::get('/cuentas-por-pagar', [CuentaPorPagarController::class, 'index'])->middleware('can:cuentas_pagar.ver')->name('cuentas-pagar.index');
     Route::post('/cuentas-por-pagar/{cuenta}/pagar', [CuentaPorPagarController::class, 'pagar'])->middleware('can:cuentas_pagar.pagar')->name('cuentas-pagar.pagar');

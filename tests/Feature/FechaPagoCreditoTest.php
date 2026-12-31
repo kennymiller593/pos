@@ -162,4 +162,31 @@ class FechaPagoCreditoTest extends TestCase
         $this->assertStringContainsString('Información del crédito', $factura);
         $this->assertStringContainsString($sinFecha->fecha_emision->copy()->addDays(30)->format('d/m/Y'), $factura);
     }
+
+    public function test_se_puede_corregir_la_fecha_de_pago_de_una_deuda_pendiente(): void
+    {
+        $this->fiar(['fecha_vencimiento' => now()->addDays(30)->toDateString()])->assertSessionHas('success');
+        $venta = $this->ventas()->firstOrFail();
+        $cuenta = CuentaPorCobrar::where('comprobante_id', $venta->id)->firstOrFail();
+        $url = "/cuentas-por-cobrar/{$cuenta->id}/fecha-pago";
+
+        // se corrige a 7 días
+        $nueva = now()->addDays(7)->toDateString();
+        $this->actingAs($this->admin)->from('/cuentas-por-cobrar')->put($url, ['fecha_vencimiento' => $nueva])->assertSessionHas('success');
+        $this->assertSame($nueva, $venta->fresh()->fecha_vencimiento->toDateString());
+        $this->assertDatabaseHas('auditoria', ['accion' => 'comprobante.fecha_pago', 'entidad_id' => $venta->id]);
+
+        // no puede ser el mismo día de la venta ni antes
+        $this->actingAs($this->admin)->from('/cuentas-por-cobrar')->put($url, ['fecha_vencimiento' => $venta->fecha_emision->toDateString()])->assertSessionHasErrors('fecha_vencimiento');
+        $this->assertSame($nueva, $venta->fresh()->fecha_vencimiento->toDateString());
+
+        // vacía: la deuda queda sin fecha
+        $this->actingAs($this->admin)->from('/cuentas-por-cobrar')->put($url, ['fecha_vencimiento' => null])->assertSessionHas('success');
+        $this->assertNull($venta->fresh()->fecha_vencimiento);
+
+        // una deuda ya pagada no se toca
+        $cuenta->forceFill(['estado' => 'pagado', 'monto_pagado' => $cuenta->monto_total])->save();
+        $this->actingAs($this->admin)->from('/cuentas-por-cobrar')->put($url, ['fecha_vencimiento' => $nueva])->assertSessionHas('error');
+        $this->assertNull($venta->fresh()->fecha_vencimiento);
+    }
 }

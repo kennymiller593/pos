@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Link, router, useForm } from '@inertiajs/vue3'
 import { watchDebounced } from '@vueuse/core'
-import { AlertCircle, Banknote, Eye, HandCoins, Plus, Printer, Search, X } from '@lucide/vue'
+import { AlertCircle, Banknote, CalendarClock, Eye, HandCoins, Plus, Printer, Search, X } from '@lucide/vue'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import MetodoPago from '@/Components/Caja/MetodoPago.vue'
 import { usePermisos } from '@/composables/permisos'
@@ -90,6 +90,40 @@ const tcManualValido = computed(() => {
     return n >= 1 && n <= 20 ? n : null
 })
 const tcCobro = computed(() => props.tipoCambio ?? tcManualValido.value)
+
+// ---- fecha de pago acordada: se corrige (o se pone, o se quita) en una deuda pendiente ----
+const PLAZOS_FECHA = [7, 15, 30, 60, 90, 120]
+const cuentaFecha = ref(null)
+const formFecha = useForm({ fecha_vencimiento: '' })
+const emisionDe = (c) => String(c.comprobante?.fecha_emision ?? '').slice(0, 10)
+// el día siguiente a la venta: la fecha de pago no puede ser el mismo día ni antes
+const minimaFecha = computed(() => {
+    if (!cuentaFecha.value || !emisionDe(cuentaFecha.value)) return undefined
+    const d = new Date(`${emisionDe(cuentaFecha.value)}T00:00:00`)
+    d.setDate(d.getDate() + 1)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+})
+const fechaNuevaInvalida = computed(() => !!formFecha.fecha_vencimiento && !!minimaFecha.value && formFecha.fecha_vencimiento < minimaFecha.value)
+const fechaNuevaTexto = computed(() => (formFecha.fecha_vencimiento
+    ? new Date(`${formFecha.fecha_vencimiento}T00:00:00`).toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+    : ''))
+const sinCambioFecha = computed(() => !!cuentaFecha.value && (formFecha.fecha_vencimiento || null) === venceDe(cuentaFecha.value))
+// boleta o factura: SUNAT ya recibió la fecha con la que se emitió
+const esElectronico = (c) => ['01', '03'].includes(c.comprobante?.tipo_comprobante_codigo)
+
+function abrirFecha(cuenta) {
+    cuentaFecha.value = cuenta
+    formFecha.clearErrors()
+    formFecha.fecha_vencimiento = venceDe(cuenta) ?? ''
+}
+
+function guardarFecha() {
+    if (fechaNuevaInvalida.value || sinCambioFecha.value) return
+    formFecha.put(`/cuentas-por-cobrar/${cuentaFecha.value.id}/fecha-pago`, {
+        preserveScroll: true,
+        onSuccess: () => { cuentaFecha.value = null },
+    })
+}
 
 // método de pago como en el punto de venta: un medio o pago mixto (una línea por medio)
 const pagosCobro = ref([])
@@ -263,6 +297,17 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                                 >
                                     {{ estaVencida(c) ? 'Venció el' : 'Vence el' }} {{ fecha(venceDe(c)) }}
                                 </span>
+                                <button
+                                    v-if="c.comprobante && c.estado !== 'pagado' && puede('cuentas_cobrar.cobrar')"
+                                    type="button"
+                                    class="mt-0.5 flex items-center gap-1 rounded-md text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+                                    :title="venceDe(c) ? 'Cambiar la fecha de pago acordada' : 'Indicar cuándo paga el cliente'"
+                                    data-cambiar-fecha
+                                    @click="abrirFecha(c)"
+                                >
+                                    <CalendarClock class="size-3.5" />
+                                    {{ venceDe(c) ? 'Cambiar fecha' : 'Poner fecha de pago' }}
+                                </button>
                             </td>
                             <td v-if="multisucursal" class="px-4 py-3 whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ c.comprobante?.sucursal?.nombre ?? '—' }}</td>
                             <td class="px-4 py-3 text-right">
@@ -351,6 +396,97 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                 </div>
             </div>
         </div>
+
+        <!-- Modal fecha de pago -->
+        <Teleport to="body">
+            <div v-if="cuentaFecha" class="fixed inset-0 z-50 grid place-items-center p-4" data-modal-fecha>
+                <div class="fixed inset-0 bg-neutral-950/60" @click="cuentaFecha = null" />
+                <form
+                    class="scroll-fino relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                    @submit.prevent="guardarFecha"
+                >
+                    <div class="mb-4 flex items-center justify-between gap-3">
+                        <div class="min-w-0">
+                            <h3 class="font-semibold tracking-tight">Fecha de pago</h3>
+                            <p class="truncate text-xs text-neutral-500 dark:text-neutral-400">
+                                {{ cuentaFecha.cliente?.nombre }} · {{ numero(cuentaFecha) }} · venta del {{ fecha(emisionDe(cuentaFecha)) }}
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            class="rounded-lg p-1.5 text-neutral-400 hover:bg-stone-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                            aria-label="Cerrar"
+                            @click="cuentaFecha = null"
+                        >
+                            <X class="size-5" />
+                        </button>
+                    </div>
+
+                    <label class="text-sm font-medium" for="nueva_fecha_pago">¿Cuándo paga?</label>
+                    <p class="text-xs text-neutral-500 dark:text-neutral-400">Días contados desde hoy, o elige el día exacto.</p>
+                    <div class="mt-2 grid grid-cols-3 gap-2">
+                        <button
+                            v-for="dias in PLAZOS_FECHA"
+                            :key="dias"
+                            type="button"
+                            class="h-10 rounded-xl border text-sm font-semibold transition-colors"
+                            :class="formFecha.fecha_vencimiento === fechaLocal(dias)
+                                ? 'border-emerald-600 bg-emerald-600 text-white'
+                                : 'border-stone-300 bg-white text-neutral-700 hover:border-emerald-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200'"
+                            :aria-pressed="formFecha.fecha_vencimiento === fechaLocal(dias)"
+                            :data-fecha-plazo="dias"
+                            @click="formFecha.fecha_vencimiento = fechaLocal(dias)"
+                        >
+                            {{ dias }} días
+                        </button>
+                    </div>
+                    <input
+                        id="nueva_fecha_pago"
+                        v-model="formFecha.fecha_vencimiento"
+                        type="date"
+                        :min="minimaFecha"
+                        class="mt-2 h-11 w-full rounded-xl border border-stone-300 bg-white px-3 text-base focus:border-emerald-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950"
+                        data-fecha-input
+                    />
+                    <p v-if="fechaNuevaInvalida" class="mt-1 text-xs font-medium text-red-600 dark:text-red-400" data-fecha-error>La fecha de pago debe ser posterior al día de la venta.</p>
+                    <p v-else-if="formFecha.errors.fecha_vencimiento" class="mt-1 text-xs font-medium text-red-600 dark:text-red-400" data-fecha-error>{{ formFecha.errors.fecha_vencimiento }}</p>
+                    <p v-else-if="formFecha.fecha_vencimiento" class="mt-1 text-xs text-neutral-600 dark:text-neutral-300" data-fecha-texto>Paga hasta el {{ fechaNuevaTexto }}.</p>
+                    <p v-else class="mt-1 text-xs text-neutral-500 dark:text-neutral-400" data-fecha-texto>Sin fecha: la deuda no tendrá vencimiento.</p>
+
+                    <button
+                        v-if="formFecha.fecha_vencimiento"
+                        type="button"
+                        class="mt-2 text-xs font-semibold text-neutral-500 underline-offset-2 hover:text-neutral-800 hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
+                        data-fecha-quitar
+                        @click="formFecha.fecha_vencimiento = ''"
+                    >
+                        Quitar la fecha
+                    </button>
+
+                    <p v-if="esElectronico(cuentaFecha)" class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300" data-fecha-sunat>
+                        Es un comprobante electrónico: en SUNAT queda la fecha con la que se emitió. Aquí cambia para tus avisos, el orden de la lista y lo que imprimas desde ahora.
+                    </p>
+
+                    <div class="mt-5 flex gap-2">
+                        <button
+                            type="button"
+                            class="h-11 flex-1 rounded-xl border border-stone-300 text-sm font-semibold hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                            @click="cuentaFecha = null"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            class="h-11 flex-1 rounded-xl bg-emerald-600 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            :disabled="formFecha.processing || fechaNuevaInvalida || sinCambioFecha"
+                            data-fecha-guardar
+                        >
+                            Guardar fecha
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </Teleport>
 
         <!-- Modal cobro -->
         <Teleport to="body">
