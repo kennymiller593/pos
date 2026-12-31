@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useForm } from '@inertiajs/vue3'
 import { Info, X } from '@lucide/vue'
+import MetodoPago from '@/Components/Caja/MetodoPago.vue'
 
 // Adelanto de un pedido: entra como ingreso a la caja abierta y no genera comprobante.
 const props = defineProps({
@@ -17,40 +18,40 @@ const redondear = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
 
 const saldo = computed(() => redondear(props.pedido.saldo ?? Math.max(0, Number(props.pedido.total) - Number(props.pedido.total_adelantos))))
 
-const form = useForm({
-    monto: '',
-    medio_pago_codigo: props.mediosPago.some((m) => m.codigo === 'efectivo') ? 'efectivo' : (props.mediosPago[0]?.codigo ?? ''),
-    referencia: '',
-})
+const form = useForm({ monto: '' })
 
-const medioElegido = computed(() => props.mediosPago.find((m) => m.codigo === form.medio_pago_codigo) ?? null)
-const requiereReferencia = computed(() => !!medioElegido.value?.requiere_referencia)
+// el mismo método de pago del punto de venta: un medio, o "Mixto" para repartir el adelanto entre varios
+const pagos = ref([])
+const pagosValidos = ref(true)
 
 const monto = computed(() => {
     const v = Number(String(form.monto).replace(',', '.'))
     return Number.isFinite(v) ? redondear(v) : 0
 })
 const superaSaldo = computed(() => monto.value > saldo.value + 0.004)
-const faltaReferencia = computed(() => requiereReferencia.value && !form.referencia.trim())
-const puedeRegistrar = computed(() => monto.value > 0 && !superaSaldo.value && !faltaReferencia.value && !form.processing)
+const puedeRegistrar = computed(() => monto.value > 0 && !superaSaldo.value && pagos.value.length > 0 && pagosValidos.value && !form.processing)
+
+// errores del servidor en las líneas del pago mixto (pagos.0.monto, ...): se muestra el primero
+const erroresPagos = computed(() => Object.entries(form.errors).find(([campo]) => campo === 'pagos' || campo.startsWith('pagos.'))?.[1] ?? null)
 
 const campoMonto = ref(null)
 onMounted(() => campoMonto.value?.focus())
 
 function registrar() {
     if (!puedeRegistrar.value) return
-    form.transform((data) => ({
-        monto: monto.value,
-        medio_pago_codigo: data.medio_pago_codigo,
-        referencia: data.referencia.trim() || null,
-    })).post(`/pedidos/${props.pedido.id}/adelantos`, {
+    form.transform(() => (pagos.value.length > 1
+        ? { pagos: pagos.value.map((l) => ({ medio_pago_codigo: l.medio_pago_codigo, monto: Number(l.monto), referencia: (l.referencia ?? '').trim() || null })) }
+        : {
+            monto: monto.value,
+            medio_pago_codigo: pagos.value[0].medio_pago_codigo,
+            referencia: (pagos.value[0].referencia ?? '').trim() || null,
+        }
+    )).post(`/pedidos/${props.pedido.id}/adelantos`, {
         preserveScroll: true,
         onSuccess: () => emit('close'),
     })
 }
 
-const claseInput =
-    'h-10 w-full rounded-xl border border-stone-300 bg-white px-3 text-sm placeholder-neutral-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-400/30 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:placeholder-neutral-500'
 const claseLabel = 'mb-1 block text-sm font-medium'
 const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
 </script>
@@ -60,7 +61,7 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
         <div class="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4" data-modal-adelanto @keydown.esc="emit('close')">
             <div class="fixed inset-0 bg-neutral-950/60" @click="emit('close')" />
             <form
-                class="relative w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                class="relative w-full max-w-md min-w-0 rounded-2xl border border-stone-200 bg-white p-6 text-neutral-900 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
                 @submit.prevent="registrar"
             >
                 <div class="mb-4 flex items-start justify-between gap-3">
@@ -129,39 +130,10 @@ const claseError = 'mt-1 text-xs text-red-600 dark:text-red-400'
                         </button>
                     </div>
 
-                    <div>
-                        <p :class="claseLabel">¿Cómo pagó? *</p>
-                        <div class="flex flex-wrap gap-2">
-                            <button
-                                v-for="m in mediosPago"
-                                :key="m.codigo"
-                                type="button"
-                                class="rounded-xl border px-3 py-1.5 text-sm font-medium transition-colors"
-                                :class="form.medio_pago_codigo === m.codigo
-                                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                                    : 'border-stone-300 hover:bg-stone-50 dark:border-neutral-700 dark:hover:bg-neutral-800'"
-                                :data-adelanto-medio="m.codigo"
-                                @click="form.medio_pago_codigo = m.codigo"
-                            >
-                                {{ m.nombre }}
-                            </button>
-                        </div>
+                    <div data-adelanto-pago>
+                        <MetodoPago v-model="pagos" v-model:valido="pagosValidos" :medios="mediosPago" :total="monto" />
                         <p v-if="form.errors.medio_pago_codigo" :class="claseError">{{ form.errors.medio_pago_codigo }}</p>
-                    </div>
-
-                    <div v-if="requiereReferencia">
-                        <label :class="claseLabel" for="adelanto_ref">N° de operación / referencia *</label>
-                        <input
-                            id="adelanto_ref"
-                            v-model="form.referencia"
-                            type="text"
-                            maxlength="100"
-                            :class="claseInput"
-                            placeholder="Ej. 123456"
-                            data-adelanto-referencia
-                        />
-                        <p v-if="form.errors.referencia" :class="claseError">{{ form.errors.referencia }}</p>
-                        <p v-else-if="faltaReferencia" class="mt-1 text-xs text-neutral-400 dark:text-neutral-500">{{ medioElegido?.nombre }} necesita el número de operación.</p>
+                        <p v-else-if="erroresPagos" :class="claseError" data-adelanto-error-pagos>{{ erroresPagos }}</p>
                     </div>
                 </div>
 

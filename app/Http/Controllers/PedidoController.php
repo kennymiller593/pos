@@ -131,7 +131,16 @@ class PedidoController extends Controller
     {
         $this->autorizar($request, $pedido);
 
-        $datos = $request->validate([
+        // adelanto mixto: llega "pagos" con una línea por medio (S/ 50 efectivo + S/ 30 Yape). Sin "pagos" es el
+        // adelanto de siempre, con un solo medio
+        $mixto = is_array($request->input('pagos')) && $request->input('pagos') !== [];
+
+        $datos = $request->validate($mixto ? [
+            'pagos' => ['array', 'max:'.CuentaPorCobrarController::MAX_MEDIOS],
+            'pagos.*.monto' => ['required', 'numeric', 'gt:0'],
+            'pagos.*.medio_pago_codigo' => ['required', 'distinct', MedioPago::reglaElegible()],
+            'pagos.*.referencia' => ['nullable', 'string', 'max:100'],
+        ] : [
             'monto' => ['required', 'numeric', 'gt:0'],
             'medio_pago_codigo' => ['required', MedioPago::reglaElegible()],
             'referencia' => ['nullable', 'string', 'max:100'],
@@ -140,17 +149,27 @@ class PedidoController extends Controller
             'monto.gt' => 'El adelanto debe ser mayor a 0.',
             'medio_pago_codigo.required' => 'Elige cómo pagó el cliente.',
             'medio_pago_codigo.exists' => 'Elige un medio de pago válido.',
+            'pagos.max' => 'Un adelanto admite hasta '.CuentaPorCobrarController::MAX_MEDIOS.' medios de pago.',
+            'pagos.*.monto.required' => 'Ingresa el monto de cada medio de pago.',
+            'pagos.*.monto.numeric' => 'Ingresa el monto de cada medio de pago.',
+            'pagos.*.monto.gt' => 'El monto de cada medio de pago debe ser mayor a 0.',
+            'pagos.*.medio_pago_codigo.required' => 'Elige el medio de pago de cada línea.',
+            'pagos.*.medio_pago_codigo.exists' => 'Elige un medio de pago válido.',
+            'pagos.*.medio_pago_codigo.distinct' => 'No repitas el mismo medio de pago: suma sus montos en una sola línea.',
         ]);
 
         try {
-            $adelanto = $this->pedidos->registrarAdelanto($pedido, $request->user(), $datos);
+            $adelantos = $mixto
+                ? $this->pedidos->registrarAdelantos($pedido, $request->user(), $datos['pagos'])
+                : [$this->pedidos->registrarAdelanto($pedido, $request->user(), $datos)];
         } catch (ErrorDeNegocio $e) {
             return back()->with('error', $e->getMessage());
         }
 
+        $monto = number_format(array_sum(array_map(fn ($a) => (float) $a->monto, $adelantos)), 2);
         $saldo = number_format($pedido->fresh()->saldo(), 2);
 
-        return back()->with('success', sprintf('Adelanto de S/ %s registrado en caja. Saldo del pedido %s: S/ %s.', number_format((float) $adelanto->monto, 2), $pedido->codigo(), $saldo));
+        return back()->with('success', sprintf('Adelanto de S/ %s registrado en caja. Saldo del pedido %s: S/ %s.', $monto, $pedido->codigo(), $saldo));
     }
 
     public function listo(Request $request, Pedido $pedido): RedirectResponse

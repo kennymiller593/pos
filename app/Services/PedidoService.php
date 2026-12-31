@@ -206,6 +206,29 @@ class PedidoService
         });
     }
 
+    /**
+     * Adelanto repartido entre varios medios ("50 en efectivo y 30 por Yape"): un adelanto por medio, todos o ninguno.
+     *
+     * @param  array<int, array{monto: mixed, medio_pago_codigo: string, referencia?: ?string}>  $lineas
+     * @return array<int, PedidoAdelanto>
+     *
+     * @throws ErrorDeNegocio
+     */
+    public function registrarAdelantos(Pedido $pedido, Usuario $usuario, array $lineas): array
+    {
+        return DB::transaction(function () use ($pedido, $usuario, $lineas) {
+            // el saldo se mira una vez con el total del adelanto: así el aviso habla de lo que el cajero escribió
+            $bloqueado = Pedido::whereKey($pedido->id)->lockForUpdate()->firstOrFail();
+            $total = round(array_sum(array_map(fn ($l) => round((float) $l['monto'], 2), $lineas)), 2);
+            $saldo = $bloqueado->saldo();
+            if ($bloqueado->estaAbierto() && $total > $saldo + 0.005) {
+                throw new ErrorDeNegocio(sprintf('El adelanto (S/ %s) supera el saldo del pedido (S/ %s).', number_format($total, 2), number_format($saldo, 2)));
+            }
+
+            return array_map(fn ($linea) => $this->registrarAdelanto($pedido, $usuario, $linea), $lineas);
+        });
+    }
+
     /** @throws ErrorDeNegocio */
     public function marcarListo(Pedido $pedido, Usuario $usuario): void
     {

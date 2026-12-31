@@ -2,8 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\AperturaCaja;
 use App\Models\Auditoria;
+use App\Models\Caja;
 use App\Models\Comprobante;
+use App\Models\CuentaPorCobrar;
 use App\Models\MovimientoCaja;
 use App\Models\MovimientoInventario;
 use App\Models\Pedido;
@@ -226,6 +229,51 @@ class PedidoTest extends TestCase
         $this->adelantar($pedido, 1)->assertSessionHas('error');
     }
 
+    public function test_el_adelanto_mixto_entra_con_un_ingreso_por_medio_y_es_todo_o_nada(): void
+    {
+        $producto = $this->crearProducto(precio: 100);
+        $pedido = $this->pedir([['presentacion_id' => $producto->presentaciones->first()->id, 'cantidad' => 5]]);
+        $this->abrirCaja(0);
+        $mixto = fn (array $pagos) => $this->actingAs($this->admin)->post("/pedidos/{$pedido->id}/adelantos", ['pagos' => $pagos]);
+
+        // se pasa del saldo entre los dos medios: no entra ninguno
+        $mixto([
+            ['medio_pago_codigo' => 'efectivo', 'monto' => 300, 'referencia' => null],
+            ['medio_pago_codigo' => 'yape', 'monto' => 250, 'referencia' => 'OP-1'],
+        ])->assertSessionHas('error', 'El adelanto (S/ 550.00) supera el saldo del pedido (S/ 500.00).');
+        $this->assertSame(0, PedidoAdelanto::where('pedido_id', $pedido->id)->count());
+        $this->assertSame(0, MovimientoCaja::where('empresa_id', $this->empresa->id)->where('tipo', 'ingreso')->count());
+
+        // el mismo medio dos veces o un monto en cero: se rechaza
+        $mixto([
+            ['medio_pago_codigo' => 'yape', 'monto' => 100, 'referencia' => null],
+            ['medio_pago_codigo' => 'yape', 'monto' => 50, 'referencia' => null],
+        ])->assertSessionHasErrors('pagos.0.medio_pago_codigo');
+        $mixto([
+            ['medio_pago_codigo' => 'efectivo', 'monto' => 100, 'referencia' => null],
+            ['medio_pago_codigo' => 'yape', 'monto' => 0, 'referencia' => null],
+        ])->assertSessionHasErrors('pagos.1.monto');
+        $this->assertSame(0, PedidoAdelanto::where('pedido_id', $pedido->id)->count());
+
+        // S/ 120 en efectivo y S/ 80.50 por Yape
+        $mixto([
+            ['medio_pago_codigo' => 'efectivo', 'monto' => 120, 'referencia' => null],
+            ['medio_pago_codigo' => 'yape', 'monto' => 80.5, 'referencia' => 'OP-777'],
+        ])->assertSessionHas('success', "Adelanto de S/ 200.50 registrado en caja. Saldo del pedido {$pedido->codigo()}: S/ 299.50.");
+
+        $adelantos = PedidoAdelanto::where('pedido_id', $pedido->id)->get()->keyBy('medio_pago_codigo');
+        $this->assertCount(2, $adelantos);
+        $this->assertEqualsWithDelta(120, (float) $adelantos['efectivo']->monto, 0.001);
+        $this->assertEqualsWithDelta(80.5, (float) $adelantos['yape']->monto, 0.001);
+        $this->assertSame('OP-777', $adelantos['yape']->referencia);
+
+        $ingresos = MovimientoCaja::where('empresa_id', $this->empresa->id)->where('tipo', 'ingreso')->get()->keyBy('medio_pago_codigo');
+        $this->assertCount(2, $ingresos);
+        $this->assertEqualsWithDelta(120, (float) $ingresos['efectivo']->monto, 0.001);
+        $this->assertEqualsWithDelta(80.5, (float) $ingresos['yape']->monto, 0.001);
+        $this->assertEqualsWithDelta(299.5, $pedido->fresh()->saldo(), 0.001);
+    }
+
     public function test_el_adelanto_se_recibe_en_una_caja_de_la_sucursal_del_pedido(): void
     {
         $producto = $this->crearProducto(precio: 100);
@@ -423,8 +471,8 @@ class PedidoTest extends TestCase
 
         // la caja abierta del admin está en Alameda, no en su sucursal por defecto (Principal)
         $alameda = Sucursal::create(['empresa_id' => $this->empresa->id, 'codigo_sunat' => '0001', 'nombre' => 'Alameda', 'activo' => true]);
-        $cajaAlameda = \App\Models\Caja::create(['empresa_id' => $this->empresa->id, 'sucursal_id' => $alameda->id, 'nombre' => 'Caja Alameda', 'activo' => true]);
-        \App\Models\AperturaCaja::create(['empresa_id' => $this->empresa->id, 'caja_id' => $cajaAlameda->id, 'usuario_id' => $this->admin->id, 'monto_inicial' => 0]);
+        $cajaAlameda = Caja::create(['empresa_id' => $this->empresa->id, 'sucursal_id' => $alameda->id, 'nombre' => 'Caja Alameda', 'activo' => true]);
+        AperturaCaja::create(['empresa_id' => $this->empresa->id, 'caja_id' => $cajaAlameda->id, 'usuario_id' => $this->admin->id, 'monto_inicial' => 0]);
 
         $this->actingAs($this->admin)->get('/pedidos/crear')->assertInertia(fn ($p) => $p->where('sucursalNombre', 'Alameda'));
         $pedido = $this->pedir($item);
@@ -446,7 +494,7 @@ class PedidoTest extends TestCase
             'es_credito' => true,
             'items' => [['presentacion_id' => $producto->presentaciones->first()->id, 'cantidad' => 1]],
         ])->assertSessionHasNoErrors();
-        $cuenta = \App\Models\CuentaPorCobrar::where('cliente_id', $cliente->id)->firstOrFail();
+        $cuenta = CuentaPorCobrar::where('cliente_id', $cliente->id)->firstOrFail();
 
         $this->actingAs($this->admin)
             ->post("/cuentas-por-cobrar/{$cuenta->id}/cobrar", ['monto' => 50, 'medio_pago_codigo' => 'adelanto'])
