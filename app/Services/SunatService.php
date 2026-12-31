@@ -167,7 +167,7 @@ class SunatService
         }
 
         if ($comprobante->es_credito) {
-            $vencimiento = $comprobante->fecha_vencimiento ?? $comprobante->fecha_emision->copy()->addDays(30);
+            $vencimiento = $comprobante->vencimientoCuota();
 
             // lo pagado a cuenta en la propia venta no va en la cuota: SUNAT solo espera el saldo fiado
             $comprobante->loadMissing('cuentaPorCobrar.cobros');

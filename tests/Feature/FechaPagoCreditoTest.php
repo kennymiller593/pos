@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Comprobante;
 use App\Models\CuentaPorCobrar;
+use App\Services\ComprobantePdfService;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Concerns\CreaEscenarioPos;
 use Tests\TestCase;
@@ -128,5 +129,37 @@ class FechaPagoCreditoTest extends TestCase
         $this->ventas()->firstOrFail()->forceFill(['fecha_vencimiento' => now()->subDays(2)->toDateString()])->save();
 
         $this->assertStringContainsString('(1 vencida)', $porCobrar()['detalle']);
+    }
+
+    /** El HTML del A4, como lo arma el servicio de PDF. */
+    private function a4(Comprobante $comprobante): string
+    {
+        $servicio = app(ComprobantePdfService::class);
+        $comprobante = $comprobante->fresh()->load(['empresa', 'sucursal', 'detalles.series', 'pagos.medioPago', 'comprobanteRef', 'sunat', 'cuentaPorCobrar.cobros.medioPago']);
+        $datos = (new \ReflectionMethod($servicio, 'datos'))->invoke($servicio, $comprobante, $comprobante->empresa->disenoPdf());
+
+        return view('pdf.comprobante-a4', $datos)->render();
+    }
+
+    public function test_el_a4_muestra_la_informacion_del_credito_con_su_cuota(): void
+    {
+        // con fecha acordada: sale en cualquier comprobante al crédito
+        $this->fiar(['fecha_vencimiento' => now()->addDays(60)->toDateString()])->assertSessionHas('success');
+        $conFecha = $this->a4($this->ventas()->firstOrFail());
+
+        $this->assertStringContainsString('Información del crédito', $conFecha);
+        $this->assertStringContainsString('Monto neto pendiente de pago', $conFecha);
+        $this->assertStringContainsString(now()->addDays(60)->format('d/m/Y'), $conFecha);
+
+        // sin fecha: una nota de venta o boleta queda como antes, sin el bloque
+        $this->fiar()->assertSessionHas('success');
+        $sinFecha = $this->ventas()->whereNull('fecha_vencimiento')->firstOrFail();
+        $this->assertStringNotContainsString('Información del crédito', $this->a4($sinFecha));
+
+        // una factura sin fecha sí lo lleva, con los 30 días que se informan a SUNAT
+        $sinFecha->forceFill(['tipo_comprobante_codigo' => '01'])->save();
+        $factura = $this->a4($sinFecha);
+        $this->assertStringContainsString('Información del crédito', $factura);
+        $this->assertStringContainsString($sinFecha->fecha_emision->copy()->addDays(30)->format('d/m/Y'), $factura);
     }
 }

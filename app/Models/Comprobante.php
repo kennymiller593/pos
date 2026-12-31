@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Support\Moneda;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -138,6 +139,18 @@ class Comprobante extends Model
         return round((float) $this->total
             - ($this->tieneDetraccion() ? (float) $this->detraccion_monto_moneda : 0.0)
             - ($this->tieneRetencion() ? (float) $this->retencion_monto : 0.0), 2);
+    }
+
+    /** Días de plazo que se informan a SUNAT cuando una venta al crédito no indicó fecha de pago. */
+    public const DIAS_CREDITO_POR_DEFECTO = 30;
+
+    /**
+     * Fecha de vencimiento de la cuota de una venta al crédito: la acordada al fiar o, si no se indicó, la que se
+     * informa a SUNAT (30 días desde la emisión). Es la misma que viaja en el XML y la que se imprime.
+     */
+    public function vencimientoCuota(): CarbonInterface
+    {
+        return $this->fecha_vencimiento ?? $this->fecha_emision->copy()->addDays(self::DIAS_CREDITO_POR_DEFECTO);
     }
 
     /** Factura con retención del IGV (el cliente es agente de retención). */

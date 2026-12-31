@@ -240,7 +240,8 @@
                 <td class="etiqueta">Condición</td>
                 <td>
                     @if ($comprobante->es_credito)
-                        <strong>CRÉDITO</strong>{{ $comprobante->fecha_vencimiento ? ' — vence ' . $comprobante->fecha_vencimiento->format('d/m/Y') : '' }}{{ !empty($abono) ? ' — a cuenta ' . $simbolo . ' ' . number_format($abono->montoDocumento(), 2) . ' · saldo ' . $simbolo . ' ' . number_format($porPagar - $abono->montoDocumento(), 2) : '' }}
+                        {{-- el vencimiento va abajo, en "Información del crédito" --}}
+                        <strong>CRÉDITO</strong>{{ !empty($abono) ? ' — a cuenta ' . $simbolo . ' ' . number_format($abono->montoDocumento(), 2) . ' · saldo ' . $simbolo . ' ' . number_format($porPagar - $abono->montoDocumento(), 2) : '' }}
                     @else
                         CONTADO
                     @endif
@@ -405,6 +406,30 @@
                 <tr class="neto">
                     <td colspan="2">MONTO NETO A PAGAR</td>
                     <td colspan="2" class="num">{{ $simbolo }} {{ number_format($retencion['neto'], 2) }}</td>
+                </tr>
+            </table>
+        </div></div>
+    @endif
+
+    {{-- Crédito: lo pendiente y la cuota con su vencimiento, como en el XML que recibe SUNAT. En una factura sale
+         siempre (sin fecha acordada, la cuota vence a los 30 días que se informan a SUNAT); en boletas y notas de
+         venta, solo si al fiar se indicó la fecha de pago --}}
+    @if ($comprobante->es_credito && ($comprobante->fecha_vencimiento || $comprobante->tipo_comprobante_codigo === '01'))
+        @php $pendienteCredito = round($porPagar - (! empty($abono) ? $abono->montoDocumento() : 0), 2); @endphp
+        <div class="seccion detraccion" data-credito><div class="caja-interior">
+            <div class="titulo-detraccion">Información del crédito</div>
+            <table>
+                <tr>
+                    <td class="etiqueta" style="width: 170px;">Monto neto pendiente de pago</td>
+                    <td><strong>{{ $simbolo }} {{ number_format($pendienteCredito, 2) }}</strong></td>
+                    <td class="etiqueta" style="width: 110px;">Total de cuotas</td>
+                    <td style="width: 150px;">1</td>
+                </tr>
+                <tr>
+                    <td class="etiqueta">Cuota N.º 1</td>
+                    <td>{{ $simbolo }} {{ number_format($pendienteCredito, 2) }}</td>
+                    <td class="etiqueta">Fecha de vencimiento</td>
+                    <td><strong>{{ $comprobante->vencimientoCuota()->format('d/m/Y') }}</strong></td>
                 </tr>
             </table>
         </div></div>
